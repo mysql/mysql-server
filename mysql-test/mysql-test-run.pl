@@ -288,6 +288,7 @@ our @DEFAULT_SUITES = qw(
   component_connection_control
   component_mysql_rest_service
   jdv
+  vector_index
 );
 
 our $DEFAULT_SUITES = join ',', @DEFAULT_SUITES;

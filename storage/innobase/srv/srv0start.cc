@@ -127,6 +127,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "ut0crc32.h"
 #include "ut0dbg.h"
 #include "ut0new.h"
+#include "vector0dd.h"
 
 /** true if a raw partition is in use */
 bool srv_start_raw_disk_in_use = false;
@@ -1383,7 +1384,9 @@ static dberr_t srv_init_abort_low(bool create_new_db,
 
   clone_files_error();
   srv_shutdown_exit_threads();
-
+  if (ib_vector::index_registry != nullptr) {
+    ib_vector::index_registry.reset();
+  }
   return (err);
 }
 
@@ -1823,6 +1826,12 @@ dberr_t srv_start(bool create_new_db) {
 
       undo_truncate::num2id_map =
           ut::make_unique<undo_truncate::Undo_num2id_map>(space_ids.value());
+    }
+    /* Initialize vector index registry. */
+    if (const auto err = ib_vector::init_vector_index_registry(
+            opt_cloudsql_vector_max_mem_size);
+        err != DB_SUCCESS) {
+      return srv_init_abort(err);
     }
 
     if (srv_force_recovery < SRV_FORCE_NO_LOG_REDO) {
@@ -2833,6 +2842,7 @@ void srv_shutdown() {
 
   dict_close();
   dict_persist_close();
+  ib_vector::shutdown_index_registry();
   undo_truncate_spaces_deinit();
   os_aio_free();
   que_close();
