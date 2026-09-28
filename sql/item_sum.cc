@@ -2325,8 +2325,11 @@ bool Item_sum_avg::resolve_type(THD *thd) {
   if (hybrid_type == DECIMAL_RESULT) {
     const int precision = min<uint>(
         args[0]->decimal_precision() + prec_increment, DECIMAL_MAX_PRECISION);
-    int scale =
-        min<uint>(args[0]->decimals + prec_increment, DECIMAL_MAX_SCALE);
+    // AVG cannot need fewer integer digits than its argument. When the
+    // precision is capped, use fewer of the extra fractional digits instead.
+    const int scale = min<uint>(
+        min<uint>(args[0]->decimals + prec_increment, DECIMAL_MAX_SCALE),
+        precision - (args[0]->decimal_precision() - args[0]->decimals));
     set_data_type_decimal(precision, scale);
     f_precision =
         min(precision + DECIMAL_LONGLONG_DIGITS, DECIMAL_MAX_PRECISION);
@@ -2383,6 +2386,10 @@ bool Item_sum_avg::add() {
 
 double Item_sum_avg::val_real() {
   assert(fixed);
+  if (hybrid_type == DECIMAL_RESULT &&
+      decimals <
+          min<uint>(args[0]->decimals + prec_increment, DECIMAL_MAX_SCALE))
+    return val_real_from_decimal();
   if (m_is_window_function) {
     if (wf_common_init()) return 0.0;
 
@@ -2454,6 +2461,9 @@ my_decimal *Item_sum_avg::val_decimal(my_decimal *val) {
       my_decimal_div(E_DEC_FATAL_ERROR, &dec_buffs[0], &dec_buffs[1], &cnt,
                      prec_increment);
       val->swap(dec_buffs[0]);
+      if (decimals <
+          min<uint>(args[0]->decimals + prec_increment, DECIMAL_MAX_SCALE))
+        my_decimal_round(E_DEC_FATAL_ERROR, val, decimals, false, val);
     } else
       my_decimal2decimal(&dec_buffs[1], val);
 
@@ -2479,6 +2489,10 @@ my_decimal *Item_sum_avg::val_decimal(my_decimal *val) {
     sum_dec = dec_buffs + curr_dec_buff;
     int2my_decimal(E_DEC_FATAL_ERROR, m_count, false, &cnt);
     my_decimal_div(E_DEC_FATAL_ERROR, val, sum_dec, &cnt, prec_increment);
+    // Match the scale used when the AVG result is materialized.
+    if (decimals <
+        min<uint>(args[0]->decimals + prec_increment, DECIMAL_MAX_SCALE))
+      my_decimal_round(E_DEC_FATAL_ERROR, val, decimals, false, val);
     return val;
   }
 }
@@ -3894,6 +3908,8 @@ my_decimal *Item_aggr_avg_field::val_decimal(my_decimal *dec_buf) {
   int2my_decimal(E_DEC_FATAL_ERROR, count, false, &dec_count);
   my_decimal_div(E_DEC_FATAL_ERROR, dec_buf, &dec_field, &dec_count,
                  m_prec_increment);
+  if (decimals < min<uint>(m_scale + m_prec_increment, DECIMAL_MAX_SCALE))
+    my_decimal_round(E_DEC_FATAL_ERROR, dec_buf, decimals, false, dec_buf);
   return dec_buf;
 }
 
