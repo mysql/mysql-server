@@ -73,6 +73,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0undo.h"
 #include "ut0new.h"
 
+#include "my_byteorder.h"
 #include "my_dbug.h"
 
 /** Maximum number of rows to prefetch; MySQL interface has another parameter */
@@ -2534,18 +2535,29 @@ void row_sel_field_store_in_mysql_format_func(
     const byte *field_end;
     byte *pad;
     case DATA_INT:
-      /* Convert integer data from Innobase to a little-endian
-      format, sign bit restored to normal */
-
-      ptr = dest + len;
-
-      for (;;) {
-        ptr--;
-        *ptr = *data;
-        if (ptr == dest) {
+      /* Convert integer data from Innobase (big-endian) to little-endian,
+      sign bit restored. One load and store for the common widths. */
+      switch (len) {
+        case 2:
+          int2store(dest, static_cast<uint16_t>(mach_read_from_2(data)));
           break;
+        case 4:
+          int4store(dest, static_cast<uint32_t>(mach_read_from_4(data)));
+          break;
+        case 8:
+          int8store(dest, mach_read_from_8(data));
+          break;
+        default: {
+          ptr = dest + len;
+          for (;;) {
+            ptr--;
+            *ptr = *data;
+            if (ptr == dest) {
+              break;
+            }
+            data++;
+          }
         }
-        data++;
       }
 
       if (!templ->is_unsigned) {
