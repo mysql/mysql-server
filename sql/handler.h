@@ -4946,6 +4946,19 @@ class handler {
 
  private:
   /**
+    While consuming a forced AUTO_INCREMENT sequence, the minimum start
+    of its next reservation. An engine that rereads its counter on refill
+    can raise this bound with counter advances made by the statement itself.
+  */
+  std::optional<ulonglong> m_auto_inc_forced_min;
+  /**
+    Rows left in the forced reservation, including explicit values. Keep
+    the reservation finite for ON DUPLICATE KEY UPDATE conflict checks.
+    ULLONG_MAX denotes an unknown row count.
+  */
+  ulonglong m_auto_inc_forced_rows_remaining{0};
+
+  /**
     The lock type set by when calling::ha_external_lock(). This is
     propagated down to the storage engine. The reason for also storing
     it here, is that when doing MRR we need to create/clone a second handler
@@ -6227,6 +6240,16 @@ class handler {
                                   ulonglong nb_desired_values,
                                   ulonglong *first_value,
                                   ulonglong *nb_reserved_values);
+  bool has_forced_auto_increment() const {
+    return m_auto_inc_forced_min.has_value();
+  }
+  /// Record a counter value proposed by this statement, even if the shared
+  /// table counter is already higher. Values in the current reservation
+  /// remain available until the handler needs to reserve another interval.
+  void raise_forced_auto_increment_min(ulonglong next_value) {
+    if (m_auto_inc_forced_min && next_value > *m_auto_inc_forced_min)
+      m_auto_inc_forced_min = next_value;
+  }
   void set_next_insert_id(ulonglong id) {
     DBUG_PRINT("info", ("auto_increment: next value %lu", (ulong)id));
     next_insert_id = id;
