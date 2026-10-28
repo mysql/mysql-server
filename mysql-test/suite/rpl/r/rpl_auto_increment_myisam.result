@@ -38,6 +38,15 @@ a	b
 5	5
 6	6
 drop table t1;
+CREATE TABLE t1 (id INT AUTO_INCREMENT PRIMARY KEY, tag CHAR(1)) ENGINE=MyISAM;
+INSERT INTO t1 VALUES (1000, 'x');
+SET INSERT_ID=1;
+INSERT INTO t1 VALUES (NULL, 'a'), (100, 'b'), (NULL, 'c');
+include/assert.inc [MyISAM must honor INSERT_ID first and then resume at the table counter]
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [server_1:t1, server_2:t1]
+[connection master]
+DROP TABLE t1;
 set @@session.auto_increment_increment=100, @@session.auto_increment_offset=10;
 show variables like "%auto_inc%";
 Variable_name	Value

@@ -638,7 +638,7 @@ class ha_innobase : public handler {
 
   dberr_t innobase_lock_autoinc();
 
-  dberr_t innobase_set_max_autoinc(ulonglong auto_inc);
+  dberr_t innobase_set_max_autoinc(ulonglong value, ulonglong col_max_value);
 
   dberr_t innobase_get_autoinc(ulonglong *value);
 
