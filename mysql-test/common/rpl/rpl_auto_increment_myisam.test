@@ -41,6 +41,21 @@ connection master;
 
 drop table t1;
 
+# INSERT_ID can start below MyISAM's table counter. Once the explicit
+# value exhausts the forced interval, the next ID must come from MyISAM.
+CREATE TABLE t1 (id INT AUTO_INCREMENT PRIMARY KEY, tag CHAR(1)) ENGINE=MyISAM;
+INSERT INTO t1 VALUES (1000, 'x');
+SET INSERT_ID=1;
+INSERT INTO t1 VALUES (NULL, 'a'), (100, 'b'), (NULL, 'c');
+--let $assert_text= MyISAM must honor INSERT_ID first and then resume at the table counter
+--let $assert_cond= GROUP_CONCAT(tag, "=", id ORDER BY id) = "a=1,b=100,x=1000,c=1001" FROM t1
+--source include/assert.inc
+--source include/rpl/sync_to_replica.inc
+--let $diff_tables= server_1:t1, server_2:t1
+--source include/diff_tables.inc
+--source include/rpl/connection_source.inc
+DROP TABLE t1;
+
 set @@session.auto_increment_increment=100, @@session.auto_increment_offset=10;
 show variables like "%auto_inc%";
 
