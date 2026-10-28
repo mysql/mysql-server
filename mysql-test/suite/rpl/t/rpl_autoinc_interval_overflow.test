@@ -1,0 +1,49 @@
+# ==== Purpose ====
+#
+# Check that a replica uses both valid BIGINT UNSIGNED IDs even when
+# the exclusive upper bound of their AUTO_INCREMENT interval overflows.
+#
+# ==== Implementation ====
+#
+# Test steps:
+#
+# 0. Use statement logging, InnoDB lock mode 1 and one replica worker.
+# 1. Generate two IDs near the column limit with an increment of three.
+# 2. Commit an explicit insert first so the replica's table counter reaches
+#    ULLONG_MAX before it replays the two-row insert.
+# 3. Check both generated IDs and compare the source and replica.
+
+--source include/have_binlog_format_statement.inc
+--let $rpl_connection_silent= 1
+--disable_query_log
+--source include/rpl/init_source_replica.inc
+
+CREATE TABLE t1 (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  tag VARCHAR(8)
+) ENGINE=InnoDB AUTO_INCREMENT=18446744073709551610;
+--source include/rpl/sync_to_replica.inc
+
+--source include/rpl/connection_source.inc
+SET SESSION auto_increment_increment=3, auto_increment_offset=1;
+START TRANSACTION;
+INSERT INTO t1(tag) VALUES ('a1'), ('a2');
+
+--source include/rpl/connection_source1.inc
+INSERT INTO t1 VALUES (18446744073709551614, 'b');
+
+--source include/rpl/connection_source.inc
+COMMIT;
+--source include/rpl/sync_to_replica.inc
+--let $assert_text= The replica must apply both generated IDs and the explicit ID
+let $assert_cond= GROUP_CONCAT(tag, "=", id ORDER BY id) =
+    "a1=18446744073709551610,a2=18446744073709551613,b=18446744073709551614" FROM t1;
+--source include/assert.inc
+--let $diff_tables= server_1:t1, server_2:t1
+--source include/diff_tables.inc
+
+--source include/rpl/connection_source.inc
+SET SESSION auto_increment_increment=1, auto_increment_offset=1;
+DROP TABLE t1;
+--source include/rpl/deinit.inc
+--enable_query_log
