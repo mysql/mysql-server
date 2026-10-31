@@ -1,0 +1,12 @@
+SET time_zone = 'SYSTEM';
+SELECT CAST('1900-06-01 12:00:00+08:00' AS DATETIME);
+ERROR 22007: Truncated incorrect temporal value: '1900-06-01 12:00:00+8:00'
+SELECT CAST('1969-12-31 23:00:00+00:00' AS DATETIME);
+ERROR 22007: Truncated incorrect temporal value: '1969-12-31 23:00:00+0:00'
+SELECT CAST('9999-12-31 20:59:59+00:00' AS DATETIME);
+ERROR 22007: Truncated incorrect temporal value: '9999-12-31 20:59:59+0:00'
+# Values that localtime_s() converts are not affected
+SELECT CAST('2026-11-01 00:00:00+00:00' AS DATETIME) AS c;
+c
+2026-11-01 03:00:00
+SET time_zone = DEFAULT;

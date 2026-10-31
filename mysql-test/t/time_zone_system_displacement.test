@@ -1,0 +1,160 @@
+# localtime_s() on Windows converts only 1970 to 3000 UTC, so there
+# SYSTEM refuses the values before 1970 that '+03:00' converts.  See
+# time_zone_system_displacement_windows.
+--source include/not_windows.inc
+
+#
+# A DATETIME with a time zone displacement is converted to the session
+# time zone.  The system time zone mysql-test-run gives, GMT-3, is UTC+3
+# all year, so time_zone = SYSTEM must convert every value as
+# time_zone = '+03:00' does: the same DATETIME, or the same error.
+#
+# SYSTEM used to give the zero date for a result in 1900 or before, and
+# the year modulo 10000 for one past 9999, with no error or warning.
+#
+# No value here is, or converts to, a time in the year 0, where the two
+# time zones can differ by a day, which is another problem.
+#
+
+SET time_zone = 'SYSTEM';
+SELECT TIMEDIFF(NOW(), UTC_TIMESTAMP()) AS offset;
+
+CREATE TABLE t1 (k INT PRIMARY KEY, s VARCHAR(40));
+INSERT INTO t1 VALUES
+  (1, '2026-11-01 00:00:00+00:00'),
+  (2, '1901-01-01 00:00:00+00:00'),
+  (3, '1900-06-01 12:00:00+08:00'),
+  (4, '1899-12-31 23:00:00-02:00'),
+  (5, '1000-03-01 00:00:00+14:00'),
+  (6, '0001-01-02 00:00:00+14:00'),
+  (7, '9999-12-31 20:59:59+00:00'),
+  (8, '9999-12-31 21:00:00+00:00'),
+  (9, '9999-12-31 23:00:00-02:00');
+
+--echo #
+--echo # Each value in both time zones: the same DATETIME, or the same error
+--echo #
+--let $n= `SELECT COUNT(*) FROM t1`
+--let $i= 1
+while ($i <= $n)
+{
+  --let $s= `SELECT s FROM t1 WHERE k = $i`
+  --echo # $s
+  SET time_zone = 'SYSTEM';
+  --error 0, ER_TRUNCATED_WRONG_VALUE
+  --eval SELECT CAST('$s' AS DATETIME) INTO @system
+  --let $system_errno= $mysql_errno
+  SET time_zone = '+03:00';
+  --error 0, ER_TRUNCATED_WRONG_VALUE
+  --eval SELECT CAST('$s' AS DATETIME) INTO @offset
+  --let $offset_errno= $mysql_errno
+  if ($system_errno != $offset_errno)
+  {
+    --echo SYSTEM gives error $system_errno, +03:00 error $offset_errno
+    --die SYSTEM and +03:00 disagree on whether the value converts
+  }
+  if (!$system_errno)
+  {
+    --let $same= `SELECT @system = @offset`
+    if (!$same)
+    {
+      SELECT @system AS in_system, @offset AS in_offset;
+      --die SYSTEM and +03:00 convert the value to different values
+    }
+    SELECT @system AS converted;
+  }
+  if ($system_errno)
+  {
+    --echo error $system_errno
+  }
+  --inc $i
+}
+
+--echo #
+--echo # A literal, and a value cast to JSON, under SYSTEM
+--echo #
+SET time_zone = 'SYSTEM';
+SELECT TIMESTAMP'1900-06-01 12:00:00+08:00' AS ts;
+--error ER_TRUNCATED_WRONG_VALUE
+SELECT TIMESTAMP'9999-12-31 23:00:00-02:00';
+SELECT CAST(CAST('1900-06-01 12:00:00+08:00' AS DATETIME) AS JSON) AS j;
+--error ER_TRUNCATED_WRONG_VALUE
+SELECT CAST(CAST('9999-12-31 23:00:00-02:00' AS DATETIME) AS JSON);
+
+--echo #
+--echo # Each value stored in a column, as a string and as a literal, in both
+--echo # time zones: the same value stored, or the same error
+--echo #
+# SYSTEM used to store the zero date in a DATETIME or DATE column, and an
+# arbitrary value in a TIMESTAMP or TIME column.  A string with a
+# displacement is also refused, in any time zone, if it is outside the
+# TIMESTAMP range, whereas a literal is converted before it is stored.
+INSERT INTO t1 VALUES
+  (10, '1900-06-01 12:00:00.123456+08:00'),
+  (11, '2026-11-01 00:00:00.123456+00:00');
+
+--let $c= 1
+while ($c <= 5)
+{
+  --let $type= `SELECT ELT($c, 'DATETIME', 'DATETIME(6)', 'TIMESTAMP(6)', 'DATE', 'TIME(6)')`
+  --echo # $type
+  --disable_query_log
+  --disable_warnings
+  --eval CREATE TABLE t2 (k INT, form VARCHAR(7), tz VARCHAR(6), a $type, PRIMARY KEY (k, form, tz))
+  --let $i= 1
+  while ($i <= 11)
+  {
+    --let $s= `SELECT s FROM t1 WHERE k = $i`
+    --let $f= 1
+    while ($f <= 2)
+    {
+      --let $form= `SELECT ELT($f, 'string', 'literal')`
+      --let $prefix= `SELECT ELT($f, '', 'TIMESTAMP')`
+      SET time_zone = 'SYSTEM';
+      --disable_result_log
+      --error 0, ER_TRUNCATED_WRONG_VALUE
+      --eval INSERT INTO t2 VALUES ($i, '$form', 'SYSTEM', $prefix'$s')
+      --let $system_errno= $mysql_errno
+      SET time_zone = '+03:00';
+      --error 0, ER_TRUNCATED_WRONG_VALUE
+      --eval INSERT INTO t2 VALUES ($i, '$form', '+03:00', $prefix'$s')
+      --let $offset_errno= $mysql_errno
+      --enable_result_log
+      if ($system_errno != $offset_errno)
+      {
+        --echo $form $s: SYSTEM gives error $system_errno, +03:00 error $offset_errno
+        --die SYSTEM and +03:00 disagree on whether the value can be stored
+      }
+      --inc $f
+    }
+    --inc $i
+  }
+  --let $differ= `SELECT COUNT(*) FROM t2 x JOIN t2 y USING (k, form) WHERE x.tz = 'SYSTEM' AND y.tz = '+03:00' AND NOT x.a <=> y.a`
+  if ($differ)
+  {
+    SELECT * FROM t2 ORDER BY k, form, tz;
+    --die SYSTEM and +03:00 store different values
+  }
+  --enable_warnings
+  --enable_query_log
+  SELECT s, form, a FROM t1 JOIN t2 USING (k) WHERE tz = 'SYSTEM' ORDER BY k, form;
+  DROP TABLE t2;
+  --inc $c
+}
+
+--echo # The error names the value given, not the result past the year 9999
+CREATE TABLE t2 (a DATETIME);
+SET time_zone = '+03:00';
+--error ER_TRUNCATED_WRONG_VALUE
+INSERT INTO t2 VALUES ('9999-12-31 23:00:00-02:00');
+SET time_zone = 'SYSTEM';
+--error ER_TRUNCATED_WRONG_VALUE
+INSERT INTO t2 VALUES ('9999-12-31 23:00:00-02:00');
+DROP TABLE t2;
+
+--echo # Values in the TIMESTAMP range convert as before
+SELECT FROM_UNIXTIME(0) AS epoch, FROM_UNIXTIME(2147483647) AS max32;
+SELECT CONVERT_TZ('2026-11-01 00:00:00', '+00:00', 'SYSTEM') AS c;
+
+DROP TABLE t1;
+SET time_zone = DEFAULT;

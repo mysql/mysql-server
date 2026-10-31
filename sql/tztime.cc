@@ -624,8 +624,14 @@ bool convert_time_zone_displacement(const Time_zone *tz, MYSQL_TIME *mt) {
   tz->gmt_sec_to_TIME(&out, epoch_secs_in_utc);
   out.second_part = microseconds;
 
-  if (check_datetime_range(out)) {
-    raise_time_zone_conversion_error(out);
+  /*
+    A time zone that cannot convert the value, as SYSTEM on Windows for
+    one before 1970, gives the zero date, which check_datetime_range()
+    accepts.  Name the value given, not the result: the zero date tells
+    nothing, and a year past 9999 is not printed correctly.
+  */
+  if (!non_zero_date(out) || check_datetime_range(out)) {
+    raise_time_zone_conversion_error(*mt);
     return true;
   }
 
@@ -692,6 +698,37 @@ my_time_t Time_zone_system::TIME_to_gmt_sec(const MYSQL_TIME *mt,
 }
 
 /*
+  Fill @p tmp from @p tm, as localtime_r() or gmtime_r() filled it, or
+  with the zero date if the call failed: it returned nullptr, or, as the
+  replacements for Windows do, returned @p tm with tm_mday -1, which
+  localtime_s() and gmtime_s() set on failure.
+
+  tm_year counts from 1900, so it is zero or below for the year 1900 and
+  before, which is not a failure.  The year is not taken modulo 10000,
+  as localtime_to_TIME() does, so that check_datetime_range() refuses
+  one past 9999.
+
+  @retval false @p tmp holds the time @p tm is
+  @retval true  @p tmp holds the zero date
+*/
+static bool broken_down_to_TIME(MYSQL_TIME *tmp, const struct tm *tm) {
+  tmp->time_type = MYSQL_TIMESTAMP_DATETIME;
+  if (tm == nullptr || tm->tm_mday < 1) {
+    tmp->year = 0;
+    tmp->month = 0;
+    tmp->day = 0;
+    tmp->hour = 0;
+    tmp->minute = 0;
+    tmp->second = 0;
+    tmp->second_part = 0;
+    return true;
+  }
+  localtime_to_TIME(tmp, tm);
+  tmp->year = static_cast<unsigned>(tm->tm_year + 1900);
+  return false;
+}
+
+/*
   Converts time from UTC seconds since Epoch (my_time_t) representation
   to system local time zone broken-down representation.
 
@@ -708,24 +745,11 @@ my_time_t Time_zone_system::TIME_to_gmt_sec(const MYSQL_TIME *mt,
     the 1902 easily.
 */
 void Time_zone_system::gmt_sec_to_TIME(MYSQL_TIME *tmp, my_time_t t) const {
-  struct tm tmp_tm;
+  struct tm tmp_tm {};
   const time_t tmp_t = (time_t)t;
 
-  localtime_r(&tmp_t, &tmp_tm);
-  if (tmp_tm.tm_year <= 0) {  // Windows sets -1 if timestamp is too high.
-    tmp->year = 0;
-    tmp->month = 0;
-    tmp->day = 0;
-    tmp->hour = 0;
-    tmp->minute = 0;
-    tmp->second = 0;
-    tmp->second_part = 0;
-    tmp->time_type = MYSQL_TIMESTAMP_DATETIME;
-    return;
-  }
-  localtime_to_TIME(tmp, &tmp_tm);
-  tmp->time_type = MYSQL_TIMESTAMP_DATETIME;
-  adjust_leap_second(tmp);
+  if (!broken_down_to_TIME(tmp, localtime_r(&tmp_t, &tmp_tm)))
+    adjust_leap_second(tmp);
 }
 
 /*
@@ -794,24 +818,11 @@ my_time_t Time_zone_utc::TIME_to_gmt_sec(const MYSQL_TIME *mt,
     See note for appropriate Time_zone_system method.
 */
 void Time_zone_utc::gmt_sec_to_TIME(MYSQL_TIME *tmp, my_time_t t) const {
-  struct tm tmp_tm;
+  struct tm tmp_tm {};
   const time_t tmp_t = (time_t)t;
-  gmtime_r(&tmp_t, &tmp_tm);
 
-  if (tmp_tm.tm_year <= 0) {  // Windows sets -1 if timestamp is too high.
-    tmp->year = 0;
-    tmp->month = 0;
-    tmp->day = 0;
-    tmp->hour = 0;
-    tmp->minute = 0;
-    tmp->second = 0;
-    tmp->second_part = 0;
-    tmp->time_type = MYSQL_TIMESTAMP_DATETIME;
-    return;
-  }
-  localtime_to_TIME(tmp, &tmp_tm);
-  tmp->time_type = MYSQL_TIMESTAMP_DATETIME;
-  adjust_leap_second(tmp);
+  if (!broken_down_to_TIME(tmp, gmtime_r(&tmp_t, &tmp_tm)))
+    adjust_leap_second(tmp);
 }
 
 /*
