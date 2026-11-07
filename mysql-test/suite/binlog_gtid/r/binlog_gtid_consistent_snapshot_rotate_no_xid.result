@@ -1,0 +1,34 @@
+SET GLOBAL binlog_order_commits = 1;
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+XA START 'xa1';
+INSERT INTO t1 VALUES (1);
+XA END 'xa1';
+XA PREPARE 'xa1';
+SET DEBUG_SYNC = 'bgc_after_enrolling_for_commit_stage SIGNAL xa_enrolled WAIT_FOR continue_xa';
+XA COMMIT 'xa1';
+SET DEBUG_SYNC = 'now WAIT_FOR xa_enrolled';
+include/assert.inc [XA COMMIT is written to the old binary log]
+FLUSH BINARY LOGS;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+include/assert.inc [The XA COMMIT row is not visible in the snapshot]
+include/assert.inc [R2: the XA COMMIT GTID (GTID:3) is not in the snapshot set]
+include/assert.inc [R1: snapshot file is the old file (not past the XA COMMIT)]
+include/assert.inc [R1: snapshot position is before the XA COMMIT]
+COMMIT;
+#
+# R3: the rotation finishes after the XA COMMIT
+#
+SET DEBUG_SYNC = 'now SIGNAL continue_xa';
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+include/assert.inc [R3: a new binary log was opened]
+include/assert.inc [R3: snapshot file is the new file]
+include/assert.inc [R3: snapshot position is the start of the new file]
+SELECT * FROM t1;
+c1
+1
+COMMIT;
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1;
+SET GLOBAL binlog_order_commits = SAVED;
+RESET BINARY LOGS AND GTIDS;

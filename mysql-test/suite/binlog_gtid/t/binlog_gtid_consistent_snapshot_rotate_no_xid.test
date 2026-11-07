@@ -1,0 +1,129 @@
+# ==== Purpose ====
+#
+# A binary log rotation must not move the coordinates of START
+# TRANSACTION WITH CONSISTENT SNAPSHOT past a transaction that is in the
+# old file but not yet visible in the engines.
+#
+# Rotation waits only for transactions that wrote an XID event
+# (wait_for_prep_xids()). XA COMMIT of a prepared transaction writes a
+# Query event, not an XID event, so it is not waited for.
+#
+# ==== Requirements ====
+#
+# R1. While XA COMMIT is written to the old file but not committed in the
+#     engines, a snapshot taken after FLUSH BINARY LOGS does not see the
+#     row, and reports a position before the XA COMMIT (in the old file).
+# R2. The GTID of the XA COMMIT is not in the snapshot GTID set.
+# R3. The rotation waits for the XA COMMIT, and afterwards a snapshot
+#     reports the start of the new file.
+#
+# ==== Implementation ====
+#
+# Pause XA COMMIT after the sync stage, before LOCK_commit
+# (bgc_after_enrolling_for_commit_stage). Start a rotation, which waits
+# for the XA COMMIT. Take the snapshot while both wait.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+--source include/count_sessions.inc
+
+--let $saved_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+SET GLOBAL binlog_order_commits = 1;
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+
+--connect (con1,localhost,root,,)
+--connect (con2,localhost,root,,)
+--connect (con3,localhost,root,,)
+--let $con3_id = `SELECT CONNECTION_ID()`
+
+--connection con1
+XA START 'xa1';
+INSERT INTO t1 VALUES (1);
+XA END 'xa1';
+XA PREPARE 'xa1';
+
+--connection default
+--let $old_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $pos_before_xa_commit = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_enrolling_for_commit_stage SIGNAL xa_enrolled WAIT_FOR continue_xa';
+--send XA COMMIT 'xa1'
+
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR xa_enrolled';
+--let $pos_after_xa_commit = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--let $assert_text = XA COMMIT is written to the old binary log
+--let $assert_cond = $pos_after_xa_commit > $pos_before_xa_commit
+--source include/assert.inc
+
+--connection con3
+--send FLUSH BINARY LOGS
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads T, performance_schema.events_waits_current W WHERE T.THREAD_ID = W.THREAD_ID AND W.EVENT_NAME LIKE '%MYSQL_BIN_LOG::prep_xids_cond' AND T.PROCESSLIST_ID = $con3_id
+--source include/wait_condition.inc
+
+--connection con2
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+--let $snap_file = `SELECT @@binlog_snapshot_file`
+--let $snap_pos = `SELECT @@binlog_snapshot_position`
+--let $snap_gtids = `SELECT @@binlog_snapshot_gtid_executed`
+--let $rows = `SELECT COUNT(*) FROM t1`
+
+--let $assert_text = The XA COMMIT row is not visible in the snapshot
+--let $assert_cond = $rows = 0
+--source include/assert.inc
+
+--let $assert_text = R2: the XA COMMIT GTID (GTID:3) is not in the snapshot set
+--let $assert_cond = GTID_SUBSET(CONCAT(@@server_uuid, ":3"), @@binlog_snapshot_gtid_executed) = 0
+--source include/assert.inc
+
+--let $assert_text = R1: snapshot file is the old file (not past the XA COMMIT)
+--let $assert_cond = "$snap_file" = "$old_file"
+--source include/assert.inc
+
+--let $assert_text = R1: snapshot position is before the XA COMMIT
+--let $assert_cond = $snap_pos = $pos_before_xa_commit
+--source include/assert.inc
+COMMIT;
+
+--echo #
+--echo # R3: the rotation finishes after the XA COMMIT
+--echo #
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL continue_xa';
+--connection con1
+--reap
+--connection con3
+--reap
+
+--connection con2
+--let $new_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $new_pos = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+--let $assert_text = R3: a new binary log was opened
+--let $assert_cond = "$new_file" != "$old_file"
+--source include/assert.inc
+--let $assert_text = R3: snapshot file is the new file
+--let $assert_cond = @@binlog_snapshot_file = "$new_file"
+--source include/assert.inc
+--let $assert_text = R3: snapshot position is the start of the new file
+--let $assert_cond = @@binlog_snapshot_position = $new_pos
+--source include/assert.inc
+SELECT * FROM t1;
+COMMIT;
+
+# Cleanup
+--connection default
+SET DEBUG_SYNC = 'RESET';
+--disconnect con1
+--disconnect con2
+--disconnect con3
+DROP TABLE t1;
+--replace_result $saved_order_commits SAVED
+--eval SET GLOBAL binlog_order_commits = $saved_order_commits
+RESET BINARY LOGS AND GTIDS;
+--source include/wait_until_count_sessions.inc

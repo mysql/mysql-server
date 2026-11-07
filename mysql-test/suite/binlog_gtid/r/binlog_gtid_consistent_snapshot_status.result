@@ -1,0 +1,55 @@
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1);
+#
+# R1: outside a snapshot
+#
+SHOW SESSION STATUS LIKE 'Binlog_snapshot%';
+Variable_name	Value
+Binlog_snapshot_file	
+Binlog_snapshot_gtid_executed	
+Binlog_snapshot_position	0
+#
+# R2: session only
+#
+SHOW GLOBAL STATUS LIKE 'Binlog_snapshot%';
+Variable_name	Value
+#
+# R3: in a snapshot, the same values as the session variables
+#
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SHOW SESSION STATUS LIKE 'Binlog_snapshot%';
+Variable_name	Value
+Binlog_snapshot_file	binlog.000001
+Binlog_snapshot_gtid_executed	00000000-1111-0000-1111-000000000000:1-2
+Binlog_snapshot_position	POS
+include/assert.inc [R3: Binlog_snapshot_file = @@binlog_snapshot_file]
+include/assert.inc [R3: Binlog_snapshot_position = @@binlog_snapshot_position]
+include/assert.inc [R3: Binlog_snapshot_gtid_executed = @@binlog_snapshot_gtid_executed]
+#
+# R4: other sessions see the empty values
+#
+SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.status_by_thread WHERE THREAD_ID = THREAD_ID AND VARIABLE_NAME LIKE 'Binlog_snapshot%' ORDER BY VARIABLE_NAME;
+VARIABLE_NAME	VARIABLE_VALUE
+Binlog_snapshot_file	
+Binlog_snapshot_gtid_executed	
+Binlog_snapshot_position	0
+#
+# R5: cleared when the transaction ends
+#
+COMMIT;
+SHOW SESSION STATUS LIKE 'Binlog_snapshot%';
+Variable_name	Value
+Binlog_snapshot_file	
+Binlog_snapshot_gtid_executed	
+Binlog_snapshot_position	0
+#
+# R6: a GTID set longer than 1024 characters
+#
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+include/assert.inc [R6: the set is longer than 1024 characters]
+include/assert.inc [R6: the session variable has the full set]
+include/assert.inc [R6: the status variable has the first 1024 characters]
+COMMIT;
+DROP TABLE t1;
+RESET BINARY LOGS AND GTIDS;

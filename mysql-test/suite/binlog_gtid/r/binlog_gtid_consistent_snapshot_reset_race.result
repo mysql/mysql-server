@@ -1,0 +1,18 @@
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+FLUSH BINARY LOGS;
+INSERT INTO t1 VALUES (1);
+FLUSH BINARY LOGS;
+INSERT INTO t1 VALUES (2);
+SET DEBUG_SYNC = 'consistent_snapshot_under_lock_commit SIGNAL snapshot_locked WAIT_FOR continue_snapshot';
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SET DEBUG_SYNC = 'now WAIT_FOR snapshot_locked';
+RESET BINARY LOGS AND GTIDS;
+include/assert.inc [RESET did not clear GTID_EXECUTED yet]
+SET DEBUG_SYNC = 'now SIGNAL continue_snapshot';
+COMMIT;
+include/assert.inc [R1: snapshot file and GTID set come from the same side of RESET]
+include/assert.inc [R1: the snapshot is from before RESET]
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1;
+RESET BINARY LOGS AND GTIDS;

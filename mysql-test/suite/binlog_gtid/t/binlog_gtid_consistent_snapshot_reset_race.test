@@ -1,0 +1,86 @@
+# ==== Purpose ====
+#
+# RESET BINARY LOGS AND GTIDS running at the same time as START
+# TRANSACTION WITH CONSISTENT SNAPSHOT must not give the snapshot old
+# binary log coordinates together with the new (cleared) GTID set.
+#
+# reset_logs() clears GTID_EXECUTED under global_tsid_lock, releases it,
+# and only then takes LOCK_commit to reset the coordinates. A snapshot
+# that holds LOCK_commit can read the old coordinates, then wait for
+# global_tsid_lock and read the cleared GTID set.
+#
+# ==== Requirements ====
+#
+# R1. The snapshot reports either the state before RESET (old file, old
+#     GTID set) or after RESET (new file, empty GTID set), never a mix.
+#
+# ==== Implementation ====
+#
+# Rotate twice so the old file name (binlog.000003) differs from the
+# file RESET creates (binlog.000001). Pause the snapshot while it holds
+# LOCK_commit. Run RESET until it waits for LOCK_commit. Let the snapshot
+# finish. RESET waits for LOCK_commit before it changes anything, so the
+# snapshot sees the state before RESET.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+--source include/count_sessions.inc
+
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+FLUSH BINARY LOGS;
+INSERT INTO t1 VALUES (1);
+FLUSH BINARY LOGS;
+INSERT INTO t1 VALUES (2);
+--let $old_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $old_pos = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--let $old_gtids = `SELECT @@GLOBAL.gtid_executed`
+
+--connect (con2,localhost,root,,)
+--connect (con3,localhost,root,,)
+--let $con3_id = `SELECT CONNECTION_ID()`
+
+--connection con2
+SET DEBUG_SYNC = 'consistent_snapshot_under_lock_commit SIGNAL snapshot_locked WAIT_FOR continue_snapshot';
+--send START TRANSACTION WITH CONSISTENT SNAPSHOT
+
+--connection con3
+SET DEBUG_SYNC = 'now WAIT_FOR snapshot_locked';
+--send RESET BINARY LOGS AND GTIDS
+
+--connection default
+# RESET waits for LOCK_commit before it changes the files or the GTIDs.
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads T, performance_schema.events_waits_current W WHERE T.THREAD_ID = W.THREAD_ID AND W.EVENT_NAME LIKE '%MYSQL_BIN_LOG::LOCK_commit' AND T.PROCESSLIST_ID = $con3_id
+--source include/wait_condition.inc
+--let $assert_text = RESET did not clear GTID_EXECUTED yet
+--let $assert_cond = @@GLOBAL.gtid_executed = "$old_gtids"
+--source include/assert.inc
+SET DEBUG_SYNC = 'now SIGNAL continue_snapshot';
+
+--connection con2
+--reap
+--let $snap_file = `SELECT @@binlog_snapshot_file`
+--let $snap_pos = `SELECT @@binlog_snapshot_position`
+--let $snap_gtids = `SELECT @@binlog_snapshot_gtid_executed`
+COMMIT;
+
+--connection con3
+--reap
+
+--connection con2
+--let $assert_text = R1: snapshot file and GTID set come from the same side of RESET
+--let $assert_cond = ("$snap_file" = "$old_file" AND "$snap_gtids" = "$old_gtids") OR ("$snap_file" != "$old_file" AND "$snap_gtids" = "")
+--source include/assert.inc
+--let $assert_text = R1: the snapshot is from before RESET
+--let $assert_cond = "$snap_file" = "$old_file" AND $snap_pos = $old_pos
+--source include/assert.inc
+
+# Cleanup
+--connection default
+SET DEBUG_SYNC = 'RESET';
+--disconnect con2
+--disconnect con3
+DROP TABLE t1;
+RESET BINARY LOGS AND GTIDS;
+--source include/wait_until_count_sessions.inc

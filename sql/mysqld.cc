@@ -8891,6 +8891,7 @@ static int init_server_components() {
       mysql_mutex_unlock(log_lock);
       unireg_abort(MYSQLD_ABORT_EXIT);
     }
+    mysql_bin_log.reset_snapshot_coordinates();
     mysql_mutex_unlock(log_lock);
   }
 
@@ -11257,6 +11258,59 @@ static int show_queries(THD *thd, SHOW_VAR *var, char *) {
   return 0;
 }
 
+/**
+  Status variables Binlog_snapshot_file, Binlog_snapshot_position and
+  Binlog_snapshot_gtid_executed: the same values as @@binlog_snapshot_file,
+  @@binlog_snapshot_position and @@binlog_snapshot_gtid_executed, for tools
+  that read them with SHOW STATUS (as on Percona Server).
+
+  Only for the session itself: the owner changes the values without a
+  lock, so other sessions (e.g. performance_schema.status_by_thread) see
+  the empty value. The GTID set can be cut by SHOW STATUS and
+  performance_schema to SHOW_VAR_FUNC_BUFF_SIZE characters: the system
+  variable always has the full set.
+*/
+static const Transaction_ctx *consistent_snapshot_trx(THD *thd) {
+  if (thd != current_thd) return nullptr;
+  return thd->get_transaction();
+}
+
+static int show_binlog_snapshot_file(THD *thd, SHOW_VAR *var, char *buff) {
+  const Transaction_ctx *trn_ctx = consistent_snapshot_trx(thd);
+  var->type = SHOW_CHAR;
+  var->value = buff;
+  strmake(buff,
+          trn_ctx != nullptr && trn_ctx->has_consistent_snapshot()
+              ? trn_ctx->consistent_snapshot_file().c_str()
+              : "",
+          SHOW_VAR_FUNC_BUFF_SIZE - 1);
+  return 0;
+}
+
+static int show_binlog_snapshot_position(THD *thd, SHOW_VAR *var, char *buff) {
+  const Transaction_ctx *trn_ctx = consistent_snapshot_trx(thd);
+  var->type = SHOW_LONGLONG;
+  var->value = buff;
+  *reinterpret_cast<ulonglong *>(buff) =
+      trn_ctx != nullptr && trn_ctx->has_consistent_snapshot()
+          ? trn_ctx->consistent_snapshot_pos()
+          : 0;
+  return 0;
+}
+
+static int show_binlog_snapshot_gtid_executed(THD *thd, SHOW_VAR *var,
+                                              char *buff) {
+  const Transaction_ctx *trn_ctx = consistent_snapshot_trx(thd);
+  // Points to the set kept in the transaction: no copy into buff.
+  var->type = SHOW_CHAR_PTR;
+  var->value = buff;
+  *reinterpret_cast<const char **>(buff) =
+      trn_ctx != nullptr && trn_ctx->has_consistent_snapshot_gtids()
+          ? trn_ctx->consistent_snapshot_gtids().c_str()
+          : "";
+  return 0;
+}
+
 static int show_net_compression(THD *thd, SHOW_VAR *var, char *buff) {
   var->type = SHOW_MY_BOOL;
   var->value = buff;
@@ -11741,6 +11795,13 @@ SHOW_VAR status_vars[] = {
      SHOW_SCOPE_GLOBAL},
     {"Binlog_cache_use", (char *)&binlog_cache_use, SHOW_LONG,
      SHOW_SCOPE_GLOBAL},
+    {"Binlog_snapshot_file", (char *)&show_binlog_snapshot_file, SHOW_FUNC,
+     SHOW_SCOPE_SESSION},
+    {"Binlog_snapshot_gtid_executed",
+     (char *)&show_binlog_snapshot_gtid_executed, SHOW_FUNC,
+     SHOW_SCOPE_SESSION},
+    {"Binlog_snapshot_position", (char *)&show_binlog_snapshot_position,
+     SHOW_FUNC, SHOW_SCOPE_SESSION},
     {"Binlog_stmt_cache_disk_use", (char *)&binlog_stmt_cache_disk_use,
      SHOW_LONG, SHOW_SCOPE_GLOBAL},
     {"Binlog_stmt_cache_use", (char *)&binlog_stmt_cache_use, SHOW_LONG,
