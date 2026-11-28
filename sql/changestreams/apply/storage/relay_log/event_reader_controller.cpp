@@ -68,6 +68,12 @@ bool Event_reader_controller::open() {
     MUTEX_LOCK(lock, &m_rli->data_lock);
     m_rli->set_group_relay_log_name(m_file_name.c_str());
     m_rli->set_group_relay_log_pos(BIN_LOG_HEADER_SIZE);
+    // Logs before the start file are applied; let the first purge remove them.
+    auto [list_of_files, status] = m_rli->relay_log.get_filename_list();
+    for (const auto &file : list_of_files) {
+      if (status.is_error() || file == m_file_name) break;
+      m_logs_to_purge.insert(file);
+    }
     if (relay_log_purge == 0 && m_rli->log_space_limit > 0) {
       m_rli->log_space_limit = 0;
       LogErr(WARNING_LEVEL, ER_RELAY_LOG_SPACE_LIMIT_DISABLED);

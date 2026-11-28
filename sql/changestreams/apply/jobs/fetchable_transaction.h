@@ -130,6 +130,8 @@ class Fetchable_transaction {
   bool m_is_done{false};
   /// True when reader has finished appending batches.
   bool m_is_complete{false};
+  /// True once the transaction reported success for its batches.
+  bool m_is_success{false};
   /// Maximum event length published for this transaction.
   std::atomic<std::size_t> m_max_event_length{0};
   /// True when reader marked metadata stream as truncated.

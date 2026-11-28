@@ -382,6 +382,8 @@ bool Job_applier::run_phase(Thread_id thread_id) {
       m_phase = Transaction_phase::commit_register;
       m_skip = true;
       m_fetch_metadata->set_fetching_done();
+      // The commit event is skipped, so end the GTID's monitoring here.
+      m_relay_context->get_relay_log_info()->finished_processing();
       return false;
     }
 
@@ -400,6 +402,8 @@ bool Job_applier::run_phase(Thread_id thread_id) {
     // Truncation means the IO thread cut the metadata stream. Roll back
     // silently and let the next job replay the transaction from source.
     m_relay_context->get_relay_log_info()->cleanup_context(thd, true);
+    // Drop the discarded copy from the monitoring info, as classic does.
+    m_relay_context->get_relay_log_info()->clear_processing_trx();
     sync_rows_query_event_retention();
     thd->clear_error();
     m_phase = Transaction_phase::done;
