@@ -1,0 +1,71 @@
+# ==== Purpose ====
+#
+# Check that a CSA START REPLICA that fails leaves nothing behind, and that
+# CSA channel ids are reused when channels are deleted.
+#
+# ==== Requirements ====
+#
+# R1. When the worker threads cannot be created, the SQL thread stops with
+#     ER_REPLICA_FATAL_ERROR, and a later START REPLICA works.
+# R2. After many create and RESET REPLICA ALL cycles of a named channel,
+#     START REPLICA on a CSA channel works.
+#
+# ==== Implementation ====
+#
+# 1. Make the creation of the worker threads fail, START REPLICA, check the
+#    error, then start replication normally.
+# 2. Create and delete a named channel 256 times, then start CSA on it.
+#
+# ==== References ====
+#
+# CSA: failed START leaves a half-built channel that crashes mysqld
+# CSA: named-channel churn exhausts channel_instance_id
+
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+--let $rpl_applier_version = 2:2
+--let $rpl_skip_start_slave = 1
+--source include/rpl/init_source_replica.inc
+
+--echo
+--echo # 1. Make the creation of the worker threads fail.
+--echo
+--source include/rpl/connection_replica.inc
+CALL mtr.add_suppression("Could not initialize Change Streams Applier worker thread pool");
+CALL mtr.add_suppression("Replica SQL for channel '': .*Error_code: MY-013117");
+SET @saved_debug = @@GLOBAL.debug;
+SET GLOBAL debug = '+d,simulate_csa_thread_pool_init_failure';
+START REPLICA SQL_THREAD;
+--let $slave_sql_errno = convert_error(ER_REPLICA_FATAL_ERROR)
+--source include/rpl/wait_for_applier_error.inc
+SET GLOBAL debug = @saved_debug;
+--source include/rpl/start_replica.inc
+
+--source include/rpl/connection_source.inc
+CREATE TABLE t1 (c1 INT PRIMARY KEY);
+--source include/rpl/sync_to_replica.inc
+
+--echo
+--echo # 2. Create and delete a named channel 256 times, then start CSA on it.
+--echo
+--disable_query_log
+--let $i = 256
+while ($i)
+{
+  --eval CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = $MASTER_MYPORT, SOURCE_USER = 'root' FOR CHANNEL 'ch'
+  RESET REPLICA ALL FOR CHANNEL 'ch';
+  --dec $i
+}
+--eval CHANGE REPLICATION SOURCE TO SOURCE_HOST = '127.0.0.1', SOURCE_PORT = $MASTER_MYPORT, SOURCE_USER = 'root', SOURCE_AUTO_POSITION = 1, REQUIRE_ROW_FORMAT = 1, GTID_ONLY = 1, APPLIER_VERSION = 2 FOR CHANNEL 'ch'
+--enable_query_log
+START REPLICA SQL_THREAD FOR CHANNEL 'ch';
+--let $rpl_channel_name = 'ch'
+--source include/rpl/wait_for_applier_to_start.inc
+STOP REPLICA SQL_THREAD FOR CHANNEL 'ch';
+--source include/rpl/wait_for_applier_to_stop.inc
+--let $rpl_channel_name =
+RESET REPLICA ALL FOR CHANNEL 'ch';
+
+--source include/rpl/connection_source.inc
+DROP TABLE t1;
+--source include/rpl/deinit.inc

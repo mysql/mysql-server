@@ -45,6 +45,7 @@
 #include "sql/rpl_msr.h"
 #include "sql/rpl_replica.h"  // sql_slave_killed
 
+#include <scope_guard.h>
 #include <sstream>
 
 namespace mysql::csa {
@@ -145,9 +146,30 @@ bool Csa_service::run(Relay_log_info *rli) {
 
   std::size_t channel_instance_id = rli->get_channel_instance_id();
 
+  // CSA keeps per-channel state in arrays of max_instances entries.
+  if (channel_instance_id >= scheduler::Constants::max_instances) {
+    rli->report(ERROR_LEVEL, ER_SERVER_OUT_OF_RESOURCES, "%s",
+                ER_THD(rli->info_thd, ER_SERVER_OUT_OF_RESOURCES));
+    return true;
+  }
+  // A failed start must not leave a half-built channel or a running
+  // conflict manager behind. Runs while scope_lock is still held.
+  bool started = false;
+  auto undo_failed_start = create_scope_guard([&] {
+    if (started) return;
+    mysql::csa::Transaction_conflict_monitor::get(channel_instance_id)->stop();
+    csa_channels.erase(channel);
+  });
   mysql::csa::Transaction_conflict_monitor::get(channel_instance_id)
       .reset(new Transaction_conflict_manager());
-  mysql::csa::Transaction_conflict_monitor::get(channel_instance_id)->start();
+  if (mysql::csa::Transaction_conflict_monitor::get(channel_instance_id)
+          ->start()) {
+    rli->report(ERROR_LEVEL, ER_REPLICA_FATAL_ERROR,
+                ER_THD(rli->info_thd, ER_REPLICA_FATAL_ERROR),
+                "Could not create the Change Stream Applier conflict manager "
+                "thread.");
+    return true;
+  }
 
   if (mysql::scheduler::Statistics_map::init_statistics(
           channel_instance_id, n_workers, tune::extended_statistics_enabled) ||
@@ -182,7 +204,8 @@ bool Csa_service::run(Relay_log_info *rli) {
   try {
     auto thread_pool = std::make_shared<Csa_service::Thread_pool>(
         n_workers, channel_instance_id, create_thread_pool_psi_params());
-    if (thread_pool->init()) {
+    if (DBUG_EVALUATE_IF("simulate_csa_thread_pool_init_failure", true,
+                         thread_pool->init())) {
       std::ostringstream error_message;
       error_message
           << "Could not initialize Change Streams Applier worker thread pool. "
@@ -239,6 +262,7 @@ bool Csa_service::run(Relay_log_info *rli) {
     return true;
   }
   csa_channel.provider = provider;
+  started = true;
 
   scope_lock.reset();
 

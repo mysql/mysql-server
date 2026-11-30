@@ -1,0 +1,87 @@
+# ==== Purpose ====
+#
+# Check that a CSA replica with one worker and
+# replica_preserve_commit_order = ON commits in source order.
+#
+# ==== Requirements ====
+#
+# R1. With APPLIER_WORKER_COUNT = 1, the replica binary log has the
+#     source's commit order.
+#
+# ==== Implementation ====
+#
+# On the source:
+#   A: UPDATE t1 row 1      B: UPDATE t2 row 1
+#   C: UPDATE t2 row 1 (depends on B)
+#   D: UPDATE t1 row 1 (depends on A)
+# A is held on the replica by a row lock, so B, C and D queue behind it.
+# Release the lock and read the order of the replica's binary log.
+#
+# ==== References ====
+#
+# CSA: with one worker, replica_preserve_commit_order is ignored
+
+
+--source include/have_binlog_format_row.inc
+--source include/have_replica_preserve_commit_order.inc
+--let $rpl_applier_version = 2:2
+--let $rpl_applier_worker_count = 2:1
+--source include/rpl/init_source_replica.inc
+
+CREATE TABLE t1 (a INT PRIMARY KEY, b INT);
+CREATE TABLE t2 (a INT PRIMARY KEY, b INT);
+INSERT INTO t1 VALUES (1, 0);
+INSERT INTO t2 VALUES (1, 0);
+--source include/rpl/sync_to_replica.inc
+FLUSH BINARY LOGS;
+--let $replica_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+--connect (replica_blocker, 127.0.0.1, root,, test, $SLAVE_MYPORT,)
+BEGIN;
+SELECT b FROM t1 WHERE a = 1 FOR UPDATE;
+
+--source include/rpl/connection_source.inc
+# gtid_executed is source_uuid:1-N after A; N is A's GNO.
+UPDATE t1 SET b = b + 1 WHERE a = 1;
+--let $base_gno = `SELECT SUBSTRING_INDEX(@@GLOBAL.gtid_executed, '-', -1)`
+UPDATE t2 SET b = b + 1 WHERE a = 1;
+UPDATE t2 SET b = b + 10 WHERE a = 1;
+UPDATE t1 SET b = b + 10 WHERE a = 1;
+--let $src_gtids = `SELECT @@GLOBAL.gtid_executed`
+
+--source include/rpl/connection_replica.inc
+# Wait until A..D are received and A waits for the row lock, then give the
+# reader time to queue B, C and D.
+--let $wait_condition = SELECT GTID_SUBSET('$src_gtids', CONCAT(@@GLOBAL.gtid_executed, ',', RECEIVED_TRANSACTION_SET)) FROM performance_schema.replication_connection_status WHERE CHANNEL_NAME = ''
+--source include/wait_condition.inc
+--let $wait_condition = SELECT COUNT(*) >= 1 FROM performance_schema.data_lock_waits
+--source include/wait_condition.inc
+--sleep 1
+--connection replica_blocker
+COMMIT;
+--disconnect replica_blocker
+
+--source include/rpl/connection_source.inc
+--source include/rpl/sync_to_replica.inc
+# The replica commit order is the order of the Gtid events in its binlog.
+--let $order =
+--let $row = 1
+--let $type = query_get_value(SHOW BINLOG EVENTS IN '$replica_file', Event_type, $row)
+while ($type != 'No such row')
+{
+  if ($type == 'Gtid')
+  {
+    --let $info = query_get_value(SHOW BINLOG EVENTS IN '$replica_file', Info, $row)
+    --let $label = `SELECT ELT(CAST(SUBSTRING_INDEX(SUBSTRING_INDEX("$info", ':', -1), "'", 1) AS UNSIGNED) - $base_gno + 1, 'A', 'B', 'C', 'D')`
+    --let $order = $order$label
+  }
+  --inc $row
+  --let $type = query_get_value(SHOW BINLOG EVENTS IN '$replica_file', Event_type, $row)
+}
+--let $assert_text = The replica commits in source order
+--let $assert_cond = "$order" = "ABCD"
+--source include/assert.inc
+
+--source include/rpl/connection_source.inc
+DROP TABLE t1, t2;
+--source include/rpl/deinit.inc

@@ -53,7 +53,8 @@ class Transaction_conflict_manager {
  public:
   using Elem_type = Rescue_task;
   /// Starts asynchronous thread that decodes jobs from the stream
-  void start();
+  /// @return true if the thread could not be created, false otherwise
+  bool start();
   /// Stops asynchronous thread, notifies it and and waits for notification that
   /// thread has been stopped and may be joined. Next, joins the thread.
   void stop();

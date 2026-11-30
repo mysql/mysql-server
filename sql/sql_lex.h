@@ -480,7 +480,7 @@ struct LEX_SOURCE_INFO {
   static constexpr int applier_event_memory_limit_unspecified{0};
   /// The maximum amout of memory that can be used by the channel to keep
   /// binlog events
-  ulong applier_event_memory_limit{applier_event_memory_limit_unspecified};
+  ulonglong applier_event_memory_limit{applier_event_memory_limit_unspecified};
 
   /// Initializes everything to zero/NULL/empty.
   void initialize();
