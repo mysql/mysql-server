@@ -25,6 +25,7 @@
 #include "sql/create_field.h"
 #include "sql/dd/cache/dictionary_client.h"  // Dictionary_client
 #include "sql/dd/dd_udt_method.h"
+#include "sql/dd/dd_udt_parameter.h"
 #include "sql/dd/dd_udt_type.h"
 #include "sql/dd/types/udt_method.h"
 #include "sql/mysqld.h"  // lower_case_table_names
@@ -176,6 +177,54 @@ bool Sql_cmd_ddl_type::execute_add_method(
   if (create_udt_method(thd, *udt_type, call_option, method_name,
                         method_specific_name, is_determnistic, sql_data_access,
                         is_null_call)) {
+    return true;
+  }
+
+  const dd::UDT_Method *udt_method;
+  const char *method_specific_name_str = method_specific_name.c_str();
+  udt_method = acquire_dd_method(thd, udt_type, method_specific_name_str);
+
+  if (method_def->m_parameters != nullptr) {
+    size_t ordinal_position = 0;
+    for (const auto *parameter_def : *method_def->m_parameters) {
+      ordinal_position++;
+      if (execute_add_method_parameter(thd, udt_method, parameter_def,
+                                       ordinal_position)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+bool Sql_cmd_ddl_type::execute_add_method_parameter(
+    THD *thd, const dd::UDT_Method *udt_method,
+    const PT_method_parameter_def *parameter_def, size_t ordinal_position) {
+  WARN_NOT_IMPLEMENTED(thd, "Sql_cmd_ddl_type::execute_add_method_parameter()");
+
+  const char *method_name = udt_method->specific_name().c_str();
+  const char *parameter_name = parameter_def->m_parameter_name.str;
+  char default_name[80];
+
+  if (parameter_name == nullptr) {
+    snprintf(default_name, sizeof(default_name), "p%ld", ordinal_position);
+    parameter_name = default_name;
+  }
+
+  bool exists{false};
+
+  if (udt_parameter_exists(thd, *udt_method, parameter_name, &exists)) {
+    return true;
+  }
+
+  if (exists) {
+    my_error(ER_UDT_PARAMETER_EXISTS, MYF(0), method_name, parameter_name);
+    return true;
+  }
+
+  if (create_udt_parameter(thd, *udt_method, parameter_name,
+                           ordinal_position)) {
     return true;
   }
 

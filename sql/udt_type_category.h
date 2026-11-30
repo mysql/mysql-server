@@ -24,6 +24,6 @@
 #ifndef SQL_UDT_TYPE_CATEGORY_H
 #define SQL_UDT_TYPE_CATEGORY_H
 
-enum enum_udt_type_category { DISTINCT=1, STRUCTURED=2 };
+enum enum_udt_type_category { DISTINCT = 1, STRUCTURED = 2 };
 
 #endif  // SQL_UDT_TYPE_CATEGORY_H

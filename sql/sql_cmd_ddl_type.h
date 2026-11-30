@@ -56,6 +56,9 @@ class Sql_cmd_ddl_type : public Sql_cmd_ddl {
                                           const char *method_name);
   bool execute_add_method(THD *thd, const dd::UDT_Type *udt_type,
                           const PT_type_add_method_def *method_def);
+  bool execute_add_method_parameter(
+      THD *thd, const dd::UDT_Method *udt_method,
+      const PT_method_parameter_def *parameter_def, size_t ordinal_position);
 
   Type_ident *m_type_ident;
 };

@@ -3480,7 +3480,7 @@ partial_method_specification:
           opt_method_kind METHOD_SYM IDENT_sys '(' opt_sql_parameter_declaration_list ')'
           returns_clause opt_specific_method_name
           {
-            $$= NEW_PTN PT_type_add_method_def($3, $1, $7, $8);
+            $$= NEW_PTN PT_type_add_method_def($3, $1, $7, $5, $8);
           }
         ;
 

@@ -82,17 +82,18 @@
 
 namespace dd {
 
-#ifdef LATER
-bool udt_method_exists(dd::cache::Dictionary_client *dc,
-                       const char *schema_name, const char *type_name,
-                       const char *method_name, bool *exists) {
+bool udt_parameter_exists(THD *thd, const dd::UDT_Method &method_obj,
+                          const char *parameter_name, bool *exists) {
   DBUG_TRACE;
   assert(exists);
 
-  // Tables exist if they can be acquired.
-  dd::cache::Dictionary_client::Auto_releaser releaser(client);
-  const dd::UDT_Type *type_obj = nullptr;
-  if (client->acquire(schema_name, name, &type_obj)) {
+  dd::cache::Dictionary_client::Auto_releaser releaser(thd->dd_client());
+  dd::String_type name(parameter_name);
+  dd::UDT_Parameter::Name_key parameter_key;
+  dd::UDT_Parameter::update_name_key(&parameter_key, method_obj.id(), name);
+  const dd::UDT_Parameter *type_obj = nullptr;
+
+  if (thd->dd_client()->acquire(parameter_key, &type_obj)) {
     // Error is reported by the dictionary subsystem.
     return true;
   }
@@ -100,13 +101,14 @@ bool udt_method_exists(dd::cache::Dictionary_client *dc,
 
   return false;
 }
-#endif
 
 bool create_udt_parameter(THD *thd, const dd::UDT_Method &method_obj,
-                          const dd::String_type &parameter_name) {
+                          const dd::String_type &parameter_name,
+                          size_t ordinal_position) {
   std::unique_ptr<dd::UDT_Parameter> obj(method_obj.create_udt_parameter(thd));
 
   obj->set_name(parameter_name);
+  obj->set_ordinal_position(ordinal_position);
 
   return thd->dd_client()->store(obj.get());
 }

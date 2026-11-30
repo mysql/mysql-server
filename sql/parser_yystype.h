@@ -45,8 +45,6 @@
 #include "sql/mem_root_array.h"
 #include "sql/method_call_option.h"
 #include "sql/null_call_option.h"
-#include "sql/sp_pcontext.h"
-#include "sql/sql_data_access.h"
 #include "sql/olap.h"
 #include "sql/opt_hints.h"  // opt_hints_enum
 #include "sql/ordering_option.h"
@@ -55,9 +53,11 @@
 #include "sql/resourcegroups/platform/thread_attrs_api.h"  // ...::cpu_id_t
 #include "sql/resourcegroups/resource_group_basic_types.h"  // resourcegroups::Range
 #include "sql/set_var.h"
-#include "sql/sql_admin.h"     // Sql_cmd_analyze_table::Histogram_command
-#include "sql/sql_alter.h"     // Alter_info::enum_with_validation
-#include "sql/sql_exchange.h"  // Line_separators, enum_filetype
+#include "sql/sp_pcontext.h"
+#include "sql/sql_admin.h"  // Sql_cmd_analyze_table::Histogram_command
+#include "sql/sql_alter.h"  // Alter_info::enum_with_validation
+#include "sql/sql_data_access.h"
+#include "sql/sql_exchange.h"         // Line_separators, enum_filetype
 #include "sql/sql_get_diagnostics.h"  // Diagnostics_information::Which_area
 #include "sql/sql_signal.h"           // enum_condition_item_name
 #include "sql/table.h"                // index_hint_type

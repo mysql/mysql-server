@@ -11137,6 +11137,9 @@ ER_UDT_ORDERING_METHOD_USED
 ER_DUPLICATE_UDT_METHOD_CHARACTERISTICS
   eng "Duplicate method characteristic (%s)"
 
+ER_UDT_PARAMETER_EXISTS
+  eng "User defined type parameter '%-.192s' in method '%-.192s' already exists"
+
 #
 #  End of "9.7 cal-ver compatibility lineage (starts from 26.7)" error messages (server-to-client).
 #

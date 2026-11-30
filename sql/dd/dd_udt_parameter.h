@@ -43,12 +43,12 @@ namespace cache {
 class Dictionary_client;
 }
 
-bool udt_parameter_exists(dd::cache::Dictionary_client *client,
-                          const char *schema_name, const char *type_name,
-                          const char *method_name, bool *exists);
+bool udt_parameter_exists(THD *thd, const dd::UDT_Method &method_obj,
+                          const char *parameter_name, bool *exists);
 
 bool create_udt_parameter(THD *thd, const dd::UDT_Method &method_obj,
-                          const dd::String_type &parameter_name);
+                          const dd::String_type &parameter_name,
+                          size_t ordinal_position);
 
 bool drop_udt_parameter(THD *thd, const dd::UDT_Parameter &parameter_def);
 
