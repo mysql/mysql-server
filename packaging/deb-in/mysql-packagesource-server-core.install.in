@@ -52,9 +52,9 @@ usr/share/man/man1/mysqld_safe.1
 usr/share/man/man1/perror.1
 usr/share/man/man8/mysqld.8
 # private shared libraries
-usr/lib/mysql/private/libicui18n.so.77.1
-usr/lib/mysql/private/libicustubdata.so.77.1
-usr/lib/mysql/private/libicuuc.so.77.1
+usr/lib/mysql/private/libicui18n.so.79.1
+usr/lib/mysql/private/libicustubdata.so.79.1
+usr/lib/mysql/private/libicuuc.so.79.1
 usr/lib/mysql/private/libprotobuf-lite.so.24.4.0
 usr/lib/mysql/private/libprotobuf.so.24.4.0
 usr/lib/mysql/private/libabsl_base.so
@@ -148,11 +148,11 @@ usr/lib/mysql/private/libabsl_tracing_internal.so
 usr/lib/mysql/private/libabsl_utf8_for_code_point.so
 usr/lib/mysql/private/libabsl_vlog_config_internal.so
 # private data files
-usr/lib/mysql/private/icudt77l/cnvalias.icu
-usr/lib/mysql/private/icudt77l/uemoji.icu
-usr/lib/mysql/private/icudt77l/ulayout.icu
-usr/lib/mysql/private/icudt77l/unames.icu
-usr/lib/mysql/private/icudt77l/brkitr/*
+usr/lib/mysql/private/icudt79l/cnvalias.icu
+usr/lib/mysql/private/icudt79l/uemoji.icu
+usr/lib/mysql/private/icudt79l/ulayout.icu
+usr/lib/mysql/private/icudt79l/unames.icu
+usr/lib/mysql/private/icudt79l/brkitr/*
 # plugins
 usr/lib/mysql/plugin/component_log_filter_dragnet.so
 usr/lib/mysql/plugin/component_log_sink_json.so
