@@ -39,7 +39,13 @@ extern MY_UNICASE_INFO my_unicase_turkish;
 extern MY_UNICASE_INFO my_unicase_mysql500;
 extern MY_UNICASE_INFO my_unicase_unicode520;
 
-extern MY_UNI_CTYPE my_uni_ctype[256];
+/**
+  Look up MySQL character classification flags in the Unicode 18 tables.
+
+  @param wc Decoded code point. The caller must ensure wc <= 0x10FFFF.
+  @return A bitmask of MySQL ctype flags, or zero if no flags apply.
+*/
+int my_unicode_ctype(my_wc_t wc);
 
 extern MY_COLLATION_HANDLER my_collation_mb_bin_handler;
 extern MY_COLLATION_HANDLER my_collation_8bit_bin_handler;
@@ -89,8 +95,19 @@ int my_wc_mb_8bit(const CHARSET_INFO *cs, my_wc_t wc, uint8_t *s, uint8_t *e);
 
 int my_mb_ctype_8bit(const CHARSET_INFO *, int *, const uint8_t *,
                      const uint8_t *);
-int my_mb_ctype_mb(const CHARSET_INFO *, int *, const uint8_t *,
-                   const uint8_t *);
+/**
+  Decode and classify the first character in a multibyte input range.
+
+  @param cs Character set used to decode the input.
+  @param[out] ctype MySQL ctype flags. Set to zero if decoding fails or the
+    decoded value exceeds U+10FFFF.
+  @param s First input byte.
+  @param e One past the last input byte.
+  @return The underlying decoder result, including the byte count on success
+    or the decoder's error result on failure.
+*/
+int my_mb_ctype_mb(const CHARSET_INFO *cs, int *ctype, const uint8_t *s,
+                   const uint8_t *e);
 
 size_t my_scan_8bit(const CHARSET_INFO *cs, const char *b, const char *e,
                     int sq);

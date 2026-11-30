@@ -1,0 +1,22 @@
+CREATE TABLE u18_ft (body TEXT, FULLTEXT(body))
+ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+SET @letter=CONVERT(0xF098B880 USING utf8mb4);
+INSERT INTO u18_ft VALUES (REPEAT(@letter,4)),('quartzword');
+SELECT COUNT(*) AS jurchen_hits FROM u18_ft
+WHERE MATCH(body) AGAINST (REPEAT(@letter,4) IN BOOLEAN MODE);
+jurchen_hits
+1
+SELECT COUNT(*) AS control_hits FROM u18_ft
+WHERE MATCH(body) AGAINST ('quartzword' IN BOOLEAN MODE);
+control_hits
+1
+ALTER TABLE u18_ft ENGINE=MyISAM;
+SELECT COUNT(*) AS myisam_hits FROM u18_ft
+WHERE MATCH(body) AGAINST (REPEAT(@letter,4) IN BOOLEAN MODE);
+myisam_hits
+1
+DROP TABLE u18_ft;
+SET NAMES utf8mb4;
+SELECT EXTRACTVALUE('<𘸀>ok</𘸀>', '/𘸀') AS xpath_name;
+xpath_name
+ok

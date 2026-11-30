@@ -1315,12 +1315,7 @@ int my_mb_ctype_mb(const CHARSET_INFO *cs, int *ctype, const uint8_t *s,
                    const uint8_t *e) {
   my_wc_t wc;
   int const res = cs->cset->mb_wc(cs, &wc, s, e);
-  if (res <= 0 || wc > 0xFFFF)
-    *ctype = 0;
-  else
-    *ctype = my_uni_ctype[wc >> 8].ctype
-                 ? my_uni_ctype[wc >> 8].ctype[wc & 0xFF]
-                 : my_uni_ctype[wc >> 8].pctype;
+  *ctype = res > 0 && wc <= 0x10FFFF ? my_unicode_ctype(wc) : 0;
   return res;
 }
 
