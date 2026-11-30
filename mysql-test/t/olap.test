@@ -1631,3 +1631,83 @@ ORDER BY S;
 
 DROP TABLE t;
 
+
+--echo #
+--echo # Bug#121011: subquery_to_derived causes wrong result with
+--echo # GROUP BY ... WITH ROLLUP
+--echo #
+SET @save_optimizer_switch=@@optimizer_switch;
+SET optimizer_switch='subquery_to_derived=on';
+
+CREATE TABLE t1 (a INT, b INT);
+CREATE TABLE t2 (a INT, b INT);
+INSERT INTO t1 VALUES (NULL, 10), (1, 10), (1, 20), (2, 10);
+INSERT INTO t2 VALUES (1, 10), (1, 20), (2, 10);
+
+--echo # SELECT correlation must observe the current ROLLUP level
+--sorted_result
+SELECT a, GROUPING(a) AS g,
+       (SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a) AS cnt
+FROM t1
+GROUP BY a WITH ROLLUP;
+
+--echo # HAVING correlation must observe the current ROLLUP level
+--sorted_result
+SELECT a, GROUPING(a) AS g
+FROM t1
+GROUP BY a WITH ROLLUP
+HAVING (SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a) = 0;
+
+--echo # A HAVING alias also sees intermediate subtotals
+--sorted_result
+SELECT a, b, GROUPING(a, b) AS g,
+       (SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a AND t2.b = t1.b) AS cnt
+FROM t1
+GROUP BY a, b WITH ROLLUP
+HAVING cnt = 0;
+
+# The optimizer trace for the rewrite is produced during preparation.
+--disable_ps_protocol
+SET optimizer_trace='enabled=on';
+
+--echo # Grouping expressions can still be decorrelated
+--sorted_result
+SELECT (SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a) + 1 AS k, COUNT(*) AS n
+FROM t1
+GROUP BY k WITH ROLLUP;
+SELECT JSON_SEARCH(trace, 'one', 'scalar subquery') IS NOT NULL AS transformed
+FROM information_schema.optimizer_trace;
+SET optimizer_trace='enabled=off';
+--enable_ps_protocol
+
+--echo # Aggregate arguments are evaluated before ROLLUP
+--sorted_result
+SELECT a, GROUPING(a) AS g,
+       SUM((SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a)) AS n
+FROM t1
+GROUP BY a WITH ROLLUP;
+
+--echo # Empty ROLLUP still evaluates the grand-total subquery
+DELETE FROM t1;
+SELECT a, GROUPING(a) AS g, COUNT(*) AS n,
+       (SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a) AS cnt
+FROM t1
+GROUP BY a WITH ROLLUP;
+
+--echo # Implicit grouping clears its no-row state between executions
+SET @save_sql_mode=@@sql_mode;
+SET sql_mode=REPLACE(@@sql_mode, 'ONLY_FULL_GROUP_BY', '');
+SET optimizer_switch='subquery_to_derived=off';
+PREPARE ps FROM '
+SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM t2 WHERE t2.a = t1.a) AS cnt
+FROM t1';
+EXECUTE ps;
+INSERT INTO t1 VALUES (2, 10);
+EXECUTE ps;
+DELETE FROM t1;
+EXECUTE ps;
+DEALLOCATE PREPARE ps;
+SET sql_mode=@save_sql_mode;
+
+DROP TABLE t1, t2;
+SET optimizer_switch=@save_optimizer_switch;
