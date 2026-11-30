@@ -8842,34 +8842,45 @@ bool Query_block::supported_correlated_scalar_subquery(THD *thd,
 }
 
 /**
-  Whether a scalar subquery is evaluated after grouping in an expression.
+  Whether a scalar subquery has an occurrence evaluated after grouping.
 
   Grouped expressions are evaluated before aggregation; their ROLLUP wrappers
   supply NULL at higher levels without re-evaluating the subquery. References
   to grouped expressions (for example, an alias in HAVING) have the same
   semantics. Grouped aggregate arguments are also evaluated before ROLLUP.
 */
-static bool subquery_is_evaluated_after_grouping(Query_block *query_block,
-                                                 Item *expr, Item *subquery) {
+static bool subquery_is_evaluated_after_grouping(
+    Query_block *query_block, const Item::Css_info &subquery) {
   class Walker : public Item_tree_walker {
    public:
     using Item_tree_walker::is_stopped;
     using Item_tree_walker::stop_at;
-  } walker;
-  bool found = false;
-  WalkItem(expr, enum_walk::PREFIX | enum_walk::POSTFIX, [&](Item *item) {
-    if (walker.is_stopped(item) || !item->has_subquery()) return false;
-    if (is_rollup_group_wrapper(item) ||
-        query_block->find_in_group_list(item, /*rollup_level=*/nullptr) !=
-            nullptr ||
-        (item->type() == Item::SUM_FUNC_ITEM && !item->m_is_window_function)) {
-      walker.stop_at(item);
-    } else if (item == subquery) {
-      found = true;
-    }
-    return false;
-  });
-  return found;
+  };
+
+  const auto after_grouping = [&](Item *expr) {
+    Walker walker;
+    return WalkItem(
+        expr, enum_walk::PREFIX | enum_walk::POSTFIX, [&](Item *item) {
+          if (walker.is_stopped(item) || !item->has_subquery()) return false;
+          if (is_rollup_group_wrapper(item) ||
+              query_block->find_in_group_list(item, /*rollup_level=*/nullptr) !=
+                  nullptr ||
+              (item->type() == Item::SUM_FUNC_ITEM &&
+               !item->m_is_window_function)) {
+            walker.stop_at(item);
+            return false;
+          }
+          return item == subquery.item;
+        });
+  };
+
+  auto fields = query_block->visible_fields();
+  return ((subquery.m_locations &
+           Item::Collect_scalar_subquery_info::L_SELECT) &&
+          std::any_of(fields.begin(), fields.end(), after_grouping)) ||
+         ((subquery.m_locations &
+           Item::Collect_scalar_subquery_info::L_HAVING) &&
+          after_grouping(query_block->having_cond()));
 }
 
 bool Query_block::transform_scalar_subqueries_to_join_with_derived(THD *thd) {
@@ -9028,24 +9039,9 @@ bool Query_block::transform_scalar_subqueries_to_join_with_derived(THD *thd) {
       // correlations before ROLLUP. Subqueries inside grouped expressions
       // still qualify for the transformation, since they are evaluated before
       // aggregation and the grouped result itself is rolled up.
-      if (olap == ROLLUP_TYPE) {
-        bool evaluated_after_grouping = false;
-        if (subquery.m_locations &
-            Item::Collect_scalar_subquery_info::L_SELECT) {
-          for (Item *expr : visible_fields()) {
-            if (subquery_is_evaluated_after_grouping(this, expr, subq)) {
-              evaluated_after_grouping = true;
-              break;
-            }
-          }
-        }
-        if (!evaluated_after_grouping &&
-            (subquery.m_locations &
-             Item::Collect_scalar_subquery_info::L_HAVING))
-          evaluated_after_grouping =
-              subquery_is_evaluated_after_grouping(this, m_having_cond, subq);
-        if (evaluated_after_grouping) continue;
-      }
+      if (olap == ROLLUP_TYPE &&
+          subquery_is_evaluated_after_grouping(this, subquery))
+        continue;
 
       // We have a correlated subquery. Check if we can handle it or not (only
       // applicable for subqueries without set operations)
