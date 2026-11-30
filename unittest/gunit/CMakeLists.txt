@@ -332,6 +332,10 @@ ENDIF()
 IF(WIN32)
   LIST(APPEND SERVER_TESTS win_tests)
 ENDIF()
+# The test relies on RLIMIT_NPROC limiting threads.
+IF(LINUX)
+  LIST(APPEND SERVER_TESTS rpl_csa_conflict_manager)
+ENDIF()
 
 # Suppress -Wformat-overflow= for my_safe_snprintf(" %s ", nullptr)
 MY_CHECK_CXX_COMPILER_WARNING("format-overflow" HAS_WARN_FLAG)

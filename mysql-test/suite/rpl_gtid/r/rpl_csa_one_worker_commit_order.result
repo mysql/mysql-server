@@ -1,0 +1,28 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+CREATE TABLE t1 (a INT PRIMARY KEY, b INT);
+CREATE TABLE t2 (a INT PRIMARY KEY, b INT);
+INSERT INTO t1 VALUES (1, 0);
+INSERT INTO t2 VALUES (1, 0);
+include/rpl/sync_to_replica.inc
+FLUSH BINARY LOGS;
+BEGIN;
+SELECT b FROM t1 WHERE a = 1 FOR UPDATE;
+b
+0
+[connection master]
+UPDATE t1 SET b = b + 1 WHERE a = 1;
+UPDATE t2 SET b = b + 1 WHERE a = 1;
+UPDATE t2 SET b = b + 10 WHERE a = 1;
+UPDATE t1 SET b = b + 10 WHERE a = 1;
+[connection slave]
+COMMIT;
+[connection master]
+include/rpl/sync_to_replica.inc
+include/assert.inc [The replica commits in source order]
+[connection master]
+DROP TABLE t1, t2;
+include/rpl/deinit.inc

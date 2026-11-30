@@ -185,10 +185,8 @@ bool Multisource_info::delete_mi(const char *channel_name) {
     mi->channel_assert_some_wrlock();
     mi->wait_until_no_reference(current_thd);
     if (mi->rli) {
-      if (!strcmp(mi->get_channel(), channel_map.get_default_channel())) {
-        auto restored_id = mi->rli->get_channel_instance_id();
-        m_restored_channels_ids.push_back(restored_id);
-      }
+      // Every deleted channel gives its CSA instance id back for reuse.
+      m_restored_channels_ids.push_back(mi->rli->get_channel_instance_id());
       delete mi->rli;
     }
     delete mi;

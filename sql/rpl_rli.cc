@@ -2343,10 +2343,13 @@ bool Relay_log_info::read_info(Rpl_info_handler *from) {
     if (!!from->get_info((&tmp_applier_ev_mem_limit), 1)) {
       return true;
     }
-    if (tmp_applier_ev_mem_limit < applier_event_memory_limit_default) {
+    // CHANGE REPLICATION SOURCE never stores 0; the row is damaged.
+    if (tmp_applier_ev_mem_limit == 0) {
       return true;
     }
-    set_applier_event_memory_limit(tmp_applier_ev_mem_limit);
+    // Same floor as CHANGE REPLICATION SOURCE: the largest event must fit.
+    set_applier_event_memory_limit(
+        std::max<ulong>(tmp_applier_ev_mem_limit, replica_max_allowed_packet));
   }
 
   group_relay_log_pos = temp_group_relay_log_pos;

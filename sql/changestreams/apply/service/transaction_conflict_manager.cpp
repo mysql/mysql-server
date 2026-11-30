@@ -27,17 +27,24 @@ using namespace mysql::binlog::event;
 
 namespace mysql::csa {
 
-void Transaction_conflict_manager::start() {
+bool Transaction_conflict_manager::start() {
   m_is_stopped = false;
   m_scheduled_tasks = 0;
   m_thread = Thread_type(&Transaction_conflict_manager::run_thread, this);
+  if (!m_thread.joinable()) {
+    // No thread will set m_end, so stop() must not wait for it.
+    m_is_stopped = true;
+    m_end = true;
+    return true;
+  }
+  return false;
 }
 
 void Transaction_conflict_manager::stop() {
   m_is_stopped = true;
   m_cache.notify_all();
   m_end.wait(false);
-  m_thread.join();
+  if (m_thread.joinable()) m_thread.join();
 }
 
 bool Transaction_conflict_manager::is_stopped() const { return m_is_stopped; }

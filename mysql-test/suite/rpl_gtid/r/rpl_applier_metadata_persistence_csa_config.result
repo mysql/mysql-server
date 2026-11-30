@@ -25,10 +25,17 @@ CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_WORKER_COUNT = 0;
 ERROR HY000: Applier thread count out of bounds. Please specify a value between 1 and 1024.
 CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_WORKER_COUNT = 1025;
 ERROR HY000: Applier thread count out of bounds. Please specify a value between 1 and 1024.
+CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 4294967296;
+ERROR HY000: Incorrect APPLIER_EVENT_MEMORY_LIMIT value: '4294967296'
 CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 1;
 Warnings:
 Warning	6905	Applier event memory limit out of bounds. Actual limit has been set to the max_allowed_packet.
 include/assert.inc [Expect that APPLIER_EVENT_MEMORY_LIMIT is set to replica_max_allowed_packet in the 'mysql.slave_relay_log_info' system table]
+SET GLOBAL replica_max_allowed_packet = 1048576;
+CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 67108864;
+include/rpl/restart_server.inc [server_number=2]
+[connection slave]
+include/assert.inc [Expect that the stored limit was loaded, raised to replica_max_allowed_packet]
 CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_WORKER_COUNT = 8, APPLIER_EVENT_MEMORY_LIMIT = 1073741825;
 include/rpl/start_replica.inc
 include/assert.inc [Expect that APPLIER_VERSION is set to CSA in the 'mysql.slave_relay_log_info' system table]

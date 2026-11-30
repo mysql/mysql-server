@@ -14,7 +14,9 @@
 #     ER_CRST_APPLIER_EVENT_MEMORY_LIMIT_ONLY_FOR_CSA
 # R3. Range checks: APPLIER_WORKER_COUNT must be 1-1024,
 #     APPLIER_EVENT_MEMORY_LIMIT adjusted to replica_max_allowed_packet
-#     if too low
+#     if too low, and rejected above 4294967295
+# R5. A stored APPLIER_EVENT_MEMORY_LIMIT below 1 GiB is loaded after a
+#     restart, raised to replica_max_allowed_packet if needed
 # R4. Persistence: Settings persist after SET and survive RESET REPLICA
 #     (but not RESET REPLICA ALL)
 #
@@ -23,9 +25,10 @@
 #  1. Setup replication with MTA defaults
 #  2. Assert initial MTA configuration in system and PFS tables
 #  3. Test error cases for CSA-only options when not enabled
-#  4. Set CSA configuration and verify persistence after restart
-#  5. Test RESET REPLICA clears nothing, RESET REPLICA ALL clears all
-#  6. Cleanup
+#  4. Store a limit below 1 GiB, restart the replica and check the limit
+#  5. Set CSA configuration and verify persistence
+#  6. Test RESET REPLICA clears nothing, RESET REPLICA ALL clears all
+#  7. Cleanup
 #
 # ====References====
 #
@@ -98,6 +101,8 @@ CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_WORKER_COUNT = 0;
 
 --error ER_CRST_APPLIER_WORKER_COUNT_OUT_OF_RANGE
 CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_WORKER_COUNT = 1025;
+--error ER_WRONG_VALUE
+CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 4294967296;
 
 # No error, limit will be adjusted
 CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 1;
@@ -105,6 +110,18 @@ CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 1
 --let $current_packet_max = `SELECT @@GLOBAL.replica_max_allowed_packet`
 --let $count = `SELECT COUNT(*) FROM mysql.slave_relay_log_info WHERE `APPLIER_EVENT_MEMORY_LIMIT` = $current_packet_max`
 --let $assert_text = Expect that APPLIER_EVENT_MEMORY_LIMIT is set to replica_max_allowed_packet in the 'mysql.slave_relay_log_info' system table
+--let $assert_cond = $count = 1
+--source include/assert.inc
+
+# A limit below 1 GiB is loaded after a restart
+SET GLOBAL replica_max_allowed_packet = 1048576;
+CHANGE REPLICATION SOURCE TO APPLIER_VERSION = 2, APPLIER_EVENT_MEMORY_LIMIT = 67108864;
+--let $rpl_server_number = 2
+--source include/rpl/restart_server.inc
+--source include/rpl/connection_replica.inc
+--let $current_packet_max = `SELECT @@GLOBAL.replica_max_allowed_packet`
+--let $count = `SELECT COUNT(*) FROM performance_schema.replication_applier_configuration WHERE APPLIER_VERSION = 2 AND APPLIER_EVENT_MEMORY_LIMIT = $current_packet_max`
+--let $assert_text = Expect that the stored limit was loaded, raised to replica_max_allowed_packet
 --let $assert_cond = $count = 1
 --source include/assert.inc
 

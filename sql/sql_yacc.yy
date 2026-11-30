@@ -3211,7 +3211,7 @@ source_def:
           {
             Lex->mi.applier_worker_count = $3;
           }
-        | APPLIER_EVENT_MEMORY_LIMIT_SYM EQ ulong_num
+        | APPLIER_EVENT_MEMORY_LIMIT_SYM EQ ulonglong_num
           {
             Lex->mi.applier_event_memory_limit = $3;
           }

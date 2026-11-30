@@ -7176,9 +7176,10 @@ extern "C" void *handle_slave_sql(void *arg) {
 
       rli->current_mts_submode = new Mts_submode_logical_clock();
 
-      // Only use replica preserve commit order if more than 1 worker exists
+      // Only use replica preserve commit order if more than 1 worker exists.
+      // CSA does not apply in relay log order, so it needs it with 1 worker.
       if (opt_replica_preserve_commit_order && !rli->is_parallel_exec() &&
-          rli->get_applier_worker_count() > 1) {
+          (rli->get_applier_worker_count() > 1 || rli->is_csa_enabled())) {
         std::size_t com_workers = rli->get_applier_worker_count();
         commit_order_mngr = new Commit_order_manager(com_workers);
       }
@@ -10184,7 +10185,9 @@ static bool change_execute_options(THD *thd, LEX_SOURCE_INFO *lex_mi,
       mi->rli->set_applier_event_memory_limit(replica_max_allowed_packet);
       return false;
     }
-    mi->rli->set_applier_event_memory_limit(lex_mi->applier_event_memory_limit);
+    // evaluate_inter_option_dependencies() rejected values above UINT_MAX.
+    mi->rli->set_applier_event_memory_limit(
+        static_cast<ulong>(lex_mi->applier_event_memory_limit));
   }
 
   return false;
@@ -10442,6 +10445,13 @@ bool is_option_enabled_or_will_be(bool base_value, int option_value) {
 int evaluate_inter_option_dependencies(const LEX_SOURCE_INFO *lex_mi,
                                        Master_info *mi) {
   int error = 0;
+  // The limit is stored in a 32-bit field and an INTEGER UNSIGNED column.
+  if (lex_mi->applier_event_memory_limit > UINT_MAX) {
+    error = ER_WRONG_VALUE;
+    my_error(error, MYF(0), "APPLIER_EVENT_MEMORY_LIMIT",
+             std::to_string(lex_mi->applier_event_memory_limit).c_str());
+    return error;
+  }
 
   /**
     We first define the variables used and then we group the checks for
