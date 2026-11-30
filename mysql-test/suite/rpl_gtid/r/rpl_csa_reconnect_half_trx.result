@@ -1,0 +1,36 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+[connection slave]
+CHANGE REPLICATION SOURCE TO SOURCE_CONNECT_RETRY = 1;
+include/rpl/start_replica.inc
+[connection master]
+
+# 1. Set up a CSA replica with relay_log_space_limit = 1000000.
+
+CREATE TABLE t1 (c1 INT UNSIGNED PRIMARY KEY NOT NULL AUTO_INCREMENT,
+c2 LONGTEXT);
+include/rpl/sync_to_replica.inc
+include/rpl/stop_replica.inc
+
+# 2. Stop the receiver inside T and wait until a worker applies T.
+
+[connection master]
+BEGIN;
+INSERT INTO t1 (c2) VALUES (REPEAT('a', 350000));
+INSERT INTO t1 (c2) VALUES (REPEAT('b', 350000));
+COMMIT;
+INSERT INTO t1 (c2) VALUES ('after');
+[connection slave]
+START REPLICA SQL_THREAD;
+include/rpl/receive_event_count.inc
+
+# 3. Restart the receiver and check that T and the next transaction
+#    are applied.
+
+START REPLICA IO_THREAD;
+[connection master]
+DROP TABLE t1;
+include/rpl/deinit.inc

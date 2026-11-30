@@ -39,11 +39,10 @@ Fetchable_transaction::Fetchable_transaction(
 
 void Fetchable_transaction::set_success() {
   std::lock_guard<std::mutex> lock(m_mutex);
-  auto bit = m_event_set_batches.begin();
-  while (bit != m_event_set_batches.end()) {
-    bit->get()->set_success();
-    ++bit;
-  }
+  // Worker and reader can both finish a skipped copy; report it once.
+  if (m_is_success) return;
+  m_is_success = true;
+  for (const auto &batch : m_event_set_batches) batch->set_success();
 }
 
 Fetchable_transaction::~Fetchable_transaction() {}
@@ -55,6 +54,8 @@ void Fetchable_transaction::reset_fetching(bool all) {
     batch->reset(all);
   }
   m_is_done = false;
+  // IMR re-dispatches an aborted job on the same transaction.
+  m_is_success = false;
   m_is_truncated.store(false, std::memory_order_release);
   m_status = Return_status::ok;
   m_error_message.assign("");
@@ -171,6 +172,8 @@ void Fetchable_transaction::set_fetching_done() {
 void Fetchable_transaction::append_batch(Event_set_fetchable_ptr batch) {
   {
     std::lock_guard<std::mutex> lock(m_mutex);
+    // A finished transaction does not need the events of a late batch.
+    if (m_is_success) batch->set_success();
     m_event_set_batches.push_back(std::move(batch));
     if (m_current_batch_it == m_event_set_batches.end()) {
       m_current_batch_it = m_event_set_batches.begin();

@@ -447,6 +447,13 @@ Job_ptr Relay_log_adaptive_reader::read() {
         if (optional_event) {
           m_current_fde = optional_event;
         }
+        // A source FDE inside a transaction follows a reconnect: drop the copy.
+        if (optional_event && optional_event->common_header->log_pos != 0 &&
+            !optional_event->is_relay_log_event() && m_is_in_trx &&
+            m_active_fetchable_transaction) {
+          m_active_fetchable_transaction->set_success();
+          truncate_active_transaction(job);
+        }
         if (optional_event && optional_event->common_header->log_pos != 0 &&
             !m_is_in_trx) {
           if (m_active_fetchable_transaction) {

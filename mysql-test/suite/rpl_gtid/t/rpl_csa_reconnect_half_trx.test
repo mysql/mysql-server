@@ -1,0 +1,90 @@
+# ==== Purpose ====
+#
+# Check that a CSA replica handles a half-received transaction left by a
+# receiver reconnect.
+#
+# ==== Requirements ====
+#
+# R1. With relay_log_space_limit set, the CSA reader drops the half-received
+#     copy and frees relay log space, so the receiver can write the resent
+#     transaction.
+# R2. A worker that skips a transaction because its GTID is already executed
+#     does not show it as APPLYING_TRANSACTION.
+#
+# ==== Implementation ====
+#
+# 1. Set up a CSA replica with relay_log_space_limit = 1000000.
+# 2. Restart the applier, which reads CREATE TABLE again and skips it. Stop
+#    the receiver inside a 700 KB transaction T and wait until a worker
+#    applies T. Check that no worker shows CREATE TABLE as applying (R2).
+# 3. Restart the receiver. The resent T does not fit in the space limit, so
+#    the receiver waits for space. Check that T and the next transaction are
+#    applied (R1).
+#
+# ==== References ====
+#
+# CSA: with relay_log_space_limit, a reconnect inside a transaction
+# deadlocks the receiver against the reader
+# CSA: stale APPLYING_TRANSACTION after a truncated or GTID-skipped job
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+# Compression puts a transaction in one event, so the receiver cannot stop
+# inside it.
+--source include/not_binlog_transaction_compression_on.inc
+--let $rpl_applier_version = 2:2
+# The test checks the on-disk relay log reader.
+--let $rpl_in_memory_relaylog = OFF
+--let $rpl_skip_start_slave = 1
+--source include/rpl/init_source_replica.inc
+--source include/rpl/connection_replica.inc
+CHANGE REPLICATION SOURCE TO SOURCE_CONNECT_RETRY = 1;
+--source include/rpl/start_replica.inc
+--source include/rpl/connection_source.inc
+
+--echo
+--echo # 1. Set up a CSA replica with relay_log_space_limit = 1000000.
+--echo
+--let $trx_ddl = `SELECT CONCAT(@@GLOBAL.server_uuid, ':1')`
+--let $trx_t = `SELECT CONCAT(@@GLOBAL.server_uuid, ':2')`
+CREATE TABLE t1 (c1 INT UNSIGNED PRIMARY KEY NOT NULL AUTO_INCREMENT,
+                 c2 LONGTEXT);
+--source include/rpl/sync_to_replica.inc
+--source include/rpl/stop_replica.inc
+
+--echo
+--echo # 2. Stop the receiver inside T and wait until a worker applies T.
+--echo
+--source include/rpl/connection_source.inc
+BEGIN;
+INSERT INTO t1 (c2) VALUES (REPEAT('a', 350000));
+INSERT INTO t1 (c2) VALUES (REPEAT('b', 350000));
+COMMIT;
+INSERT INTO t1 (c2) VALUES ('after');
+
+--source include/rpl/connection_replica.inc
+START REPLICA SQL_THREAD;
+# Stop after GTID, BEGIN, Table_map and Write_rows of T.
+--let $rpl_after_received_events_action = stop
+--let $rpl_event_count = 4
+--let $rpl_skip_event_count_print_in_result_log = 1
+--source include/rpl/receive_event_count.inc
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.replication_applier_status_by_worker WHERE APPLYING_TRANSACTION = '$trx_t'
+--source include/wait_condition.inc
+--let $wait_condition = SELECT COUNT(*) = 0 FROM performance_schema.replication_applier_status_by_worker WHERE APPLYING_TRANSACTION = '$trx_ddl'
+--source include/wait_condition_or_abort.inc
+
+--echo
+--echo # 3. Restart the receiver and check that T and the next transaction
+--echo #    are applied.
+--echo
+START REPLICA IO_THREAD;
+--let $wait_timeout = 60
+--let $wait_condition = SELECT COUNT(*) = 3 FROM t1
+--source include/wait_condition_or_abort.inc
+--let $wait_timeout =
+
+--source include/rpl/connection_source.inc
+DROP TABLE t1;
+--source include/rpl/deinit.inc
