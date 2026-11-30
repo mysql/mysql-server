@@ -684,6 +684,14 @@ static bool uca_wildcmp(const CHARSET_INFO *cs, const char *str,
 }
 #endif
 
+TEST(UCAWildCmpTest, UCA1800WildCmp) {
+  CHARSET_INFO *cs = get_charset_by_name("utf8mb4_1800_ai_ci", MYF(0));
+  ASSERT_NE(nullptr, cs);
+  EXPECT_TRUE(uca_wildcmp(cs, "aB", "_b"));
+  EXPECT_TRUE(uca_wildcmp(cs, "Y", u8"\u00dd"));
+  EXPECT_FALSE(uca_wildcmp(cs, "abc", "a_d"));
+}
+
 TEST(UCAWildCmpTest, UCA900WildCmp) {
   CHARSET_INFO *cs = get_charset_by_name("utf8mb4_0900_ai_ci", MYF(0));
 

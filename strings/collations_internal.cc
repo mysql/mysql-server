@@ -279,7 +279,68 @@ extern CHARSET_INFO my_charset_utf8mb4_gl_0900_ai_ci;
 extern CHARSET_INFO my_charset_utf8mb4_gl_0900_as_cs;
 extern CHARSET_INFO my_charset_utf8mb4_mn_cyrl_0900_ai_ci;
 extern CHARSET_INFO my_charset_utf8mb4_mn_cyrl_0900_as_cs;
-
+extern CHARSET_INFO my_charset_utf8mb4_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_de_pb_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_is_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_lv_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_ro_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_sl_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_pl_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_et_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_es_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_sv_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_tr_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_cs_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_da_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_lt_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_sk_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_es_trad_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_la_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_eo_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_hu_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_hr_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_vi_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_de_pb_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_is_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_lv_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_ro_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_sl_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_pl_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_et_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_es_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_sv_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_tr_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_cs_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_da_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_lt_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_sk_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_es_trad_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_la_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_eo_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_hu_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_hr_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_vi_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_ja_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_ja_1800_as_cs_ks;
+extern CHARSET_INFO my_charset_utf8mb4_1800_as_ci;
+extern CHARSET_INFO my_charset_utf8mb4_ru_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_ru_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_zh_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_nb_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_nb_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_nn_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_nn_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_sr_latn_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_sr_latn_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_bs_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_bs_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_bg_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_bg_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_gl_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_gl_1800_as_cs;
+extern CHARSET_INFO my_charset_utf8mb4_mn_cyrl_1800_ai_ci;
+extern CHARSET_INFO my_charset_utf8mb4_mn_cyrl_1800_as_cs;
 extern CHARSET_INFO my_charset_gb18030_unicode_520_ci;
 
 static CHARSET_INFO *hardcoded_charsets[] = {
@@ -472,6 +533,68 @@ static CHARSET_INFO *hardcoded_charsets[] = {
     &my_charset_utf8mb4_gl_0900_as_cs,
     &my_charset_utf8mb4_mn_cyrl_0900_ai_ci,
     &my_charset_utf8mb4_mn_cyrl_0900_as_cs,
+    &my_charset_utf8mb4_1800_ai_ci,
+    &my_charset_utf8mb4_de_pb_1800_ai_ci,
+    &my_charset_utf8mb4_is_1800_ai_ci,
+    &my_charset_utf8mb4_lv_1800_ai_ci,
+    &my_charset_utf8mb4_ro_1800_ai_ci,
+    &my_charset_utf8mb4_sl_1800_ai_ci,
+    &my_charset_utf8mb4_pl_1800_ai_ci,
+    &my_charset_utf8mb4_et_1800_ai_ci,
+    &my_charset_utf8mb4_es_1800_ai_ci,
+    &my_charset_utf8mb4_sv_1800_ai_ci,
+    &my_charset_utf8mb4_tr_1800_ai_ci,
+    &my_charset_utf8mb4_cs_1800_ai_ci,
+    &my_charset_utf8mb4_da_1800_ai_ci,
+    &my_charset_utf8mb4_lt_1800_ai_ci,
+    &my_charset_utf8mb4_sk_1800_ai_ci,
+    &my_charset_utf8mb4_es_trad_1800_ai_ci,
+    &my_charset_utf8mb4_la_1800_ai_ci,
+    &my_charset_utf8mb4_eo_1800_ai_ci,
+    &my_charset_utf8mb4_hu_1800_ai_ci,
+    &my_charset_utf8mb4_hr_1800_ai_ci,
+    &my_charset_utf8mb4_vi_1800_ai_ci,
+    &my_charset_utf8mb4_1800_as_cs,
+    &my_charset_utf8mb4_de_pb_1800_as_cs,
+    &my_charset_utf8mb4_is_1800_as_cs,
+    &my_charset_utf8mb4_lv_1800_as_cs,
+    &my_charset_utf8mb4_ro_1800_as_cs,
+    &my_charset_utf8mb4_sl_1800_as_cs,
+    &my_charset_utf8mb4_pl_1800_as_cs,
+    &my_charset_utf8mb4_et_1800_as_cs,
+    &my_charset_utf8mb4_es_1800_as_cs,
+    &my_charset_utf8mb4_sv_1800_as_cs,
+    &my_charset_utf8mb4_tr_1800_as_cs,
+    &my_charset_utf8mb4_cs_1800_as_cs,
+    &my_charset_utf8mb4_da_1800_as_cs,
+    &my_charset_utf8mb4_lt_1800_as_cs,
+    &my_charset_utf8mb4_sk_1800_as_cs,
+    &my_charset_utf8mb4_es_trad_1800_as_cs,
+    &my_charset_utf8mb4_la_1800_as_cs,
+    &my_charset_utf8mb4_eo_1800_as_cs,
+    &my_charset_utf8mb4_hu_1800_as_cs,
+    &my_charset_utf8mb4_hr_1800_as_cs,
+    &my_charset_utf8mb4_vi_1800_as_cs,
+    &my_charset_utf8mb4_ja_1800_as_cs,
+    &my_charset_utf8mb4_ja_1800_as_cs_ks,
+    &my_charset_utf8mb4_1800_as_ci,
+    &my_charset_utf8mb4_ru_1800_ai_ci,
+    &my_charset_utf8mb4_ru_1800_as_cs,
+    &my_charset_utf8mb4_zh_1800_as_cs,
+    &my_charset_utf8mb4_nb_1800_ai_ci,
+    &my_charset_utf8mb4_nb_1800_as_cs,
+    &my_charset_utf8mb4_nn_1800_ai_ci,
+    &my_charset_utf8mb4_nn_1800_as_cs,
+    &my_charset_utf8mb4_sr_latn_1800_ai_ci,
+    &my_charset_utf8mb4_sr_latn_1800_as_cs,
+    &my_charset_utf8mb4_bs_1800_ai_ci,
+    &my_charset_utf8mb4_bs_1800_as_cs,
+    &my_charset_utf8mb4_bg_1800_ai_ci,
+    &my_charset_utf8mb4_bg_1800_as_cs,
+    &my_charset_utf8mb4_gl_1800_ai_ci,
+    &my_charset_utf8mb4_gl_1800_as_cs,
+    &my_charset_utf8mb4_mn_cyrl_1800_ai_ci,
+    &my_charset_utf8mb4_mn_cyrl_1800_as_cs,
 
     &my_charset_utf16_general_ci,
     &my_charset_utf16_bin,
