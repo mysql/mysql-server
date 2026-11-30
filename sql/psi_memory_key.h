@@ -116,6 +116,7 @@ extern PSI_memory_key key_memory_TC_LOG_MMAP_pages;
 extern PSI_memory_key key_memory_THD_Session_sysvar_resource_manager;
 extern PSI_memory_key key_memory_THD_Session_tracker;
 extern PSI_memory_key key_memory_THD_db;
+extern PSI_memory_key key_memory_THD_trans_fixed_log_file;
 extern PSI_memory_key key_memory_THD_handler_tables_hash;
 extern PSI_memory_key key_memory_THD_variables;
 extern PSI_memory_key key_memory_Unique_merge_buffer;

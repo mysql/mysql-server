@@ -55,6 +55,7 @@ memory/sql/THD::debug_sync_control	Structure to control debug sync per thread.
 memory/sql/THD::handler_tables_hash	Hash map of tables used by HANDLER statements.
 memory/sql/THD::main_mem_root	Main mem root used for e.g. the query arena.
 memory/sql/THD::sp_cache	Per session cache for stored programs.
+memory/sql/THD::trans_fixed_log_file	Binary log file name of the last transaction committed by the session.
 memory/sql/THD::transactions::mem_root	Transaction context information per session.
 memory/sql/THD::variables	Per session copy of global dynamic variables.
 memory/sql/tz_storage	Shared time zone data.

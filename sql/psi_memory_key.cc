@@ -91,6 +91,7 @@ PSI_memory_key key_memory_TC_LOG_MMAP_pages;
 PSI_memory_key key_memory_THD_Session_sysvar_resource_manager;
 PSI_memory_key key_memory_THD_Session_tracker;
 PSI_memory_key key_memory_THD_db;
+PSI_memory_key key_memory_THD_trans_fixed_log_file;
 PSI_memory_key key_memory_THD_handler_tables_hash;
 PSI_memory_key key_memory_THD_variables;
 PSI_memory_key key_memory_Unique_merge_buffer;
@@ -212,6 +213,9 @@ static PSI_memory_info all_server_memory[] = {
      PSI_DOCUMENT_ME},
     {&key_memory_queue_item, "Queue::queue_item", 0, 0, PSI_DOCUMENT_ME},
     {&key_memory_THD_db, "THD::db", 0, 0, "Name of currently used schema."},
+    {&key_memory_THD_trans_fixed_log_file, "THD::trans_fixed_log_file",
+     PSI_FLAG_MEM_COLLECT, 0,
+     "Binary log file name of the last transaction committed by the session."},
     {&key_memory_user_var_entry, "user_var_entry", 0, 0, PSI_DOCUMENT_ME},
     {&key_memory_Replica_job_group_group_relay_log_name,
      "Replica_job_group::group_relay_log_name", 0, 0, PSI_DOCUMENT_ME},

@@ -711,6 +711,7 @@ THD::THD(bool enable_plugins)
       binlog_accessed_db_names(nullptr),
       m_trans_log_file(nullptr),
       m_trans_fixed_log_file(nullptr),
+      m_trans_fixed_log_file_buf(nullptr),
       m_trans_end_pos(0),
       m_transaction(new Transaction_ctx()),
       m_attachable_trx(nullptr),
@@ -1541,6 +1542,7 @@ THD::~THD() {
   if (!release_resources_done()) release_resources();
 
   clear_next_event_pos();
+  my_free(m_trans_fixed_log_file_buf);
 
   /* Ensure that no one is using THD */
   mysql_mutex_lock(&LOCK_thd_data);
@@ -2699,6 +2701,18 @@ void THD::set_next_event_pos(const char *_filename, ulonglong _pos) {
   filename[FN_REFLEN] = 0;
 
   binlog_next_event_pos.pos = _pos;
+}
+
+bool THD::alloc_trans_fixed_log_file_buf() {
+  if (m_trans_fixed_log_file_buf == nullptr) {
+    DBUG_EXECUTE_IF("simulate_trans_fixed_log_file_buf_alloc_failure", {
+      DBUG_SET("-d,simulate_trans_fixed_log_file_buf_alloc_failure");
+      DBUG_SET("+d,simulate_out_of_memory");
+    });
+    m_trans_fixed_log_file_buf = static_cast<char *>(my_malloc(
+        key_memory_THD_trans_fixed_log_file, FN_REFLEN + 1, MYF(MY_WME)));
+  }
+  return m_trans_fixed_log_file_buf == nullptr;
 }
 
 void THD::clear_next_event_pos() {
