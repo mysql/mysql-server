@@ -2,12 +2,12 @@
 --echo # Bug#112127 - SHOW ENGINE INNODB STATUS DOESN'T REPORT TOTAL BUFFER POOL BYTES
 --echo #
 
-# "Total large memory allocated" was a constant 0 from 8.0.27 onwards:
+# "Total large memory allocated" is reported as 0 from 8.0.27 onwards:
 # os_total_large_mem_allocated stopped being maintained when
 # os_mem_alloc_large() was replaced by ut::malloc_large_page*().
 #
 # The counter and the performance schema account for the same allocations, so
-# they have to agree. Keep the event list below in sync with the callers of
+# they must match. Keep the event list below in sync with the callers of
 # ut::malloc_large_page*(fallback_to_normal_page_t).
 
 --replace_regex /\n/<EOL>/ /.*Total large memory allocated ([0-9]+).*/\1/
