@@ -91,7 +91,7 @@ TEST_F(LogTimestampTest, iso8601) {
   }
   char tz[] = "TZ=CET-1CES";
 #else
-  char tz[] = "TZ=CET";
+  char tz[] = "TZ=CET-1CEST,M3.5.0,M10.5.0/3";
 #endif
   int time_buff_len;
 
