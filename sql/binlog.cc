@@ -8048,6 +8048,8 @@ int THD::binlog_setup_trx_data() {
     return 0;
   }
 
+  if (alloc_trans_fixed_log_file_buf()) return 1;
+
   cache_mngr = (binlog_cache_mngr *)my_malloc(key_memory_binlog_cache_mngr,
                                               sizeof(binlog_cache_mngr),
                                               MYF(MY_ZEROFILL));
@@ -8253,7 +8255,7 @@ int THD::binlog_write_table_map(TABLE *table, bool is_transactional,
   Table_map_log_event the_event(this, table, table->s->table_map_id,
                                 is_transactional);
 
-  binlog_start_trans_and_stmt(this, &the_event);
+  if ((error = binlog_start_trans_and_stmt(this, &the_event))) return error;
 
   binlog_cache_mngr *const cache_mngr = thd_get_cache_mngr(this);
 

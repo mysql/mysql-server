@@ -19,6 +19,7 @@ memory/sql/TABLE::sort_io_cache
 memory/sql/test_quick_select
 memory/sql/THD::main_mem_root
 memory/sql/THD::sp_cache
+memory/sql/THD::trans_fixed_log_file
 memory/sql/Unique::merge_buffer
 memory/sql/Unique::sort_buffer
 memory/temptable/physical_disk
@@ -44,6 +45,7 @@ memory/sql/TABLE::sort_io_cache	controlled_by_default	controlled
 memory/sql/test_quick_select	controlled_by_default	controlled
 memory/sql/THD::main_mem_root	controlled_by_default	controlled
 memory/sql/THD::sp_cache	controlled_by_default	controlled
+memory/sql/THD::trans_fixed_log_file	controlled_by_default	controlled
 memory/sql/Unique::merge_buffer	controlled_by_default	controlled
 memory/sql/Unique::sort_buffer	controlled_by_default	controlled
 memory/temptable/physical_disk	controlled_by_default	controlled

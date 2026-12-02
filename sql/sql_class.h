@@ -1988,6 +1988,7 @@ class THD : public MDL_context_owner,
   /**@{*/
   const char *m_trans_log_file;
   char *m_trans_fixed_log_file;
+  char *m_trans_fixed_log_file_buf;
   my_off_t m_trans_end_pos;
   /**@}*/
   // NOTE: Ideally those two should be in Protocol,
@@ -2697,6 +2698,18 @@ class THD : public MDL_context_owner,
   bool binlog_need_explicit_defaults_ts;
 
   /**
+    Allocates m_trans_fixed_log_file_buf, the buffer set_trans_pos() copies
+    the binlog file name into, if not done yet. Called by the session's own
+    thread when it sets up its binlog cache, so that the binlog group commit
+    leader allocates nothing on a follower's behalf and the buffer stays
+    accounted to its session.
+
+    @retval false Success.
+    @retval true  Out of memory.
+  */
+  bool alloc_trans_fixed_log_file_buf();
+
+  /**
      Functions to set and get transaction position.
 
      These functions are used to set the transaction position for the
@@ -2711,8 +2724,8 @@ class THD : public MDL_context_owner,
       DBUG_PRINT("enter", ("file: %s, pos: %llu", file, pos));
       // Only the file name should be used, not the full path
       m_trans_log_file = file + dirname_length(file);
-      if (!m_trans_fixed_log_file)
-        m_trans_fixed_log_file = (char *)main_mem_root.Alloc(FN_REFLEN + 1);
+      assert(m_trans_fixed_log_file_buf != nullptr);
+      m_trans_fixed_log_file = m_trans_fixed_log_file_buf;
       assert(strlen(m_trans_log_file) <= FN_REFLEN);
       strcpy(m_trans_fixed_log_file, m_trans_log_file);
     } else {
