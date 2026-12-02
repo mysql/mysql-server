@@ -1212,10 +1212,18 @@ inline void rec_init_offsets_comp_ordinary(const rec_t *rec, bool temp,
   ulint any_ext = 0;
   ulint null_mask = 1;
   uint16_t i = 0;
+  ulint *const offs_base = rec_offs_base(offsets);
+  const uint16_t n_fields = static_cast<uint16_t>(rec_offs_n_fields(offsets));
+  /* Without instant columns or row versions, field i is index->fields[i]:
+  test that once instead of per field in get_physical_field(). */
+  const bool no_instant_no_version =
+      (rec_insert_state == INSERTED_INTO_TABLE_WITH_NO_INSTANT_NO_VERSION);
+  const dict_field_t *const fields = index->fields;
   do {
     /* Fields are stored on disk in version they are added in and are
     maintained in fields_array in the same order. Get the right field. */
-    const dict_field_t *field = index->get_physical_field(i);
+    const dict_field_t *field =
+        no_instant_no_version ? (fields + i) : index->get_physical_field(i);
     const dict_col_t *col = field->col;
     uint64_t len;
 
@@ -1283,7 +1291,11 @@ inline void rec_init_offsets_comp_ordinary(const rec_t *rec, bool temp,
         ut_ad(false);
     }
 
-    if (!(col->prtype & DATA_NOT_NULL)) {
+    /* Nullable and variable-length columns are common. UNIV_UNLIKELY on this
+    test and on the variable-length test below only makes the NOT NULL,
+    fixed-length path the fall-through, which measured faster with GCC for
+    every column mix tested; see the rem0rec-t microbenchmarks. */
+    if (UNIV_UNLIKELY(!(col->prtype & DATA_NOT_NULL))) {
       /* nullable field => read the null flag */
       ut_ad(n_null--);
 
@@ -1304,7 +1316,8 @@ inline void rec_init_offsets_comp_ordinary(const rec_t *rec, bool temp,
       null_mask <<= 1;
     }
 
-    if (!field->fixed_len || (temp && !col->get_fixed_size(temp))) {
+    if (UNIV_UNLIKELY(!field->fixed_len ||
+                      (temp && !col->get_fixed_size(temp)))) {
       ut_ad(col->mtype != DATA_POINT);
       /* Variable-length field: read the length */
       len = *lens--;
@@ -1339,8 +1352,8 @@ inline void rec_init_offsets_comp_ordinary(const rec_t *rec, bool temp,
       len = offs += field->fixed_len;
     }
   resolved:
-    rec_offs_base(offsets)[i + 1] = len;
-  } while (++i < rec_offs_n_fields(offsets));
+    offs_base[i + 1] = len;
+  } while (++i < n_fields);
 
   *rec_offs_base(offsets) = (rec - (lens + 1)) | REC_OFFS_COMPACT | any_ext;
 }
