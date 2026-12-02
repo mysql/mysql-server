@@ -85,10 +85,11 @@ mysqli_real_connect($mysqli->wrapped_,
 
 # transactions
 
-<?= md($mysqli->begin_transaction(0, "savepointname")) ?>
+<?= md($mysqli->begin_transaction(0)) ?>
+<?= md($mysqli->savepoint("savepointname")) ?>
 <?= md($mysqli->savepoint("abc")) ?>
-<?= md($mysqli->release_savepoint("savepointname")) ?>
 <?= md($mysqli->release_savepoint("abc")) ?>
+<?= md($mysqli->release_savepoint("savepointname")) ?>
 <?= md($mysqli->commit()) ?>
 <?= md($mysqli->rollback()) ?>
 
