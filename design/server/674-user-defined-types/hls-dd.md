@@ -54,7 +54,7 @@ CREATE TABLE `mysql`.`user_defined_types` (
   `numeric_scale` int unsigned DEFAULT NULL,
   `datetime_precision` int unsigned DEFAULT NULL,
   `collation_id` bigint unsigned DEFAULT NULL,
-  `column_type_utf8` mediumtext COLLATE utf8mb3_bin NOT NULL,
+  `data_type_utf8` mediumtext COLLATE utf8mb3_bin NOT NULL,
   `is_explicit_collation` tinyint(1) DEFAULT NULL,
   `last_altered` timestamp NOT NULL,
   `created` timestamp NOT NULL,
@@ -131,6 +131,37 @@ CREATE TABLE `mysql`.`method_specifications` (
   `is_static` tinyint(1) DEFAULT NULL,
   `is_overriding` tinyint(1) DEFAULT NULL,
   `is_constructor` tinyint(1) DEFAULT NULL,
+  `data_type` enum(
+    'MYSQL_TYPE_DECIMAL',
+    'MYSQL_TYPE_TINY',
+    'MYSQL_TYPE_SHORT',
+    'MYSQL_TYPE_LONG',
+    'MYSQL_TYPE_FLOAT',
+    'MYSQL_TYPE_DOUBLE',
+    'MYSQL_TYPE_TIMESTAMP',
+    'MYSQL_TYPE_LONGLONG',
+    'MYSQL_TYPE_INT24',
+    'MYSQL_TYPE_DATE',
+    'MYSQL_TYPE_TIME',
+    'MYSQL_TYPE_DATETIME',
+    'MYSQL_TYPE_YEAR',
+    'MYSQL_TYPE_NEWDATE',
+    'MYSQL_TYPE_VARCHAR',
+    'MYSQL_TYPE_BIT',
+    'MYSQL_TYPE_TIMESTAMP2',
+    'MYSQL_TYPE_DATETIME2',
+    'MYSQL_TYPE_TIME2',
+    'MYSQL_TYPE_NEWDECIMAL',
+    'MYSQL_TYPE_ENUM',
+    'MYSQL_TYPE_SET',
+    'MYSQL_TYPE_TINY_BLOB',
+    'MYSQL_TYPE_MEDIUM_BLOB',
+    'MYSQL_TYPE_LONG_BLOB',
+    'MYSQL_TYPE_BLOB',
+    'MYSQL_TYPE_VAR_STRING',
+    'MYSQL_TYPE_GEOMETRY',
+    'MYSQL_TYPE_JSON',
+    'MYSQL_TYPE_VECTOR') COLLATE utf8mb3_bin NOT NULL,
   `is_unsigned` tinyint(1) DEFAULT NULL,
   `char_max_length` int unsigned DEFAULT NULL,
   `char_octet_length` int unsigned DEFAULT NULL,
@@ -140,15 +171,17 @@ CREATE TABLE `mysql`.`method_specifications` (
   `collation_id` bigint unsigned DEFAULT NULL,
   `is_explicit_collation` tinyint(1) DEFAULT NULL,
   `return_type_id` bigint unsigned DEFAULT NULL,
-  `last_altered` timestamp NOT NULL,
+  `data_type_utf8` mediumtext COLLATE utf8mb3_bin NOT NULL,
+  `is_deterministic` tinyint(1) DEFAULT NULL,
+  `sql_data_access` enum('NO_SQL','CONTAINS_SQL','READS_SQL','MODIFIES_SQL') COLLATE utf8mb3_bin NOT NULL,
+  `is_null_call` tinyint(1) DEFAULT NULL,
   `created` timestamp NOT NULL,
+  `last_altered` timestamp NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `type_id` (`type_id`,`name`),
   CONSTRAINT `method_specifications_ibfk_1` FOREIGN KEY (`type_id`) REFERENCES `user_defined_types` (`id`)
 ) /*!50100 TABLESPACE `mysql` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_bin STATS_PERSISTENT=0 ROW_FORMAT=DYNAMIC
 ```
-
-TODO: column data_type, data_type_utf8 are missing
 
 ### Table mysql.type_method_parameters;
 
@@ -161,24 +194,27 @@ Represents all the return type declared for a method.
 CREATE TABLE `mysql`.`method_specification_parameters` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `method_id` bigint unsigned NOT NULL,
+  `ordinal_position` int unsigned NOT NULL,
+  `mode` enum('IN','OUT','INOUT') COLLATE utf8mb3_bin DEFAULT NULL,
   `name` varchar(64) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL,
   `is_result` tinyint(1) DEFAULT NULL,
   `is_unsigned` tinyint(1) DEFAULT NULL,
   `char_max_length` int unsigned DEFAULT NULL,
+  `char_octet_length` int unsigned DEFAULT NULL,
   `numeric_precision` int unsigned DEFAULT NULL,
   `numeric_scale` int unsigned DEFAULT NULL,
   `datetime_precision` int unsigned DEFAULT NULL,
   `collation_id` bigint unsigned DEFAULT NULL,
   `is_explicit_collation` tinyint(1) DEFAULT NULL,
-  `last_altered` timestamp NOT NULL,
   `created` timestamp NOT NULL,
+  `last_altered` timestamp NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `method_id` (`method_id`,`name`),
   CONSTRAINT `method_specification_parameters_ibfk_1` FOREIGN KEY (`method_id`) REFERENCES `method_specifications` (`id`)
 ) /*!50100 TABLESPACE `mysql` */ ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_bin STATS_PERSISTENT=0 ROW_FORMAT=DYNAMIC
 ```
 
-TODO: column data_type, data_type_utf8, ordinal_position are missing
+TODO: column data_type, data_type_utf8 are missing
 
 ## INFORMATION_SCHEMA
 
@@ -299,26 +335,30 @@ TODO (in progress)
 
 ```sql
 mysql> DESCRIBE INFORMATION_SCHEMA.METHOD_SPECIFICATIONS;
-+--------------------------+-----------------+------+-----+---------+-------+
-| Field                    | Type            | Null | Key | Default | Extra |
-+--------------------------+-----------------+------+-----+---------+-------+
-| SPECIFIC_NAME            | varchar(64)     | NO   |     | NULL    |       |
-| UDT_CATALOG              | varchar(64)     | NO   |     | NULL    |       |
-| UDT_SCHEMA               | varchar(64)     | NO   |     | NULL    |       |
-| UDT_NAME                 | varchar(64)     | NO   |     | NULL    |       |
-| METHOD_NAME              | varchar(64)     | NO   |     | NULL    |       |
-| IS_STATIC                | tinyint(1)      | YES  |     | NULL    |       |
-| IS_OVERRIDING            | tinyint(1)      | YES  |     | NULL    |       |
-| IS_CONSTRUCTOR           | tinyint(1)      | YES  |     | NULL    |       |
-| CHARACTER_MAXIMUM_LENGTH | int unsigned    | YES  |     | NULL    |       |
-| CHARACTER_OCTET_LENGTH   | int unsigned    | YES  |     | NULL    |       |
-| CHARACTER_SET_NAME       | varchar(64)     | YES  |     | NULL    |       |
-| COLLATION_NAME           | varchar(64)     | YES  |     | NULL    |       |
-| NUMERIC_PRECISION        | bigint unsigned | YES  |     | NULL    |       |
-| NUMERIC_SCALE            | bigint unsigned | YES  |     | NULL    |       |
-| DATETIME_PRECISION       | int unsigned    | YES  |     | NULL    |       |
-+--------------------------+-----------------+------+-----+---------+-------+
-15 rows in set (0.002 sec)
++--------------------------+----------------------------------------------------------+------+-----+---------+-------+
+| Field                    | Type                                                     | Null | Key | Default | Extra |
++--------------------------+----------------------------------------------------------+------+-----+---------+-------+
+| SPECIFIC_NAME            | varchar(64)                                              | NO   |     | NULL    |       |
+| UDT_CATALOG              | varchar(64)                                              | NO   |     | NULL    |       |
+| UDT_SCHEMA               | varchar(64)                                              | NO   |     | NULL    |       |
+| UDT_NAME                 | varchar(64)                                              | NO   |     | NULL    |       |
+| METHOD_NAME              | varchar(64)                                              | NO   |     | NULL    |       |
+| IS_STATIC                | tinyint(1)                                               | YES  |     | NULL    |       |
+| IS_OVERRIDING            | tinyint(1)                                               | YES  |     | NULL    |       |
+| IS_CONSTRUCTOR           | tinyint(1)                                               | YES  |     | NULL    |       |
+| DATA_TYPE                | longtext                                                 | YES  |     | NULL    |       |
+| CHARACTER_MAXIMUM_LENGTH | int unsigned                                             | YES  |     | NULL    |       |
+| CHARACTER_OCTET_LENGTH   | int unsigned                                             | YES  |     | NULL    |       |
+| CHARACTER_SET_NAME       | varchar(64)                                              | YES  |     | NULL    |       |
+| COLLATION_NAME           | varchar(64)                                              | YES  |     | NULL    |       |
+| NUMERIC_PRECISION        | bigint unsigned                                          | YES  |     | NULL    |       |
+| NUMERIC_SCALE            | bigint unsigned                                          | YES  |     | NULL    |       |
+| DATETIME_PRECISION       | int unsigned                                             | YES  |     | NULL    |       |
+| IS_DETERMINISTIC         | tinyint(1)                                               | YES  |     | NULL    |       |
+| SQL_DATA_ACCESS          | enum('NO_SQL','CONTAINS_SQL','READS_SQL','MODIFIES_SQL') | NO   |     | NULL    |       |
+| IS_NULL_CALL             | tinyint(1)                                               | YES  |     | NULL    |       |
++--------------------------+----------------------------------------------------------+------+-----+---------+-------+
+19 rows in set (0.002 sec)
 ```
 
 ### View INFORMATION_SCHEMA.METHOD_SPECIFICATION_PARAMETERS
@@ -329,21 +369,24 @@ TODO (in progress)
 
 ```sql
 mysql> DESCRIBE INFORMATION_SCHEMA.METHOD_SPECIFICATION_PARAMETERS;
-+--------------------------+-----------------+------+-----+---------+-------+
-| Field                    | Type            | Null | Key | Default | Extra |
-+--------------------------+-----------------+------+-----+---------+-------+
-| UDT_CATALOG              | varchar(64)     | NO   |     | NULL    |       |
-| UDT_SCHEMA               | varchar(64)     | NO   |     | NULL    |       |
-| UDT_NAME                 | varchar(64)     | NO   |     | NULL    |       |
-| METHOD_NAME              | varchar(64)     | NO   |     | NULL    |       |
-| PARAMETER_NAME           | varchar(64)     | NO   |     | NULL    |       |
-| IS_RESULT                | tinyint(1)      | YES  |     | NULL    |       |
-| CHARACTER_MAXIMUM_LENGTH | int unsigned    | YES  |     | NULL    |       |
-| CHARACTER_SET_NAME       | varchar(64)     | YES  |     | NULL    |       |
-| COLLATION_NAME           | varchar(64)     | YES  |     | NULL    |       |
-| NUMERIC_PRECISION        | bigint unsigned | YES  |     | NULL    |       |
-| NUMERIC_SCALE            | bigint unsigned | YES  |     | NULL    |       |
-| DATETIME_PRECISION       | int unsigned    | YES  |     | NULL    |       |
-+--------------------------+-----------------+------+-----+---------+-------+
-12 rows in set (0.002 sec)
++--------------------------+--------------------------+------+-----+---------+-------+
+| Field                    | Type                     | Null | Key | Default | Extra |
++--------------------------+--------------------------+------+-----+---------+-------+
+| UDT_CATALOG              | varchar(64)              | NO   |     | NULL    |       |
+| UDT_SCHEMA               | varchar(64)              | NO   |     | NULL    |       |
+| UDT_NAME                 | varchar(64)              | NO   |     | NULL    |       |
+| METHOD_SPECIFIC_NAME     | varchar(64)              | NO   |     | NULL    |       |
+| ORDINAL_POSITION         | int unsigned             | NO   |     | NULL    |       |
+| PARAMETER_MODE           | enum('IN','OUT','INOUT') | YES  |     | NULL    |       |
+| IS_RESULT                | tinyint(1)               | YES  |     | NULL    |       |
+| PARAMETER_NAME           | varchar(64)              | NO   |     | NULL    |       |
+| CHARACTER_MAXIMUM_LENGTH | int unsigned             | YES  |     | NULL    |       |
+| CHARACTER_OCTET_LENGTH   | int unsigned             | YES  |     | NULL    |       |
+| CHARACTER_SET_NAME       | varchar(64)              | YES  |     | NULL    |       |
+| COLLATION_NAME           | varchar(64)              | YES  |     | NULL    |       |
+| NUMERIC_PRECISION        | bigint unsigned          | YES  |     | NULL    |       |
+| NUMERIC_SCALE            | bigint unsigned          | YES  |     | NULL    |       |
+| DATETIME_PRECISION       | int unsigned             | YES  |     | NULL    |       |
++--------------------------+--------------------------+------+-----+---------+-------+
+15 rows in set (0.002 sec)
 ```
