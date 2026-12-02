@@ -10,10 +10,13 @@ not on the persistent data dictionary metadata representing a type.
 
 ### UDT cache states
 
-A TYPE can be in two states:
+A TYPE can be in three states:
 
-* UNBOUND, there is no implementation attached to the type
 * BOUND, there is an implementation attached to the type
+* UNBINDING, there is an implementation attached to the type,
+  but it is being removed. This state is transitory, waiting
+  for all usage to decrease to 0.
+* UNBOUND, there is no implementation attached to the type
 
 ### UDT cache reference counts
 
@@ -62,11 +65,16 @@ Upon UNINSTALL COMPONENT, a component implementing a type:
 
 Unregistering a method:
 
-* updates the cache method to a UNBOUND state
+* updates the cache method to a UNBINDING state
 
 Unregistering a type:
 
-* updates the cache to a UNBOUND state
+* updates the cache to a UNBINDING state
+
+The operation blocks, waiting for the reference count to decrease to 0.
+
+Once the reference count is 0, the state changes from UNBINDING to UNBOUND,
+and the unregister operation returns.
 
 #### Statement start
 
@@ -74,7 +82,7 @@ When a statement starts, any type or method needed during runtime evaluation
 is looked up in the UDT runtime cache.
 
 Execution verifies the UDT is in BOUND state, or fails with an error if
-UNBOUND: there is no implementation loaded to support the operation.
+UNBINDING / UNBOUND: there is no implementation loaded to support the operation.
 
 Execution then increments the reference counters.
 
@@ -94,7 +102,7 @@ Any type DDL such as:
 * DROP ORDERING
 
 must first verify that the type is not already present in the UDT cache,
-with a BOUND state or active reference counts.
+with a BOUND state, or UNBINDING state with active reference counts.
 
 The DDL operation fails with an error in these cases (TYPE in use).
 

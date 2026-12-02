@@ -67,6 +67,9 @@ The process is AST itemization consists of transforming abstract nodes
 into concrete items, based on the context (types known in the data
 dictionary).
 
+This process also assigns types to generic nodes,
+when the type depends on the context.
+
 The itemization process is affected by User Defined Types.
 
 ### Equality 
@@ -91,46 +94,7 @@ Itemization can lead to:
 * an equality operation involving builtin types
 * an equality operation involving user defined types
 
-The Item class hierarchy is changed as follows:
-
-Before:
-
-```c++
-class Item_bool_func2;
-class Item_func_comparison: public Item_bool_func2;
-class Item_eq_base: public Item_func_comparison;
-class Item_func_ne: public Item_func_comparison;
-class Item_func_eq: piblic Item_eq_base;
-class Item_func_equal: public Item_eq_base;
-```
-
-After:
-
-```c++
-class Item_bool_func2;
-class Item_func_comparison: public Item_bool_func2;
-
-class Item_builtin_func_comparison: public Item_func_comparison;
-
-class Item_builtin_eq_base: public Item_builtin_func_comparison;
-class Item_builtin_func_ne: public Item_builtin_func_comparison;
-class Item_builtin_func_eq: public Item_builtin_eq_base;
-class Item_builtin_func_equal: public Item_builtin_eq_base;
-
-class Item_udt_func_comparison: public Item_func_comparison;
-
-class Item_udt_eq_base: public Item_udt_func_comparison;
-class Item_udt_func_ne: public Item_udt_func_comparison;
-class Item_udt_func_eq: public Item_udt_eq_base;
-class Item_udt_func_equal: public Item_udt_eq_base;
-```
-
-Classes `Item_builtin_*` are a renaming of the existing code.
-
-Classes `Item_udt_*` are new code, which invoke the user defined type
-implementation during runtime evaluation.
-
-Further itemization of `Item_udt_*` checks whether the User Defined Type
+Type resolution checks whether the User Defined Type
 involved does / does not support an ORDERING method.
 
 A query that:
@@ -153,28 +117,7 @@ Operations involving Comparison consist of:
 
 The itemization process is similar as equality operations.
 
-Refactoring of the item tree leads to:
-
-```c++
-class Item_bool_func2;
-class Item_func_comparison: public Item_bool_func2;
-
-class Item_builtin_func_comparison: public Item_func_comparison;
-
-class Item_builtin_ge: public Item_builtin_func_comparison;
-class Item_builtin_gt: public Item_builtin_func_comparison;
-class Item_builtin_le: public Item_builtin_func_comparison;
-class Item_builtin_lt: public Item_builtin_func_comparison;
-
-class Item_udt_func_comparison: public Item_func_comparison;
-
-class Item_udt_ge: public Item_udt_func_comparison;
-class Item_udt_gt: public Item_udt_func_comparison;
-class Item_udt_le: public Item_udt_func_comparison;
-class Item_udt_lt: public Item_udt_func_comparison;
-```
-
-Further itemization of `Item_udt_*` checks whether the User Defined Type
+Type resolution checks whether the User Defined Type
 involved does / does not support an ORDERING method,
 implementing a total order.
 
