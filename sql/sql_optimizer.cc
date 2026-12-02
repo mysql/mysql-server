@@ -41,6 +41,7 @@
 #include <atomic>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -71,6 +72,7 @@
 #include "sql/enum_query_type.h"
 #include "sql/error_handler.h"  // Functional_index_error_handler
 #include "sql/field.h"
+#include "sql/field_common_properties.h"  // is_integer_type
 #include "sql/handler.h"
 #include "sql/item.h"
 #include "sql/item_cmpfunc.h"
@@ -112,6 +114,7 @@
 #include "sql/sql_join_buffer.h"  // JOIN_CACHE
 #include "sql/sql_list.h"         // List_iterator_fast
 #include "sql/sql_planner.h"      // calculate_condition_filter
+#include "sql/sql_table.h"
 #include "sql/sql_test.h"         // print_where
 #include "sql/sql_tmp_table.h"
 #include "sql/system_variables.h"
@@ -1673,6 +1676,35 @@ bool JOIN::optimize_distinct_group_order() {
   return false;
 }
 
+static bool can_use_primary_key_order_prefix(const ORDER *order,
+                                             const TABLE *table) {
+  if (ha_legacy_type(table->s->db_type()) != DB_TYPE_INNODB ||
+      table->s->is_secondary_engine() || table->part_info != nullptr)
+    return false;
+
+  const uint pk = table->s->primary_key;
+  if (order->next == nullptr || pk == MAX_KEY) return false;
+
+  const KEY &primary_key = table->key_info[pk];
+  const Item *first = *order->item;
+  if (primary_key.user_defined_key_parts != 1 ||
+      std::strcmp(primary_key.name, primary_key_name) != 0 ||
+      !is_integer_type(primary_key.key_part->field->type()) ||
+      first->type() != Item::FIELD_ITEM ||
+      down_cast<const Item_field *>(first)->field !=
+          primary_key.key_part->field)
+    return false;
+
+  // Only skip comparisons of ordinary columns, not evaluation of expressions.
+  for (const ORDER *suffix = order->next; suffix; suffix = suffix->next) {
+    const Item *item = *suffix->item;
+    if (item->type() != Item::FIELD_ITEM) return false;
+    const Field *field = down_cast<const Item_field *>(item)->field;
+    if (field->table != table || field->is_gcol()) return false;
+  }
+  return true;
+}
+
 void JOIN::test_skip_sort() {
   DBUG_TRACE;
   ASSERT_BEST_REF_IN_JOIN_ORDER(this);
@@ -1736,9 +1768,25 @@ void JOIN::test_skip_sort() {
               skip_sort_order) &&  // which is possibly skippable,
              !m_windows_sort)      // and WFs will not shuffle rows
   {
+    ORDER order_prefix;
+    ORDER_with_src index_order = order;
+    const TABLE *table = tab->table();
+    if (m_select_limit != HA_POS_ERROR && query_block->table_count() == 1 &&
+        query_block->get_table_list() == table->pos_in_table_list &&
+        query_block->get_table_list()->is_base_table() &&
+        !query_block->is_grouped() && !query_block->is_distinct() &&
+        !query_block->has_windows() &&
+        can_use_primary_key_order_prefix(order.order, table)) {
+      // A primary key has no ties within the table. Use its order for index
+      // selection without changing the ORDER BY list used for filesort.
+      order_prefix = *order.order;
+      order_prefix.next = nullptr;
+      index_order.order = &order_prefix;
+    }
+
     int dummy;
     if ((skip_sort_order = test_if_skip_sort_order(
-             tab, order, m_select_limit, false,
+             tab, index_order, m_select_limit, false,
              &tab->table()->keys_in_use_for_order_by, &dummy))) {
       m_ordered_index_usage = ORDERED_INDEX_ORDER_BY;
       /*

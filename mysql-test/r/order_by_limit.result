@@ -891,3 +891,56 @@ WHERE pk_1 = 3 AND f1 = '2000-01-03' ORDER BY pk_2 DESC LIMIT 5;
 f1	pk_1	pk_2
 2000-01-03 00:00:00	3	3
 DROP TABLE t1;
+#
+# Bug#121648: ORDER BY suffix after a complete primary key
+#
+CREATE TABLE t1 (c0 INT NOT NULL PRIMARY KEY, part INT NOT NULL) ENGINE=InnoDB;
+INSERT INTO t1
+WITH RECURSIVE seq(c0) AS (
+SELECT 1 UNION ALL SELECT c0 + 1 FROM seq WHERE c0 < 128
+)
+SELECT c0, c0 % 7 FROM seq;
+ANALYZE TABLE t1;
+Table	Op	Msg_type	Msg_text
+test.t1	analyze	status	OK
+EXPLAIN ANALYZE FORMAT=TREE
+SELECT c0 FROM t1 ORDER BY c0 DESC, part DESC LIMIT 1;
+EXPLAIN
+-> Limit: 1 row(s)  (...) (actual rows=1 loops=1)
+    -> Index scan on t1 using PRIMARY (reverse)  (...) (actual rows=1 loops=1)
+
+SELECT c0 FROM t1 ORDER BY c0 DESC, part DESC LIMIT 1;
+c0
+128
+DROP TABLE t1;
+CREATE TABLE t1 (
+c0 INT NOT NULL,
+part INT NOT NULL,
+val INT NOT NULL,
+PRIMARY KEY (c0, part)
+) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1, 0, 9), (2, 0, 9), (2, 1, 1);
+SELECT part FROM t1 ORDER BY c0 DESC, val DESC LIMIT 1;
+part
+0
+DROP TABLE t1;
+SET @saved_max_sort_length = @@session.max_sort_length;
+SET SESSION max_sort_length = 4;
+CREATE TABLE t1 (
+pk VARCHAR(6) CHARACTER SET latin1 COLLATE latin1_swedish_ci PRIMARY KEY,
+tiebreak INT NOT NULL
+) ENGINE=InnoDB;
+INSERT INTO t1
+WITH RECURSIVE seq(n) AS (
+SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 126
+)
+SELECT LPAD(n, 6, '0'), 0 FROM seq;
+INSERT INTO t1 VALUES ('aaaaxb', 9), ('aaaazb', 1);
+ANALYZE TABLE t1;
+Table	Op	Msg_type	Msg_text
+test.t1	analyze	status	OK
+SELECT pk FROM t1 ORDER BY pk DESC, tiebreak DESC LIMIT 1;
+pk
+aaaaxb
+DROP TABLE t1;
+SET SESSION max_sort_length = @saved_max_sort_length;
