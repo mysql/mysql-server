@@ -475,12 +475,48 @@ TAPTEST(logger) {
     };
 
     static const std::string file = "file.log";
-#ifdef _WIN32
-    static constexpr int async_wait_time_ms = 250;
-#else
-    static constexpr int async_wait_time_ms = 100;
-#endif
+    // Max time to wait for the BufferedLogHandler log thread to dump a
+    // message. The message is polled for until it shows up in the log
+    // file; the wait time only bounds the worst case. Sleeping a fixed
+    // time and checking once made the test flaky under parallel test
+    // load, where the log thread may not be scheduled in time.
+    static constexpr int async_wait_time_ms = 10000;
+    static constexpr int async_poll_interval_ms = 20;
     clearFile(file);
+
+    // Wait until the last message in the log file is the expected one.
+    // The file is only read while waiting and cleared once the message
+    // has been seen: rewriting it on every attempt would make the
+    // waiting itself compete with the log thread for the CPU.
+    auto waitLastLogMsgIs = [&](const std::string &fileName,
+                                const std::string &expected_msg) {
+      bool found = false;
+      for (int waited_ms = 0; waited_ms < async_wait_time_ms;
+           waited_ms += async_poll_interval_ms) {
+        found = getLastLogMsg(fileName, false) == expected_msg;
+        if (found) break;
+        NdbSleep_MilliSleep(async_poll_interval_ms);
+      }
+      if (found) clearFile(fileName);
+      return found;
+    };
+
+    // Wait until the log file contains the expected message as a
+    // complete line. Unlike waitLastLogMsgIs(), lines around it are
+    // allowed.
+    auto waitLogMsgContains = [&](const std::string &fileName,
+                                  const std::string &expected_msg) {
+      const std::string needle = expected_msg + "\n";
+      for (int waited_ms = 0; waited_ms < async_wait_time_ms;
+           waited_ms += async_poll_interval_ms) {
+        std::ifstream ifs(fileName);
+        std::stringstream ss;
+        ss << ifs.rdbuf();
+        if (ss.str().find(needle) != std::string::npos) return true;
+        NdbSleep_MilliSleep(async_poll_interval_ms);
+      }
+      return false;
+    };
 
     /**
      * Check that messages fed into eventLogger are correctly written to
@@ -508,9 +544,7 @@ TAPTEST(logger) {
       g_eventLogger->info("[ASYNC] message #%d", i);
       const std::string expected_msg =
           "INFO     -- [ASYNC] message #" + std::to_string(i);
-      // give time to BufferedLogHandler log thread to dump logs
-      NdbSleep_MilliSleep(async_wait_time_ms);
-      OK(getLastLogMsg(file) == expected_msg);
+      OK(waitLastLogMsgIs(file, expected_msg));
     }
 
     // Mix Sync and Async
@@ -521,13 +555,11 @@ TAPTEST(logger) {
       if (async) {
         g_eventLogger->info("[ASYNC] message #%d", i);
         expected_msg = "INFO     -- [ASYNC] message #" + std::to_string(i);
-        // give time to BufferedLogHandler log thread to dump logs
-        NdbSleep_MilliSleep(async_wait_time_ms);
       } else {
         g_eventLogger->info("[SYNC] message #%d", i);
         expected_msg = "INFO     -- [SYNC] message #" + std::to_string(i);
       }
-      OK(getLastLogMsg(file) == expected_msg);
+      OK(waitLastLogMsgIs(file, expected_msg));
       if (i % 5 == 0) {
         if (async) {
           g_eventLogger->stopAsync();
@@ -558,12 +590,16 @@ TAPTEST(logger) {
         NdbSleep_MilliSleep(1000);
         if (getLastLogMsg(file) == expected_msg) break;
       }
-      NdbSleep_MilliSleep(1000);
+      /**
+       * Check that the log thread still delivers messages after the
+       * burst. The file can also hold "repeated N times" flushes of the
+       * dump warnings above and lost message reports, so wait for the
+       * complete log line anywhere in the file instead of, as
+       * getLastLogMsg() does, comparing the whole file content.
+       */
       g_eventLogger->info("[ASYNC] message #%d", i);
       expected_msg = "INFO     -- [ASYNC] message #" + std::to_string(i);
-      // give time to BufferedLogHandler log thread to dump last log message
-      NdbSleep_MilliSleep(async_wait_time_ms);
-      OK(getLastLogMsg(file) == expected_msg);
+      OK(waitLogMsgContains(file, expected_msg));
 
       g_eventLogger->stopAsync();
     }
@@ -616,9 +652,7 @@ TAPTEST(logger) {
       g_eventLogger->info("[DEFAULT] message #%d", i);
       const std::string expected_msg =
           "INFO     -- [DEFAULT] message #" + std::to_string(i);
-      NdbSleep_MilliSleep(async_wait_time_ms);
-
-      OK(getLastLogMsg(fileA) == expected_msg);
+      OK(waitLastLogMsgIs(fileA, expected_msg));
       OK(getLastLogMsg(fileB) != expected_msg);
       OK(getLastLogMsg(fileC) != expected_msg);
     }
