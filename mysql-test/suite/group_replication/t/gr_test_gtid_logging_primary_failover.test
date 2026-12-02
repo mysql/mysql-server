@@ -192,6 +192,11 @@ call mtr.add_suppression("The server was automatically set into read only mode a
 call mtr.add_suppression("The server was automatically set into offline mode after an error was detected.");
 call mtr.add_suppression("Skipping leave operation: concurrent attempt to leave the group is on-going.");
 SET SESSION sql_log_bin= 1;
+# The group configuration operation of the single primary mode switch ends
+# asynchronously on the members that did not propose it, so changing the
+# member weight can still be rejected for a while on this member.
+--let $query= SET GLOBAL group_replication_member_weight= @member_weight2_save
+--source include/wait_for_query_to_succeed.inc
 SET GLOBAL group_replication_member_weight= @member_weight2_save;
 
 --let $rpl_group_replication_reset_persistent_vars=1
