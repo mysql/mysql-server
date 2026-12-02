@@ -2708,8 +2708,8 @@ ulonglong innobase_next_autoinc(
 
   /* According to MySQL documentation, if the offset is greater than
   the step then the offset is ignored. */
-  if (offset > block) {
-    offset = 0;
+  if (offset > step) {
+    offset = 1;
   }
 
   /* Check for overflow. Current can be > max_value if the value is
@@ -20008,6 +20008,10 @@ void ha_innobase::get_auto_increment(
     ulonglong *nb_reserved_values) /*!< out: count of reserved
                                    values */
 {
+  if (offset > increment) {
+    offset = 1;
+  }
+
   trx_t *trx;
   dberr_t error;
   ulonglong autoinc = 0;
