@@ -1,0 +1,58 @@
+--source include/have_debug.inc
+
+# Keep the virtual column before the stored columns. The prefix PK's complete
+# string occurs later in the clustered record, outside the ordering-key prefix.
+CREATE TABLE t (
+  v INT AS (a * 10) VIRTUAL,
+  a INT NOT NULL,
+  p VARCHAR(20) NOT NULL,
+  b VARCHAR(20),
+  PRIMARY KEY(p(3),a),
+  KEY by_b(b(4),p,a)
+) ENGINE=InnoDB;
+INSERT INTO t(a,p,b) VALUES
+  (2,'betalong','bravo'),(1,'alphalong','alpha'),(3,'gammalong',NULL);
+
+# No server-side sort or predicate asks for the PK. The client sorts output
+# solely to make the result file independent of scan order.
+--sorted_result
+SELECT b FROM t FORCE INDEX(PRIMARY);
+
+# Force row-ID sorting, which must retain the full PK through read_set even
+# though neither PK field is projected. The output is then fetched by row ID.
+SET @saved_debug=@@SESSION.debug;
+SET SESSION debug='+d,filesort_force_sort_row_ids';
+SELECT b FROM t FORCE INDEX(PRIMARY) ORDER BY b;
+SELECT v,b FROM t FORCE INDEX(PRIMARY) ORDER BY b DESC;
+SET SESSION debug=@saved_debug;
+
+# HANDLER is the remaining nonzero hint writer (ROW_RETRIEVE_ALL_COLS).
+HANDLER t OPEN;
+HANDLER t READ `PRIMARY` FIRST LIMIT 3;
+HANDLER t CLOSE;
+
+# Return to ordinary SQL after HANDLER, then exercise required-key marking
+# and row lookup for writes whose predicates do not mention either PK field.
+--sorted_result
+SELECT b FROM t FORCE INDEX(PRIMARY);
+UPDATE t SET b='changed' WHERE b='bravo';
+DELETE FROM t WHERE b IS NULL;
+SELECT p,a,v,b FROM t ORDER BY p,a;
+DROP TABLE t;
+
+# An implicit clustered row ID has no TABLE::field slot. Row-ID sorting must
+# continue to use the existing hidden-row-ID buffer rather than a template slot.
+CREATE TABLE h (
+  v INT AS (a * 10) VIRTUAL,
+  a INT,
+  b VARCHAR(20)
+) ENGINE=InnoDB;
+INSERT INTO h(a,b) VALUES (2,'bravo'),(1,'alpha'),(3,NULL);
+SET SESSION debug='+d,filesort_force_sort_row_ids';
+SELECT b FROM h ORDER BY b;
+SELECT v,b FROM h ORDER BY b DESC;
+SET SESSION debug=@saved_debug;
+UPDATE h SET b='changed' WHERE b='bravo';
+DELETE FROM h WHERE b IS NULL;
+SELECT a,v,b FROM h ORDER BY a;
+DROP TABLE h;

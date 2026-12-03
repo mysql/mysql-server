@@ -39,13 +39,14 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "srv0srv.h"
 #include "sync0rw.h"
 
-/** Gets the column number.
- @return col->ind, table column position (starting from 0) */
-static inline ulint dict_col_get_no(const dict_col_t *col) /*!< in: column */
-{
+/** Gets the stored-column ordinal in table->cols (not a SQL field position). */
+static inline ulint dict_col_get_no(const dict_table_t *table,
+                                    const dict_col_t *col) {
   ut_ad(col);
 
-  return col->ind;
+  ut_ad(!col->is_virtual());
+  ut_ad(col >= table->cols && col < table->cols + table->n_def);
+  return static_cast<ulint>(col - table->cols);
 }
 
 static inline ulint dict_col_get_clust_pos(const dict_col_t *col,
@@ -780,8 +781,8 @@ static inline bool dict_index_is_online_ddl(
                         ONLINE_INDEX_COMPLETE));
 }
 
-static inline ulint dict_table_is_fts_column(ib_vector_t *indexes, ulint col_no,
-                                             bool is_virtual)
+static inline ulint dict_table_is_fts_column(ib_vector_t *indexes,
+                                             ulint stored_col_no)
 
 {
   ulint i;
@@ -791,7 +792,7 @@ static inline ulint dict_table_is_fts_column(ib_vector_t *indexes, ulint col_no,
 
     index = (dict_index_t *)ib_vector_getp(indexes, i);
 
-    if (dict_index_contains_col_or_prefix(index, col_no, is_virtual)) {
+    if (dict_index_contains_col_or_prefix(index, stored_col_no, false)) {
       return (i);
     }
   }
@@ -988,7 +989,7 @@ static inline dict_index_t *dict_table_get_index_on_first_col(
   for (ulint i = 0; i < table->n_v_cols; i++) {
     column = reinterpret_cast<dict_col_t *>(dict_table_get_nth_v_col(table, i));
 
-    if (column->ind >= col_index) {
+    if (column->sql_field_pos >= col_index) {
       break;
     }
 

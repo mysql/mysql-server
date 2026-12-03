@@ -280,8 +280,8 @@ static dict_index_t *page_zip_fields_decode(const byte *buf, const byte *end,
       mtype = DATA_FIXBINARY;
     }
 
-    dict_mem_table_add_col(table, nullptr, nullptr, mtype,
-                           val & 1 ? DATA_NOT_NULL : 0, len, true);
+    dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, nullptr, nullptr,
+                           mtype, val & 1 ? DATA_NOT_NULL : 0, len, true);
 
     /* The is_ascending flag does not matter during decompression,
     because we do not compare for "less than" or "greater than" */

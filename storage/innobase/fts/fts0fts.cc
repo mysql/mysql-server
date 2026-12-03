@@ -1852,19 +1852,19 @@ static dict_table_t *fts_create_one_common_table(trx_t *trx,
     new_table = fts_create_in_mem_aux_table(fts_table_name, table,
                                             FTS_DELETED_TABLE_NUM_COLS);
 
-    dict_mem_table_add_col(new_table, heap, "doc_id", DATA_INT, DATA_UNSIGNED,
-                           FTS_DELETED_TABLE_COL_LEN, true);
+    dict_mem_table_add_col(new_table, 0, heap, "doc_id", DATA_INT,
+                           DATA_UNSIGNED, FTS_DELETED_TABLE_COL_LEN, true);
   } else {
     /* Config table has different schema. */
     new_table = fts_create_in_mem_aux_table(fts_table_name, table,
                                             FTS_CONFIG_TABLE_NUM_COLS);
 
     dict_mem_table_add_col(
-        new_table, heap, "key", DATA_VARCHAR,
+        new_table, 0, heap, "key", DATA_VARCHAR,
         dtype_form_prtype(DATA_VARCHAR, data_mysql_default_charset_coll),
         FTS_CONFIG_TABLE_KEY_COL_LEN, true);
 
-    dict_mem_table_add_col(new_table, heap, "value", DATA_VARCHAR,
+    dict_mem_table_add_col(new_table, 1, heap, "value", DATA_VARCHAR,
                            dtype_form_prtype(DATA_NOT_NULL | DATA_VARCHAR,
                                              data_mysql_default_charset_coll),
                            FTS_CONFIG_TABLE_VALUE_COL_LEN, true);
@@ -2040,19 +2040,19 @@ static dict_table_t *fts_create_one_index_table(trx_t *trx,
   charset = fts_get_charset(field->col->prtype);
 
   dict_mem_table_add_col(
-      new_table, heap, "word",
+      new_table, 0, heap, "word",
       charset == &my_charset_latin1 ? DATA_VARCHAR : DATA_VARMYSQL,
       field->col->prtype, FTS_INDEX_WORD_LEN, true);
 
-  dict_mem_table_add_col(new_table, heap, "first_doc_id", DATA_INT,
+  dict_mem_table_add_col(new_table, 1, heap, "first_doc_id", DATA_INT,
                          DATA_NOT_NULL | DATA_UNSIGNED,
                          FTS_INDEX_FIRST_DOC_ID_LEN, true);
 
-  dict_mem_table_add_col(new_table, heap, "last_doc_id", DATA_INT,
+  dict_mem_table_add_col(new_table, 2, heap, "last_doc_id", DATA_INT,
                          DATA_NOT_NULL | DATA_UNSIGNED,
                          FTS_INDEX_LAST_DOC_ID_LEN, true);
 
-  dict_mem_table_add_col(new_table, heap, "doc_count", DATA_INT,
+  dict_mem_table_add_col(new_table, 3, heap, "doc_count", DATA_INT,
                          DATA_NOT_NULL | DATA_UNSIGNED, FTS_INDEX_DOC_COUNT_LEN,
                          true);
 
@@ -2061,7 +2061,7 @@ static dict_table_t *fts_create_one_index_table(trx_t *trx,
   second least : DATA_NOT_NULL | DATA_BINARY_TYPE
   third least  : the MySQL charset-collation code (DATA_MTYPE_MAX) */
 
-  dict_mem_table_add_col(new_table, heap, "ilist", DATA_BLOB,
+  dict_mem_table_add_col(new_table, 4, heap, "ilist", DATA_BLOB,
                          (DATA_MTYPE_MAX << 16) | DATA_UNSIGNED | DATA_NOT_NULL,
                          FTS_INDEX_ILIST_LEN, true);
 
@@ -3550,7 +3550,7 @@ static void fts_fetch_doc_from_tuple(fts_get_doc_t *get_doc,
 
     ifield = index->get_field(i);
     col = ifield->col;
-    pos = dict_col_get_no(col);
+    pos = dict_col_get_no(index->table, col);
     field = dtuple_get_nth_field(tuple, pos);
 
     if (!get_doc->index_cache->charset) {
@@ -5386,7 +5386,7 @@ void fts_cache_append_deleted_doc_ids(
 */
 void fts_add_doc_id_column(dict_table_t *table, mem_heap_t *heap) {
   dict_mem_table_add_col(
-      table, heap, FTS_DOC_ID_COL_NAME, DATA_INT,
+      table, DICT_COL_NO_SQL_FIELD, heap, FTS_DOC_ID_COL_NAME, DATA_INT,
       dtype_form_prtype(
           DATA_NOT_NULL | DATA_UNSIGNED | DATA_BINARY_TYPE | DATA_FTS_DOC_ID,
           0),

@@ -322,10 +322,11 @@ dict_index_t *dict_mem_index_create(
 }
 
 /** Adds a column definition to a table. */
-void dict_mem_table_add_col(dict_table_t *table, mem_heap_t *heap,
-                            const char *name, ulint mtype, ulint prtype,
-                            ulint len, bool is_visible, uint32_t phy_pos,
-                            row_version_t v_added, row_version_t v_dropped) {
+void dict_mem_table_add_col(dict_table_t *table, unsigned sql_field_pos,
+                            mem_heap_t *heap, const char *name, ulint mtype,
+                            ulint prtype, ulint len, bool is_visible,
+                            uint32_t phy_pos, row_version_t v_added,
+                            row_version_t v_dropped) {
   dict_col_t *col;
   ulint i;
 
@@ -355,16 +356,19 @@ void dict_mem_table_add_col(dict_table_t *table, mem_heap_t *heap,
 
   col = table->get_col(i);
 
-  dict_mem_fill_column_struct(col, i, mtype, prtype, len, is_visible, phy_pos,
-                              v_added, v_dropped);
+  dict_mem_fill_column_struct(col, sql_field_pos, mtype, prtype, len,
+                              is_visible, phy_pos, v_added, v_dropped);
 }
 
-void dict_mem_fill_column_struct(dict_col_t *column, ulint col_pos, ulint mtype,
-                                 ulint prtype, ulint col_len, bool is_visible,
-                                 uint32_t phy_pos, row_version_t v_added,
+void dict_mem_fill_column_struct(dict_col_t *column, ulint sql_field_pos,
+                                 ulint mtype, ulint prtype, ulint col_len,
+                                 bool is_visible, uint32_t phy_pos,
+                                 row_version_t v_added,
                                  row_version_t v_dropped) {
-  column->ind = (unsigned int)col_pos;
+  ut_ad(sql_field_pos <= dict_col_t::NO_SQL_FIELD);
+  column->sql_field_pos = static_cast<unsigned>(sql_field_pos);
   column->ord_part = 0;
+  column->store_ordering_indexes({});
   column->max_prefix = 0;
   column->mtype = (unsigned int)mtype;
   column->prtype = (unsigned int)prtype;

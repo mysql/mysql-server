@@ -133,7 +133,9 @@ UPDATE t1 SET col_1_VARBINARY = repeat("x", 4000), col_2_VARCHAR=
 repeat("c",
 4000) WHERE col_1_VARBINARY = repeat("a", 4000) AND col_2_VARCHAR =
 repeat("o", 4000);
-ERROR HY000: Undo log record is too big.
+SELECT ROW_COUNT();
+ROW_COUNT()
+1
 DROP TABLE t1;
 CREATE TABLE t1(a INT, b FLOAT, c CHAR(10),
 v1 VARCHAR(1001),
@@ -794,7 +796,9 @@ c1=REPEAT('n', 65535);
 ERROR HY000: Undo log record is too big.
 UPDATE t1 SET
 c14 = REPEAT('a', 65535);
-ERROR HY000: Undo log record is too big.
+SELECT ROW_COUNT();
+ROW_COUNT()
+1
 DROP TABLE t1;
 #
 # Bug#21880445 - FAILING ASSERTION: !FIELD->PREFIX_LEN ||

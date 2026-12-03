@@ -707,7 +707,8 @@ static ulint dict_table_get_v_col_pos_for_mysql(const dict_table_t *table,
   ut_ad(table->magic_n == DICT_TABLE_MAGIC_N);
 
   for (i = 0; i < table->n_v_def; i++) {
-    if (col_nr == dict_get_v_col_mysql_pos(table->v_cols[i].m_col.ind)) {
+    if (col_nr ==
+        dict_get_v_col_mysql_pos(table->v_cols[i].m_col.sql_field_pos)) {
       break;
     }
   }
@@ -932,7 +933,7 @@ void dict_table_autoinc_persist(dict_table_t *table, uint64_t value) {
   }
   const auto clustered_index = table->first_index();
   const auto autoinc_col_no =
-      clustered_index->get_col_no(table->autoinc_field_no);
+      dict_col_get_no(table, clustered_index->get_col(table->autoinc_field_no));
   /* If integer field is at most 2 bytes, then the total number of inserts with
   AUTOINCREMENT in the life-time of the table will be small enough that we don't
   have to care about performance. OTOH, "burning" more than 1 value on each
@@ -1117,7 +1118,7 @@ ulint dict_table_mysql_pos_to_innodb(const dict_table_t *table, ulint n) {
   /* Find out how many virtual columns are stored in front of 'n' */
   ulint v_before = 0;
   for (ulint i = 0; i < table->n_v_def; ++i) {
-    if (table->v_cols[i].m_col.ind > n) {
+    if (table->v_cols[i].m_col.sql_field_pos > n) {
       break;
     }
 
@@ -1129,37 +1130,6 @@ ulint dict_table_mysql_pos_to_innodb(const dict_table_t *table, ulint n) {
   return (n - v_before);
 }
 
-/** Checks if a column is in the ordering columns of the clustered index of a
- table. Column prefixes are treated like whole columns.
- @return true if the column, or its prefix, is in the clustered key */
-bool dict_table_col_in_clustered_key(
-    const dict_table_t *table, /*!< in: table */
-    ulint n)                   /*!< in: column number */
-{
-  const dict_index_t *index;
-  const dict_field_t *field;
-  const dict_col_t *col;
-  ulint pos;
-  ulint n_fields;
-
-  ut_ad(table);
-
-  col = table->get_col(n);
-
-  index = table->first_index();
-
-  n_fields = dict_index_get_n_unique(index);
-
-  for (pos = 0; pos < n_fields; pos++) {
-    field = index->get_field(pos);
-
-    if (col == field->col) {
-      return true;
-    }
-  }
-
-  return false;
-}
 #endif /* !UNIV_HOTBACKUP */
 
 /** Inits the data dictionary module. */
@@ -1231,18 +1201,19 @@ void dict_table_add_system_columns(dict_table_t *table, mem_heap_t *heap) {
   const row_version_t v_added = 0;
   const row_version_t v_dropped = 0;
 
-  dict_mem_table_add_col(table, heap, "DB_ROW_ID", DATA_SYS,
-                         DATA_ROW_ID | DATA_NOT_NULL, DATA_ROW_ID_LEN, false,
-                         phy_pos, v_added, v_dropped);
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "DB_ROW_ID",
+                         DATA_SYS, DATA_ROW_ID | DATA_NOT_NULL, DATA_ROW_ID_LEN,
+                         false, phy_pos, v_added, v_dropped);
 
-  dict_mem_table_add_col(table, heap, "DB_TRX_ID", DATA_SYS,
-                         DATA_TRX_ID | DATA_NOT_NULL, DATA_TRX_ID_LEN, false,
-                         phy_pos, v_added, v_dropped);
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "DB_TRX_ID",
+                         DATA_SYS, DATA_TRX_ID | DATA_NOT_NULL, DATA_TRX_ID_LEN,
+                         false, phy_pos, v_added, v_dropped);
 
   if (!table->is_intrinsic()) {
-    dict_mem_table_add_col(table, heap, "DB_ROLL_PTR", DATA_SYS,
-                           DATA_ROLL_PTR | DATA_NOT_NULL, DATA_ROLL_PTR_LEN,
-                           false, phy_pos, v_added, v_dropped);
+    dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "DB_ROLL_PTR",
+                           DATA_SYS, DATA_ROLL_PTR | DATA_NOT_NULL,
+                           DATA_ROLL_PTR_LEN, false, phy_pos, v_added,
+                           v_dropped);
 
     /* This check reminds that if a new system column is added to
     the program, it should be dealt with here */
@@ -2645,6 +2616,36 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
 
   dict_sys_mutex_enter();
 
+  if (!(new_index->type & DICT_FTS)) {
+    /* Publish all column memberships before publishing the index. Online ALTER
+    adds indexes in its exclusive-MDL prepare phase, before permitting DML.
+    Prefer an unused bit; if all are occupied, choose a shared bucket from the
+    index ID. Columns of each index must share a bit, but different indexes need
+    not have distinct bits. */
+    dict_ordering_mask_t used_ordering_bits;
+    for (const auto *cached : table->indexes) {
+      used_ordering_bits |= cached->ordering_undo_mask;
+    }
+    new_index->ordering_undo_mask.reset();
+    new_index->ordering_undo_mask.set(new_index->id %
+                                      used_ordering_bits.size());
+    for (size_t bit = 0; bit < used_ordering_bits.size(); ++bit) {
+      if (!used_ordering_bits.test(bit)) {
+        new_index->ordering_undo_mask.reset();
+        new_index->ordering_undo_mask.set(bit);
+        break;
+      }
+    }
+
+    /* The clustered index contributes only its key, not its entire row. For a
+    secondary index include appended PK fields, also for unique secondaries. */
+    const auto n_ordering_fields = dict_index_get_n_unique_in_tree(new_index);
+    for (ulint field_no = 0; field_no < n_ordering_fields; ++field_no) {
+      new_index->get_field(field_no)->col->add_ordering_index(
+          new_index->ordering_undo_mask);
+    }
+  }
+
   /* Add the new index as the last index for the table */
   UT_LIST_ADD_LAST(table->indexes, new_index);
 
@@ -3175,7 +3176,7 @@ static dict_index_t *dict_index_build_internal_clust(
     field, do not mark the column as contained in the index */
 
     if (field->prefix_len == 0) {
-      indexed[field->col->ind] = true;
+      indexed[dict_col_get_no(table, field->col)] = true;
     }
   }
 
@@ -3184,7 +3185,7 @@ static dict_index_t *dict_index_build_internal_clust(
     dict_col_t *col = table->get_col(i);
     ut_ad(col->mtype != DATA_SYS);
 
-    if (indexed[col->ind]) {
+    if (indexed[dict_col_get_no(table, col)]) {
       continue;
     }
 
@@ -3197,7 +3198,7 @@ static dict_index_t *dict_index_build_internal_clust(
     dict_col_t *col = table->get_col(i);
     ut_ad(col->mtype != DATA_SYS);
 
-    ut_ad(!indexed[col->ind]);
+    ut_ad(!indexed[dict_col_get_no(table, col)]);
     dict_index_add_col(new_index, table, col, 0, true);
     /* Physical position must have already been set */
     ut_ad(col->get_phy_pos() != UINT32_UNDEFINED);
@@ -3282,7 +3283,7 @@ static dict_index_t *dict_index_build_internal_non_clust(
     field, do not mark the column as contained in the index */
 
     if (field->prefix_len == 0) {
-      indexed[field->col->ind] = true;
+      indexed[dict_col_get_no(table, field->col)] = true;
     }
   }
 
@@ -3292,7 +3293,7 @@ static dict_index_t *dict_index_build_internal_non_clust(
   for (i = 0; i < clust_index->n_uniq; i++) {
     field = clust_index->get_field(i);
 
-    if (!indexed[field->col->ind]) {
+    if (!indexed[dict_col_get_no(table, field->col)]) {
       dict_index_add_col(new_index, table, field->col, field->prefix_len,
                          field->is_ascending);
     } else if (dict_index_is_spatial(index)) {
@@ -4341,8 +4342,8 @@ void dict_ind_init() {
 
   /* create dummy table and index for REDUNDANT infimum and supremum */
   table = dict_mem_table_create("SYS_DUMMY1", DICT_HDR_SPACE, 1, 0, 0, 0, 0);
-  dict_mem_table_add_col(table, nullptr, nullptr, DATA_CHAR,
-                         DATA_ENGLISH | DATA_NOT_NULL, 8, true);
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, nullptr, nullptr,
+                         DATA_CHAR, DATA_ENGLISH | DATA_NOT_NULL, 8, true);
 
   dict_ind_redundant =
       dict_mem_index_create("SYS_DUMMY1", "SYS_DUMMY1", DICT_HDR_SPACE, 0, 1);
@@ -4759,7 +4760,14 @@ NOT NULL */
     ulint col_no;
 
     field = index->get_field(i);
-    col_no = dict_col_get_no(field->col);
+    // A candidate index can contain virtual fields even though the requested
+    // foreign-key columns cannot. In particular, col_names contains only
+    // stored-column names; a virtual SQL position must not index that array.
+    // Check only the FK prefix: a trailing virtual key part is immaterial.
+    if (field->col->is_virtual()) {
+      return false;
+    }
+    col_no = dict_col_get_no(index->table, field->col);
 
     if (field->prefix_len != 0) {
       /* We do not accept column prefix
@@ -4771,10 +4779,7 @@ NOT NULL */
       return (false);
     }
 
-    col_name = col_names ? col_names[col_no]
-                         : (field->col->is_virtual()
-                                ? dict_table_get_v_col_name_mysql(table, col_no)
-                                : table->get_col_name(col_no));
+    col_name = col_names ? col_names[col_no] : table->get_col_name(col_no);
 
     if (0 != innobase_strcasecmp(columns[i], col_name)) {
       return (false);
@@ -5073,15 +5078,18 @@ void DDTableBuffer::create_tuples() {
   memset(sys_buf, 0xFF, 8);
 
   col = m_index->table->get_sys_col(DATA_ROW_ID);
-  dfield = dtuple_get_nth_field(m_replace_tuple, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(m_replace_tuple,
+                                dict_col_get_no(m_index->table, col));
   dfield_set_data(dfield, sys_buf, DATA_ROW_ID_LEN);
 
   col = m_index->table->get_sys_col(DATA_TRX_ID);
-  dfield = dtuple_get_nth_field(m_replace_tuple, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(m_replace_tuple,
+                                dict_col_get_no(m_index->table, col));
   dfield_set_data(dfield, sys_buf, DATA_TRX_ID_LEN);
 
   col = m_index->table->get_sys_col(DATA_ROLL_PTR);
-  dfield = dtuple_get_nth_field(m_replace_tuple, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(m_replace_tuple,
+                                dict_col_get_no(m_index->table, col));
   dfield_set_data(dfield, sys_buf, DATA_ROLL_PTR_LEN);
 }
 
@@ -5154,14 +5162,21 @@ void DDTableBuffer::open() {
       MYSQL_TYPE_LONGLONG | DATA_NOT_NULL | DATA_UNSIGNED | DATA_BINARY_TYPE,
       0);
 
-  dict_mem_table_add_col(table, heap, table_id_name, DATA_INT, prtype, 8, true);
-  dict_mem_table_add_col(table, heap, version_name, DATA_INT, prtype, 8, true);
+  /* This bootstrap object enters the shared dictionary cache and can later
+  serve SQL access to mysql.innodb_dynamic_metadata. Its user columns therefore
+  need the same TABLE::field[] positions as the SQL definition, even though no
+  TABLE exists yet. This table has no virtual or engine-hidden user columns,
+  so these three column ordinals are also their SQL positions. */
+  dict_mem_table_add_col(table, TABLE_ID_COL_NO, heap, table_id_name, DATA_INT,
+                         prtype, 8, true);
+  dict_mem_table_add_col(table, VERSION_COL_NO, heap, version_name, DATA_INT,
+                         prtype, 8, true);
 
   prtype =
       dtype_form_prtype(MYSQL_TYPE_BLOB | DATA_NOT_NULL | DATA_BINARY_TYPE, 63);
 
-  dict_mem_table_add_col(table, heap, metadata_name, DATA_BLOB, prtype, 10,
-                         true);
+  dict_mem_table_add_col(table, METADATA_COL_NO, heap, metadata_name, DATA_BLOB,
+                         prtype, 10, true);
 
   dict_table_add_system_columns(table, heap);
 
@@ -5900,8 +5915,8 @@ uint32_t dict_vcol_base_is_foreign_key(dict_v_col_t *vcol,
   for (uint32_t i = 0; i < foreign->n_fields; i++) {
     const char *foreign_col_name = foreign->foreign_col_names[i];
     for (uint32_t j = 0; j < vcol->num_base; j++) {
-      if (strcmp(foreign_col_name,
-                 table->get_col_name(vcol->base_col[j]->ind)) == 0) {
+      if (strcmp(foreign_col_name, table->get_col_name(dict_col_get_no(
+                                       table, vcol->base_col[j]))) == 0) {
         foreign_col_count++;
       }
     }

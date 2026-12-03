@@ -71,6 +71,7 @@ static inline void dict_mem_fill_index_struct(
   index->table_name = table_name;
   index->n_fields = (unsigned int)n_fields;
   index->n_total_fields = (unsigned int)n_fields;
+  new (&index->ordering_undo_mask) dict_ordering_mask_t();
   /* The '1 +' above prevents allocation
   of an empty mem block */
   index->allow_duplicates = false;

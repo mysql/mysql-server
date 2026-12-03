@@ -92,7 +92,6 @@ dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
   for (i = 0; i < entry_len + num_v; i++) {
     const dict_field_t *ind_field = nullptr;
     const dict_col_t *col;
-    ulint col_no = 0;
     dfield_t *dfield;
     dfield_t *dfield2;
     ulint len;
@@ -107,7 +106,6 @@ dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
       ind_field = index->get_field(i);
       col = ind_field->col;
       ut_ad(!col->is_instant_dropped());
-      col_no = dict_col_get_no(col);
       dfield = dtuple_get_nth_field(entry, i);
     }
     static_assert(DATA_MISSING == 0, "DATA_MISSING != 0");
@@ -121,7 +119,7 @@ dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
       ut_ad(dfield_is_null(dfield2) || dfield2->len == UNIV_NO_INDEX_VALUE ||
             dfield2->data);
     } else {
-      dfield2 = dtuple_get_nth_field(row, col_no);
+      dfield2 = dtuple_get_nth_field(row, dict_col_get_no(index->table, col));
       ut_ad(dfield_get_type(dfield2)->mtype == DATA_MISSING ||
             (!(dfield_get_type(dfield2)->prtype & DATA_VIRTUAL)));
     }
@@ -275,7 +273,8 @@ dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
 
     if (ext && !col->is_virtual()) {
       /* See if the column is stored externally. */
-      const byte *buf = row_ext_lookup(ext, col_no, &len);
+      const byte *buf =
+          row_ext_lookup(ext, dict_col_get_no(index->table, col), &len);
       if (UNIV_LIKELY_NULL(buf)) {
         if (UNIV_UNLIKELY(buf == field_ref_zero)) {
           return (nullptr);
@@ -468,7 +467,7 @@ static inline dtuple_t *row_build_low(ulint type, const dict_index_t *index,
       continue;
     }
 
-    ulint col_no = dict_col_get_no(col);
+    ulint col_no = dict_col_get_no(index->table, col);
 
     if (col_map) {
       col_no = col_map[col_no];

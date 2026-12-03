@@ -334,7 +334,9 @@ UPDATE t1 SET i=@e;
 CREATE INDEX t1k ON t1 (j(767));
 CREATE INDEX t1j ON t1 (j(500));
 UPDATE t1 SET j=@e;
-ERROR HY000: Undo log record is too big.
+SELECT ROW_COUNT();
+ROW_COUNT()
+1
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (

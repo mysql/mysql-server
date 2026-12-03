@@ -142,11 +142,12 @@ CREATE INDEX prefix_idx18 ON t1(col_18_TEXT (767));
 CREATE INDEX prefix_idx19 ON t1(col_19_TEXT (767));
 CREATE INDEX prefix_idx24 ON t1(col_24_BINARY  (250));
 
---error ER_UNDO_RECORD_TOO_BIG
+# Unchanged indexes no longer inflate the ordering undo section.
 UPDATE t1 SET col_1_VARBINARY = repeat("x", 4000), col_2_VARCHAR=
 repeat("c",
 4000) WHERE col_1_VARBINARY = repeat("a", 4000) AND col_2_VARCHAR =
 repeat("o", 4000);
+SELECT ROW_COUNT();
 
 DROP TABLE t1;
 
@@ -299,9 +300,10 @@ c3=REPEAT('l', 65535),
 c2=REPEAT('m', 65535),
 c1=REPEAT('n', 65535);
 
---error ER_UNDO_RECORD_TOO_BIG
+# One changed index needs only its own old fields, even with many other keys.
 UPDATE t1 SET
 c14 = REPEAT('a', 65535);
+SELECT ROW_COUNT();
 
 DROP TABLE t1;
 --remove_file $MYSQLTEST_VARDIR/tmp/create_table.sql

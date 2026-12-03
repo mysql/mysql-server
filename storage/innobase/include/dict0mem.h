@@ -45,6 +45,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "data0type.h"
 #include "dict0types.h"
 #include "mem0mem.h"
+#include "my_byteorder.h"
 #include "rem0types.h"
 #include "row0types.h"
 #ifndef UNIV_HOTBACKUP
@@ -73,10 +74,12 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <iterator>
 #include <memory> /* std::unique_ptr */
 #include <set>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 /* Forward declaration. */
@@ -481,8 +484,32 @@ struct dict_col_default_t {
   bool operator!=(const dict_col_default_t &other) const;
 };
 
+/** Memory-only index membership used to select ordering undo fields. */
+using dict_ordering_mask_t = std::bitset<40>;
+
+/* Dictionary columns are copied as raw bytes and freed with their mem_heap. */
+static_assert(std::is_trivially_copyable_v<dict_ordering_mask_t>);
+static_assert(std::is_trivially_destructible_v<dict_ordering_mask_t>);
+
 /** Data structure for a column in a table */
 struct dict_col_t {
+  dict_ordering_mask_t ordering_index_mask() const {
+    if (!ord_part) {
+      return {};
+    }
+    /* We do not expect the mask of a not-fully-initialized ordering column
+    to be examined. If this nevertheless happens in a release build, all bits
+    are a safe, though inefficient, fallback: log extra fields, never omit them.
+    */
+    const auto mask = load_ordering_indexes();
+    ut_ad(mask.any());
+    return mask.none() ? ~dict_ordering_mask_t{} : mask;
+  }
+
+  void add_ordering_index(const dict_ordering_mask_t &mask) {
+    store_ordering_indexes(load_ordering_indexes() | mask);
+  }
+
   /*----------------------*/
   /** The following are copied from dtype_t,
   so that all bit-fields can be packed tightly. */
@@ -521,18 +548,48 @@ struct dict_col_t {
   /* End of definitions copied from dtype_t */
   /** @} */
 
-  unsigned ind : 10;        /*!< table column position
-                            (starting from 0) */
-  unsigned ord_part : 1;    /*!< nonzero if this column
-                            appears in the ordering fields
-                            of an index */
+  // Keep the flags with mtype, len and mbminmaxlen so that the five-byte
+  // membership mask fits before phy_pos without growing the descriptor.
+  unsigned ord_part : 1; /*!< nonzero if this column
+                         appears in the ordering fields
+                         of an index */
+  /* True, if the column is visible */
+  bool is_visible : 1;
+
+  /** No corresponding TABLE::field[] entry (system, internal or dropped
+  column). SQL tables have at most 1017 columns, so this fits in the existing 10
+  bits. */
+  static constexpr unsigned NO_SQL_FIELD = DICT_COL_NO_SQL_FIELD;
+
+  /** Position in TABLE::field[], including virtual columns, or NO_SQL_FIELD.
+  This is not a stored-column ordinal, an index-field number or a physical
+  record position. Use dict_col_get_no(table, col) for a stored-column ordinal.
+*/
+  unsigned sql_field_pos : 10 {NO_SQL_FIELD};
   unsigned max_prefix : 12; /*!< maximum index prefix length on
                             this column. Our current max limit is
                             3072 (REC_VERSION_56_MAX_INDEX_COL_LEN)
                             bytes. */
 
-  /* True, if the column is visible */
-  bool is_visible;
+  /** Conservative membership in indexes used to select ordering undo fields.
+  Bits are assigned when an index enters the dictionary cache. Indexes may
+  share a bit when the bitmap is full. Memberships are recomputed after index
+  removal. These are memory-only identifiers, not the persistent index IDs.
+  Index creation populates the masks before DML
+  can access the definition: online ALTER does this during its exclusive-MDL
+  prepare phase. Purge/rollback readers do not use these masks. */
+  char ordering_indexes[5];
+
+  /** Decode the five stored bytes independently of std::bitset layout. */
+  dict_ordering_mask_t load_ordering_indexes() const {
+    return dict_ordering_mask_t{
+        uint5korr(reinterpret_cast<const uchar *>(ordering_indexes))};
+  }
+
+  /** Store the 40 membership bits, least significant byte first. */
+  void store_ordering_indexes(const dict_ordering_mask_t &mask) {
+    int5store(ordering_indexes, mask.to_ullong());
+  }
 
  private:
   /* Position of column on physical row.
@@ -1239,6 +1296,11 @@ struct dict_index_t {
   when InnoDB was started up */
   trx_id_t trx_id;
 
+  /** DDL-only bucket used by dict_col_t::ordering_indexes. On overflow, share
+  the bucket selected by id modulo the bitmap size. Collisions log extra undo.
+  */
+  dict_ordering_mask_t ordering_undo_mask;
+
   /** Information about state of compression failures and successes */
   zip_pad_info_t zip_pad;
 
@@ -1553,11 +1615,6 @@ struct dict_index_t {
   @return column */
   const dict_col_t *get_col(ulint pos) const { return (get_field(pos)->col); }
 
-  /** Gets the column number the nth field in an index.
-  @param[in] pos        position of the field
-  @return column number */
-  ulint get_col_no(ulint pos) const;
-
   /** Returns the position of a system column in an index.
   @param[in] type               DATA_ROW_ID, ...
   @return position, ULINT_UNDEFINED if not contained */
@@ -1616,7 +1673,7 @@ struct dict_index_t {
     ut_ad(is_multi_value());
     for (uint32_t i = 0; i < n_fields; ++i) {
       const dict_col_t *col = get_col(i);
-      if (mv_col->m_col.ind == col->ind) {
+      if (mv_col->m_col.sql_field_pos == col->sql_field_pos) {
         return (i + 1);
       }
 

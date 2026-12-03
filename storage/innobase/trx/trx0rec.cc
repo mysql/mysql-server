@@ -1145,6 +1145,34 @@ static byte *trx_undo_report_blob_update(page_t *undo_page, dict_index_t *index,
   return undo_ptr;
 }
 
+/** Select indexes that may need old ordering fields for this modification.
+The update vector includes changed indexed virtual columns. Membership includes
+appended clustered-key fields, so a PK update selects all relevant secondaries.
+Deletes and updates of delete-marked records retain the complete ordering row.
+This does not change cmpl_info, changed-value undo, or the undo record format.
+*/
+static dict_ordering_mask_t trx_undo_affected_indexes(const dict_index_t *index,
+                                                      const upd_t *update,
+                                                      const rec_t *rec) {
+  if (update == nullptr ||
+      rec_get_deleted_flag(rec, dict_table_is_comp(index->table))) {
+    return ~dict_ordering_mask_t{};
+  }
+
+  DBUG_EXECUTE_IF("ordering_undo_log_all", return ~dict_ordering_mask_t{};);
+
+  dict_ordering_mask_t affected;
+  for (ulint i = 0; i < upd_get_n_fields(update); ++i) {
+    const auto *field = upd_get_nth_field(update, i);
+    const auto *col =
+        field->is_virtual()
+            ? &dict_table_get_nth_v_col(index->table, field->field_no)->m_col
+            : index->get_col(field->field_no);
+    affected |= col->ordering_index_mask();
+  }
+  return affected;
+}
+
 /**********************************************************************/ /**
  Reports in the undo log of an update or delete marking of a clustered index
  record.
@@ -1478,14 +1506,14 @@ static ulint trx_undo_page_report_modify(
     }
   }
 
-  /* Reset the first_v_col, so to put the virtual column undo
-  version marker again, when we log all the indexed columns */
+  /* Reset first_v_col to write the virtual-column undo version marker again
+  when logging the indexed virtual values in the ordering section. */
   first_v_col = true;
 
   /*----------------------------------------*/
-  /* In the case of a delete marking, and also in the case of an update
-  where any ordering field of any index changes, store the values of all
-  columns which occur as ordering fields in any index. This info is used
+  /* A delete marking stores all ordering columns. An update of a live record
+  needs stored ordering columns only for indexes that may have changed;
+  indexed virtual values retain their complete history. This info is used
   in the purge of old versions where we use it to build and search the
   delete marked index records, to look if we can remove them from the
   index tree. Note that starting from 4.0.14 also externally stored
@@ -1497,6 +1525,7 @@ static ulint trx_undo_page_report_modify(
   (including BLOBs) are recovered before anything is rolled back. */
 
   if (!update || !(cmpl_info & UPD_NODE_NO_ORD_CHANGE)) {
+    const auto affected_indexes = trx_undo_affected_indexes(index, update, rec);
     byte *old_ptr = ptr;
     double mbr[SPDIMS * 2];
     mem_heap_t *row_heap = nullptr;
@@ -1515,7 +1544,7 @@ static ulint trx_undo_page_report_modify(
     for (col_no = 0; col_no < table->get_n_cols(); col_no++) {
       const dict_col_t *col = table->get_col(col_no);
 
-      if (col->ord_part) {
+      if ((col->ordering_index_mask() & affected_indexes).any()) {
         ulint pos;
         spatial_status_t spatial_status;
 
@@ -1593,6 +1622,10 @@ static ulint trx_undo_page_report_modify(
       }
     }
 
+    /* Keep the complete virtual-column history. Unlike purge's partial stored
+    row, virtual-version readers currently rely on all indexed virtual values
+    being present whenever NO_ORD_CHANGE is clear. A virtual field's membership
+    still selects stored companion columns in a mixed secondary index. */
     for (col_no = 0; col_no < dict_table_get_n_v_cols(table); col_no++) {
       dfield_t *vfield = nullptr;
 
@@ -1915,8 +1948,9 @@ const byte *trx_undo_update_rec_get_update(
 }
 
 /** Builds a partial row from an update undo log record, for purge.
- It contains the columns which occur as ordering in any index of the table.
- Any missing columns are indicated by col->mtype == DATA_MISSING.
+ It contains the ordering-column values stored in the undo record. Updates of
+ live records may omit stored columns belonging only to unaffected indexes.
+ Missing stored columns are marked with DATA_MISSING in the field type.
  @return pointer to remaining part of undo record */
 const byte *trx_undo_rec_get_partial_row(
     const byte *ptr,     /*!< in: remaining part in update undo log
@@ -1982,7 +2016,7 @@ const byte *trx_undo_rec_get_partial_row(
       if (field_no != ULINT_UNDEFINED) {
         vcol = dict_table_get_nth_v_col(index->table, field_no);
         col = &vcol->m_col;
-        col_no = dict_col_get_no(col);
+        // Virtual values are addressed by v_pos, not a stored-column ordinal.
         dfield = dtuple_get_nth_v_field(*row, vcol->v_pos);
         vcol->m_col.copy_type(dfield_get_type(dfield));
       }
@@ -2019,7 +2053,7 @@ const byte *trx_undo_rec_get_partial_row(
       if (col->is_instant_dropped()) {
         continue;
       }
-      col_no = dict_col_get_no(col);
+      col_no = dict_col_get_no(index->table, col);
       dfield = dtuple_get_nth_field(*row, col_no);
       index->table->get_col(col_no)->copy_type(dfield_get_type(dfield));
     }

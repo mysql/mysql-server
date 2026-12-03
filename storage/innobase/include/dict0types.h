@@ -40,6 +40,10 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "rem0types.h"
 #include "ut0mutex.h"
 
+/** Sentinel for an InnoDB column with no TABLE::field[] entry. */
+constexpr unsigned DICT_COL_NO_SQL_FIELD = 1023;
+static_assert(REC_MAX_N_USER_FIELDS <= DICT_COL_NO_SQL_FIELD);
+
 struct dict_sys_t;
 struct dict_col_t;
 struct dict_field_t;

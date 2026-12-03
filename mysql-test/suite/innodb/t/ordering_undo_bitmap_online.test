@@ -1,0 +1,57 @@
+--source include/have_debug_sync.inc
+--disable_query_log
+SET @saved_threads=@@global.innodb_ddl_threads;
+SET GLOBAL innodb_ddl_threads=1;
+SET SESSION innodb_ddl_threads=1;
+CREATE TABLE t(id INT PRIMARY KEY, a INT, b INT, c INT,
+  KEY ab(a,b)) ENGINE=InnoDB;
+INSERT INTO t VALUES(1,10,20,30),(2,11,21,31);
+
+# Keep sparse undo from before ac exists, without holding a table MDL on t.
+connect (reader,localhost,root,,test);
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+connection default;
+UPDATE t SET a=12 WHERE id=1;
+
+connect (ddl,localhost,root,,test);
+SET SESSION innodb_ddl_threads=1;
+SET DEBUG_SYNC='row_log_apply_before SIGNAL built WAIT_FOR changed';
+--send ALTER TABLE t ADD KEY ac(a,c), ALGORITHM=INPLACE, LOCK=NONE
+connection default;
+SET DEBUG_SYNC='now WAIT_FOR built';
+START TRANSACTION;
+UPDATE t SET a=14 WHERE id=2;
+ROLLBACK;
+UPDATE t SET a=13 WHERE id=2;
+SET DEBUG_SYNC='now SIGNAL changed';
+connection ddl;
+--reap
+disconnect ddl;
+connection reader;
+COMMIT;
+disconnect reader;
+connection default;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ac) WHERE a=12 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ac) WHERE a=13 AND c=31;
+CHECK TABLE t;
+
+# Instant column-array changes retain memberships of existing columns.
+ALTER TABLE t ADD COLUMN extra INT DEFAULT 7, ALGORITHM=INSTANT;
+START TRANSACTION;
+UPDATE t SET a=15,extra=8 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ac) WHERE a=12 AND c=30 AND extra=7;
+ALTER TABLE t DROP COLUMN extra, ALGORITHM=INSTANT;
+ALTER TABLE t DROP INDEX ac, ADD INDEX bc(b,c), ALGORITHM=INPLACE;
+START TRANSACTION;
+UPDATE t SET c=32 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(bc) WHERE b=20 AND c=30;
+CHECK TABLE t;
+DROP TABLE t;
+SET DEBUG_SYNC='RESET';
+SET GLOBAL innodb_ddl_threads=@saved_threads;
+SET SESSION innodb_ddl_threads=DEFAULT;
+--enable_query_log

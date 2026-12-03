@@ -354,7 +354,7 @@ static ib_err_t ib_read_tuple(
 
       index_field = index->get_field(i);
       col = index_field->col;
-      col_no = dict_col_get_no(col);
+      col_no = dict_col_get_no(index->table, col);
 
       dfield = dtuple_get_nth_field(dtuple, col_no);
     } else {
@@ -2070,7 +2070,7 @@ const char *ib_col_get_name(ib_crsr_t ib_crsr, ulint i) {
   ib_cursor_t *cursor = (ib_cursor_t *)ib_crsr;
   dict_table_t *table = cursor->prebuilt->table;
   dict_col_t *col = table->get_col(i);
-  ulint col_no = dict_col_get_no(col);
+  ulint col_no = dict_col_get_no(table, col);
 
   name = table->get_col_name(col_no);
 

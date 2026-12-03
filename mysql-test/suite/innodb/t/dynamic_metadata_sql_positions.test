@@ -1,0 +1,45 @@
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--disable_query_log
+
+# Normal dictionary opening has a TABLE and initializes SQL field positions.
+# Recovery can instead construct mysql.innodb_dynamic_metadata before the
+# Server dictionary is available. That cached object must also work for SQL.
+CREATE TABLE t_metadata_sql_positions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY
+) ENGINE=InnoDB;
+--let $metadata_table_id= `SELECT TABLE_ID FROM INFORMATION_SCHEMA.INNODB_TABLES WHERE NAME='test/t_metadata_sql_positions'`
+
+# Keep a committed auto-increment metadata record after the last checkpoint.
+# Recovery must collect it and open DDTableBuffer before the Server DD is up.
+# Disable range reservation so the assertion below checks recovery of the exact
+# recorded counter, independently of how many unused values a crash can skip.
+SET GLOBAL innodb_autoinc_preallocate=0;
+SET GLOBAL innodb_flush_log_at_trx_commit=1;
+SET GLOBAL innodb_log_checkpoint_now=ON;
+SET GLOBAL innodb_checkpoint_disabled=ON;
+INSERT INTO t_metadata_sql_positions VALUES (424242);
+--source include/kill_and_restart_mysqld.inc
+# The restart helper re-enables query logging. Keep the generated table ID out
+# of the expected output while still checking the actual values below.
+--disable_query_log
+
+SET @saved_debug=@@SESSION.debug;
+SET @saved_isolation=@@SESSION.transaction_isolation;
+SET SESSION debug='+d,skip_dd_table_access_check';
+SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+# Fetch the actual values, including the BLOB. COUNT(*) alone might avoid
+# constructing a row template, and predicates on NOT NULL fields can simplify.
+SET @found_id=NULL, @found_version=NULL, @found_metadata=NULL;
+--eval SELECT table_id, version, metadata INTO @found_id, @found_version, @found_metadata FROM mysql.innodb_dynamic_metadata WHERE table_id=$metadata_table_id
+--eval SELECT COALESCE(@found_id=$metadata_table_id AND @found_version IS NOT NULL AND OCTET_LENGTH(@found_metadata)>0, 0) AS metadata_columns_readable
+
+SET SESSION debug=@saved_debug;
+SET SESSION transaction_isolation=@saved_isolation;
+
+# Also verify that recovery applied the metadata to the ordinary table.
+INSERT INTO t_metadata_sql_positions VALUES (NULL);
+SELECT MAX(id) AS next_auto_increment FROM t_metadata_sql_positions;
+DROP TABLE t_metadata_sql_positions;
+--enable_query_log

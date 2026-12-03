@@ -168,10 +168,9 @@ static inline ulint dict_max_v_field_len_store_undo(dict_table_t *table,
                                                     ulint col_no);
 
 #endif /* !UNIV_HOTBACKUP */
-/** Gets the column number.
- @return col->ind, table column position (starting from 0) */
-[[nodiscard]] static inline ulint dict_col_get_no(
-    const dict_col_t *col); /*!< in: column */
+/** Gets the stored-column ordinal in table->cols (not a SQL field position). */
+[[nodiscard]] static inline ulint dict_col_get_no(const dict_table_t *table,
+                                                  const dict_col_t *col);
 /** Gets the column position in the clustered index.
 @param[in] col         Table column.
 @param[in] clust_index Clustered index. */
@@ -612,12 +611,6 @@ static inline void dict_table_x_unlock_indexes(
 void dict_validate_no_purge_rollback_threads();
 #endif /* UNIV_DEBUG */
 #endif /* !UNIV_HOTBACKUP */
-/** Checks if a column is in the ordering columns of the clustered index of a
- table. Column prefixes are treated like whole columns.
- @return true if the column, or its prefix, is in the clustered key */
-[[nodiscard]] bool dict_table_col_in_clustered_key(
-    const dict_table_t *table, /*!< in: table */
-    ulint n);                  /*!< in: column number */
 /** Copies types of virtual columns contained in table to tuple and sets all
 fields of the tuple to the SQL NULL value.  This function should
 be called right after dtuple_create().
@@ -954,14 +947,13 @@ inline const dict_index_t *dict_table_get_index_on_name(
                                        committed));
 }
 
-/** Check whether a column exists in an FTS index.
+/** Check whether a stored column exists in an FTS index.
+FTS indexes cannot contain virtual generated columns.
 @param[in] indexes    Vector containing only FTS indexes
-@param[in] col_no     Column number to search for.
-@param[in] is_virtual Whether it is a virtual column.
+@param[in] stored_col_no Stored-column ordinal in the owning table
 @return ULINT_UNDEFINED if no match else the offset within the vector. */
 [[nodiscard]] static inline ulint dict_table_is_fts_column(ib_vector_t *indexes,
-                                                           ulint col_no,
-                                                           bool is_virtual);
+                                                           ulint stored_col_no);
 /** Prevent table eviction by moving a table to the non-LRU list from the
  LRU list if it is not already there. */
 static inline void dict_table_prevent_eviction(

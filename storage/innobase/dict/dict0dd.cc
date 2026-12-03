@@ -2274,8 +2274,8 @@ bool dd_add_instant_columns(const dd::Table *old_dd_table,
 
     dict_col_t col;
     /* Set a fake col_pos, since this should be useless */
-    dict_mem_fill_column_struct(&col, 0, mtype, prtype, col_len, true,
-                                UINT32_UNDEFINED,
+    dict_mem_fill_column_struct(&col, dict_col_t::NO_SQL_FIELD, mtype, prtype,
+                                col_len, true, UINT32_UNDEFINED,
                                 new_dict_table->current_row_version, 0);
     dfield_t dfield;
     col.copy_type(dfield_get_type(&dfield));
@@ -3504,8 +3504,9 @@ static void fill_dict_dropped_column(const dd::Column *column,
       charset_no);
 
   /* Add column to InnoDB dictionary cache */
-  dict_mem_table_add_col(dict_table, heap, column->name().c_str(), mtype,
-                         prtype, col_len, false, phy_pos, v_added, v_dropped);
+  dict_mem_table_add_col(dict_table, DICT_COL_NO_SQL_FIELD, heap,
+                         column->name().c_str(), mtype, prtype, col_len, false,
+                         phy_pos, v_added, v_dropped);
 }
 
 void get_field_types(const dd::Table *dd_tab, const dict_table_t *m_table,
@@ -3646,9 +3647,9 @@ static inline void fill_dict_existing_column(
       }
     }
 
-    dict_mem_table_add_col(m_table, heap, field->field_name, mtype, prtype,
+    dict_mem_table_add_col(m_table, pos, heap, field->field_name, mtype, prtype,
                            col_len, !field->is_hidden_by_system(), phy_pos,
-                           (row_version_t)v_added, INVALID_ROW_VERSION);
+                           (row_version_t)v_added);
   } else {
     dict_mem_table_add_v_col(m_table, heap, field->field_name, mtype, prtype,
                              col_len, pos,
@@ -5772,8 +5773,8 @@ bool dd_process_dd_virtual_columns_rec(mem_heap_t *heap, const rec_t *rec,
         mem_heap_alloc(heap, vcol->num_base * sizeof(ulint)));
     *n_row = vcol->num_base;
     for (ulint i = 0; i < *n_row; i++) {
-      (*pos)[i] = dict_create_v_col_pos(vcol->v_pos, vcol->m_col.ind);
-      (*base_pos)[i] = vcol->base_col[i]->ind;
+      (*pos)[i] = dict_create_v_col_pos(vcol->v_pos, vcol->m_col.sql_field_pos);
+      (*base_pos)[i] = dict_col_get_no(table, vcol->base_col[i]);
     }
 
     dd_table_close(table, thd, &mdl, true);

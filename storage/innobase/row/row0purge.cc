@@ -933,6 +933,13 @@ try_again:
 
           dd_table_close(node->table, thd, &node->mdl, false);
 
+          DBUG_EXECUTE_IF("purge_aux_table_before_parent_open", {
+            constexpr char action[] =
+                "now SIGNAL purge_aux_table_closed WAIT_FOR "
+                "purge_aux_table_continue TIMEOUT 60";
+            ut_a(!debug_sync_set_action(thd, action, sizeof(action) - 1));
+          });
+
           node->parent_mdl = nullptr;
           node->parent = dd_table_open_on_id(parent_id, thd, &node->parent_mdl,
                                              false, true);
@@ -945,6 +952,18 @@ try_again:
           node->mdl = nullptr;
           node->table =
               dd_table_open_on_id(table_id, thd, &node->mdl, false, true);
+          if (node->table == nullptr) {
+            /* DROP INDEX can remove the auxiliary table before we acquire
+            its parent's MDL. There is no record to purge, but we still own
+            the parent reference and its explicit metadata lock. */
+            dd_table_close(node->parent, thd, &node->parent_mdl, false);
+            node->parent = nullptr;
+            DBUG_EXECUTE_IF("purge_aux_table_before_parent_open", {
+              constexpr char action[] = "now SIGNAL purge_aux_parent_closed";
+              ut_a(!debug_sync_set_action(thd, action, sizeof(action) - 1));
+            });
+            goto err_exit;
+          }
         }
         break;
       }
@@ -1158,14 +1177,22 @@ static void row_purge(purge_node_t *node,       /*!< in: row purge node */
       "do_not_meta_lock_in_background",
       while (srv_shutdown_state.load() < SRV_SHUTDOWN_PURGE) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-      } return;);
+      } purge_sys->shutdown_abandoned_batch.store(true);
+      return;);
 
   while (row_purge_parse_undo_rec(node, undo_rec, &updated_extern, thd, thr)) {
     bool purged;
 
     purged = row_purge_record(node, undo_rec, thr, updated_extern, thd);
 
-    if (purged || srv_shutdown_state.load() >= SRV_SHUTDOWN_PURGE) {
+    if (purged) {
+      return;
+    }
+    if (srv_shutdown_state.load() >= SRV_SHUTDOWN_PURGE) {
+      if (!purge_sys->shutdown_abandoned_batch.exchange(true)) {
+        ib::warn() << "Purge batch incomplete at shutdown; retaining undo "
+                      "history for the next startup";
+      }
       return;
     }
 

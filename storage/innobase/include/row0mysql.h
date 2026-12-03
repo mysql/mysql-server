@@ -609,9 +609,6 @@ struct row_prebuilt_t {
                            (a "default row") in MySQL format */
   ulint hint_need_to_fetch_extra_cols;
   /*!< normally this is set to 0; if this
-  is set to ROW_RETRIEVE_PRIMARY_KEY,
-  then we should at least retrieve all
-  columns in the primary key; if this
   is set to ROW_RETRIEVE_ALL_COLS, then
   we must retrieve all columns in the
   key (if read_just_key == 1), or all
@@ -982,7 +979,6 @@ constexpr uint32_t ROW_MYSQL_NO_TEMPLATE = 2;
 constexpr uint32_t ROW_MYSQL_DUMMY_TEMPLATE = 3;
 
 /* Values for hint_need_to_fetch_extra_cols */
-constexpr uint32_t ROW_RETRIEVE_PRIMARY_KEY = 1;
 constexpr uint32_t ROW_RETRIEVE_ALL_COLS = 2;
 
 /* Values for row_read_type */

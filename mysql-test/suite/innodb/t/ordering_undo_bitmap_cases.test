@@ -1,0 +1,246 @@
+# Adapted from regression tests by Keshav Jha.
+# Exercise the scenarios with selective ordering undo; no prefix truncation.
+# Bug#36286106: Updating multiple mediumtext columns causes
+#               "Undo log record is too big." error
+
+# Scenario 1: update a non-indexed base column whose ordering data should remain untouched.
+CREATE TABLE undo_nonidx (
+  id INT PRIMARY KEY,
+  idx_col INT,
+  non_idx TEXT
+) ENGINE=InnoDB;
+INSERT INTO undo_nonidx VALUES (1, 42, 'before-nonidx');
+UPDATE undo_nonidx SET non_idx = 'after-nonidx' WHERE id = 1;
+SELECT 'nonidx', non_idx FROM undo_nonidx;
+DROP TABLE undo_nonidx;
+
+# Scenario 2: update only the clustered key column when no secondary indexes are present.
+CREATE TABLE undo_pk (pk INT PRIMARY KEY, info CHAR(1)) ENGINE=InnoDB;
+INSERT INTO undo_pk VALUES (1, 'A');
+UPDATE undo_pk SET pk = 2 WHERE pk = 1;
+SELECT 'pk', pk FROM undo_pk;
+DROP TABLE undo_pk;
+
+# Scenario 3: prefix-indexed TEXT values grow and shrink.
+# These lengths alone do not guarantee off-page storage.
+CREATE TABLE undo_prefix_inline (
+  id INT PRIMARY KEY,
+  idx_txt TEXT,
+  INDEX idx_txt_prefix (idx_txt(10))
+) ENGINE=InnoDB ROW_FORMAT=COMPACT;
+INSERT INTO undo_prefix_inline VALUES (1, 'inline-small');
+UPDATE undo_prefix_inline SET idx_txt = REPEAT('i', 400) WHERE id = 1;
+SELECT 'pref_inline_length', LENGTH(idx_txt) FROM undo_prefix_inline;
+UPDATE undo_prefix_inline SET idx_txt = REPEAT('S', 64) WHERE id = 1;
+SELECT 'pref_inline_shrink', LENGTH(idx_txt) FROM undo_prefix_inline;
+DROP TABLE undo_prefix_inline;
+
+CREATE TABLE undo_prefix_ext (
+  id INT PRIMARY KEY,
+  idx_txt TEXT,
+  INDEX idx_txt_prefix (idx_txt(10))
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO undo_prefix_ext VALUES (1, 'ext-small');
+UPDATE undo_prefix_ext SET idx_txt = REPEAT('X', 5000) WHERE id = 1;
+SELECT 'pref_ext_length', LENGTH(idx_txt) FROM undo_prefix_ext;
+UPDATE undo_prefix_ext SET idx_txt = REPEAT('E', 160) WHERE id = 1;
+SELECT 'pref_ext_shrink', LENGTH(idx_txt) FROM undo_prefix_ext;
+DROP TABLE undo_prefix_ext;
+
+# Scenario 4: update multiple secondary-indexed base columns together (full-length + prefix).
+CREATE TABLE undo_multi_sec (
+  id INT PRIMARY KEY,
+  used_full VARCHAR(255),
+  used_pref TEXT,
+  INDEX idx_full (used_full),
+  INDEX idx_pref (used_pref(16))
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO undo_multi_sec VALUES (1, 'full-small', 'pref-small');
+UPDATE undo_multi_sec SET used_full = REPEAT('F', 200), used_pref = REPEAT('P', 2048) WHERE id = 1;
+SELECT 'multi_full', LENGTH(used_full), 'multi_pref', LENGTH(used_pref) FROM undo_multi_sec;
+DROP TABLE undo_multi_sec;
+
+# Scenario 5: updating JSON changes an indexed stored generated column.
+CREATE TABLE undo_virtual_idx (
+  id INT PRIMARY KEY,
+  base_val INT,
+  data JSON,
+  virt_val INT AS (
+    CAST(JSON_EXTRACT(data, '$.count') AS UNSIGNED) + base_val
+  ) STORED,
+  INDEX idx_virt (virt_val)
+) ENGINE=InnoDB;
+INSERT INTO undo_virtual_idx (id, base_val, data) VALUES (1, 2, JSON_OBJECT('count', 3));
+UPDATE undo_virtual_idx SET data = JSON_SET(data, '$.count', 7) WHERE id = 1;
+SELECT 'virt_only', virt_val FROM undo_virtual_idx;
+DROP TABLE undo_virtual_idx;
+
+# Scenario 6: touch a multi-valued JSON index and ensure the change is recorded.
+CREATE TABLE undo_multivalue (
+  id INT PRIMARY KEY,
+  docs JSON,
+  INDEX mv_idx ((CAST(docs->'$.items[*]' AS UNSIGNED ARRAY)))
+) ENGINE=InnoDB;
+INSERT INTO undo_multivalue VALUES (1, JSON_OBJECT('items', JSON_ARRAY(1, 2, 3)));
+UPDATE undo_multivalue SET docs = JSON_OBJECT('items', JSON_ARRAY(10, 11, 12, 13, 14)) WHERE id = 1;
+SELECT 'mv_rows', JSON_LENGTH(JSON_EXTRACT(docs, '$.items')) FROM undo_multivalue;
+DROP TABLE undo_multivalue;
+
+# Scenario 7: update an indexed base column and a non-indexed stored generated column.
+CREATE TABLE undo_virtual_nonidx (
+  id INT PRIMARY KEY,
+  idx_col INT,
+  payload JSON,
+  hidden VARCHAR(64) AS (JSON_UNQUOTE(JSON_EXTRACT(payload, '$.label'))) STORED,
+  INDEX idx_idx (idx_col)
+) ENGINE=InnoDB;
+INSERT INTO undo_virtual_nonidx (id, idx_col, payload) VALUES (1, 10, JSON_OBJECT('label', 'alpha'));
+UPDATE undo_virtual_nonidx
+SET idx_col = idx_col + 1,
+    payload = JSON_SET(payload, '$.label', 'beta')
+WHERE id = 1;
+SELECT 'virt_nonidx', hidden, 'idx_val', idx_col FROM undo_virtual_nonidx;
+DROP TABLE undo_virtual_nonidx;
+
+# Scenario 8: update only non-ordering columns while a secondary index exists elsewhere.
+CREATE TABLE undo_no_order (
+  id INT PRIMARY KEY,
+  indexed_col VARCHAR(32),
+  non_order TEXT,
+  INDEX idx_order (indexed_col)
+) ENGINE=InnoDB;
+INSERT INTO undo_no_order VALUES (1, 'idx', 'initial');
+UPDATE undo_no_order SET non_order = 'non-order-only' WHERE id = 1;
+SELECT 'no_ord', non_order FROM undo_no_order;
+DROP TABLE undo_no_order;
+
+# Scenario 9: update two spatially indexed columns (both SPATIAL_ONLY).
+CREATE TABLE undo_spatial (
+  id INT PRIMARY KEY,
+  geom_only POINT NOT NULL SRID 4326,
+  geom_mixed POINT NOT NULL SRID 4326,
+  SPATIAL INDEX idx_spatial_only (geom_only),
+  SPATIAL INDEX idx_spatial_mixed (geom_mixed)
+) ENGINE=InnoDB;
+INSERT INTO undo_spatial VALUES (1, ST_GeomFromText('POINT(0 0)', 4326), ST_GeomFromText('POINT(10 10)', 4326));
+UPDATE undo_spatial
+SET geom_only = ST_GeomFromText('POINT(1 1)', 4326),
+    geom_mixed = ST_GeomFromText('POINT(20 20)', 4326)
+WHERE id = 1;
+SELECT 'spatial_only', ST_AsText(geom_only) FROM undo_spatial;
+SELECT 'spatial_mixed', ST_AsText(geom_mixed) FROM undo_spatial;
+DROP TABLE undo_spatial;
+
+# Scenario 10: force an ordering field to transition from inline page storage to overflow and back.
+CREATE TABLE undo_inline_flip (
+  id INT PRIMARY KEY,
+  txt TEXT,
+  INDEX idx_txt (txt(15))
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO undo_inline_flip VALUES (1, 'tiny');
+UPDATE undo_inline_flip SET txt = REPEAT('L', 9000) WHERE id = 1;
+SELECT 'inline_flip_big', LENGTH(txt) FROM undo_inline_flip;
+UPDATE undo_inline_flip SET txt = 'mini' WHERE id = 1;
+SELECT 'inline_flip_small', LENGTH(txt) FROM undo_inline_flip;
+DROP TABLE undo_inline_flip;
+
+# Scenario 11: hidden row_id table with a secondary index requires the row reference.
+CREATE TABLE undo_hidden (
+  data VARCHAR(64),
+  sec_idx INT,
+  INDEX idx_sec (sec_idx)
+) ENGINE=InnoDB;
+INSERT INTO undo_hidden VALUES ('marker', 1);
+UPDATE undo_hidden SET sec_idx = 9 WHERE data = 'marker';
+SELECT 'hidden_sec', sec_idx FROM undo_hidden;
+DROP TABLE undo_hidden;
+
+# Scenario 12: updates of large unindexed BLOBs.
+CREATE TABLE undo_page_limit (
+  id INT PRIMARY KEY,
+  big1 BLOB,
+  big2 BLOB,
+  INDEX idx_page (id)
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO undo_page_limit VALUES (1, REPEAT('a', 6000), REPEAT('b', 6000));
+UPDATE undo_page_limit
+SET big1 = REPEAT('c', 10000),
+    big2 = REPEAT('d', 10000)
+WHERE id = 1;
+SELECT 'page_limit_big', LENGTH(big1), LENGTH(big2) FROM undo_page_limit;
+UPDATE undo_page_limit SET big1 = REPEAT('e', 6000) WHERE id = 1;
+SELECT 'page_limit_shrink', LENGTH(big1), LENGTH(big2) FROM undo_page_limit;
+DROP TABLE undo_page_limit;
+
+# Scenario 13: two updates of an unindexed column in one transaction.
+CREATE TABLE undo_double (
+  id INT PRIMARY KEY,
+  text_col VARCHAR(100)
+) ENGINE=InnoDB;
+INSERT INTO undo_double VALUES (1, 'alpha');
+BEGIN;
+UPDATE undo_double SET text_col = 'beta' WHERE id = 1;
+UPDATE undo_double SET text_col = 'gamma' WHERE id = 1;
+COMMIT;
+SELECT 'double_update', text_col FROM undo_double;
+DROP TABLE undo_double;
+
+# Additional coverage: a multi-valued virtual key with a stored companion.
+# JSON changes must retain the unchanged companion for old index tuples.
+--disable_query_log
+CREATE TABLE t (id INT PRIMARY KEY, x INT, docs JSON,
+ KEY mv(x,(CAST(docs->'$.items' AS UNSIGNED ARRAY)))) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,7,JSON_OBJECT('items',JSON_ARRAY(1,2,3)));
+connect (reader,localhost,root,,test);
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+connection default;
+UPDATE t SET docs=JSON_OBJECT('items',JSON_ARRAY(10,11)) WHERE id=1;
+connection reader;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(mv)
+ WHERE x=7 AND 2 MEMBER OF(docs->'$.items');
+COMMIT;
+disconnect reader;
+connection default;
+START TRANSACTION;
+UPDATE t SET x=8,docs=JSON_OBJECT('items',JSON_ARRAY(20,21)) WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(mv)
+ WHERE x=7 AND 10 MEMBER OF(docs->'$.items');
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=0 AS ok FROM t FORCE INDEX(mv)
+ WHERE x=7 AND 2 MEMBER OF(docs->'$.items');
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(mv)
+ WHERE x=7 AND 10 MEMBER OF(docs->'$.items');
+CHECK TABLE t;
+DROP TABLE t;
+
+# Spatial MVCC and rollback. Current SQL rejects a B-tree prefix index on
+# geometry, so a SPATIAL_MIXED case cannot be created this way.
+CREATE TABLE t (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0,
+ SPATIAL KEY sg(g)) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,ST_GeomFromText('POINT(1 1)',0));
+connect (reader,localhost,root,,test);
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+connection default;
+UPDATE t SET g=ST_GeomFromText('POINT(3 3)',0) WHERE id=1;
+connection reader;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(sg)
+ WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,0 2,2 2,2 0,0 0))',0),g);
+COMMIT;
+disconnect reader;
+connection default;
+START TRANSACTION;
+UPDATE t SET g=ST_GeomFromText('POINT(5 5)',0) WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(sg)
+ WHERE MBRContains(ST_GeomFromText('POLYGON((2 2,2 4,4 4,4 2,2 2))',0),g);
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=0 AS ok FROM t FORCE INDEX(sg)
+ WHERE MBRContains(ST_GeomFromText('POLYGON((0 0,0 2,2 2,2 0,0 0))',0),g);
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(sg)
+ WHERE MBRContains(ST_GeomFromText('POLYGON((2 2,2 4,4 4,4 2,2 2))',0),g);
+CHECK TABLE t;
+DROP TABLE t;
+--enable_query_log

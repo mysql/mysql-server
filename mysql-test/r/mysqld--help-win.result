@@ -466,16 +466,6 @@ The following options may be given as the first argument:
  Transaction consistency guarantee, possible values:
  EVENTUAL, BEFORE_ON_PRIMARY_FAILOVER, BEFORE, AFTER,
  BEFORE_AND_AFTER
- --group-replication-force-pqc 
- If set to TRUE, require Group Replication recovery TLS
- connections to use a PQC compatible key exchange group.
- --group-replication-tls-kex=name 
- TLS key exchange groups to use for Group Replication
- recovery TLS connections
- --group-replication-use-pqc-sign 
- If set to FALSE, advertise only classical TLS handshake
- signature algorithms on Group Replication recovery TLS
- connections.
  --gtid-executed-compression-period[=#] 
  Compress the mysql.gtid_executed table whenever this
  number of transactions have been added, by waking up a
@@ -1801,9 +1791,6 @@ global-connection-memory-status-limit 18446744073709551615
 global-connection-memory-tracking FALSE
 group-concat-max-len 1024
 group-replication-consistency BEFORE_ON_PRIMARY_FAILOVER
-group-replication-force-pqc FALSE
-group-replication-tls-kex 
-group-replication-use-pqc-sign FALSE
 gtid-executed-compression-period 0
 gtid-mode ON
 help TRUE
@@ -2127,9 +2114,6 @@ validate-user-plugins TRUE
 verbose TRUE
 wait-timeout 28800
 windowing-use-high-precision TRUE
-x-plugin-force-pqc FALSE
-x-plugin-tls-kex 
-x-plugin-use-pqc-sign FALSE
 xa-detach-on-prepare TRUE
 
 To see what values a running MySQL server is using, type

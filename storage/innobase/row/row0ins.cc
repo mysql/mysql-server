@@ -161,7 +161,7 @@ static void row_ins_alloc_sys_fields(ins_node_t *node) /*!< in: insert node */
   /* 1. Populate row-id */
   col = table->get_sys_col(DATA_ROW_ID);
 
-  dfield = dtuple_get_nth_field(row, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(row, dict_col_get_no(table, col));
 
   dfield_set_data(dfield, ptr, DATA_ROW_ID_LEN);
 
@@ -172,7 +172,7 @@ static void row_ins_alloc_sys_fields(ins_node_t *node) /*!< in: insert node */
   /* 2. Populate trx id */
   col = table->get_sys_col(DATA_TRX_ID);
 
-  dfield = dtuple_get_nth_field(row, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(row, dict_col_get_no(table, col));
 
   dfield_set_data(dfield, ptr, DATA_TRX_ID_LEN);
 
@@ -183,7 +183,7 @@ static void row_ins_alloc_sys_fields(ins_node_t *node) /*!< in: insert node */
   if (!table->is_intrinsic()) {
     col = table->get_sys_col(DATA_ROLL_PTR);
 
-    dfield = dtuple_get_nth_field(row, dict_col_get_no(col));
+    dfield = dtuple_get_nth_field(row, dict_col_get_no(table, col));
 
     dfield_set_data(dfield, ptr, DATA_ROLL_PTR_LEN);
   }
@@ -501,8 +501,8 @@ static bool row_ins_cascade_ancestor_updates_table(
   }
 
   for (i = 0; i < foreign->n_fields; i++) {
-    parent_field_no =
-        dict_table_get_nth_col_pos(parent_table, parent_index->get_col_no(i));
+    parent_field_no = dict_table_get_nth_col_pos(
+        parent_table, dict_col_get_no(parent_table, parent_index->get_col(i)));
 
     for (j = 0; j < parent_update->n_fields; j++) {
       const upd_field_t *parent_ufield = &parent_update->fields[j];
@@ -527,7 +527,7 @@ static bool row_ins_cascade_ancestor_updates_table(
         ufield = update->fields + n_fields_updated;
 
         ufield->field_no =
-            dict_table_get_nth_col_pos(table, dict_col_get_no(col));
+            dict_table_get_nth_col_pos(table, dict_col_get_no(table, col));
         IF_DEBUG(ufield->field_phy_pos = col->get_col_phy_pos());
 
         ufield->orig_len = 0;
@@ -870,7 +870,8 @@ static void assert_nonvirtual_cascade_fields_are_populated(
     a foreign key which defines a referential update action */
     ut_a(child_col);
     ut_a(!child_col->is_virtual());
-    const auto child_col_no = dict_col_get_no(child_col);
+    const auto child_col_no =
+        dict_col_get_no(foreign->foreign_table, child_col);
     /* assume update vector positions refer to clustered indexes */
     const auto child_field_pos =
         dict_table_get_nth_col_pos(foreign->foreign_table, child_col_no);
@@ -884,7 +885,8 @@ static void assert_nonvirtual_cascade_fields_are_populated(
       /* Sanity check - virtual columns cannot be referenced by a foreign key */
       ut_a(!parent_col->is_virtual());
 
-      const auto parent_col_no = dict_col_get_no(parent_col);
+      const auto parent_col_no =
+          dict_col_get_no(foreign->referenced_table, parent_col);
       const auto parent_field_pos =
           dict_table_get_nth_col_pos(foreign->referenced_table, parent_col_no);
       const auto parent_field_update =
@@ -1232,7 +1234,7 @@ func_exit:
 
     for (i = 0; i < foreign->n_fields; i++) {
       upd_field_t *ufield = &update->fields[i];
-      ulint col_no = index->get_col_no(i);
+      ulint col_no = dict_col_get_no(table, index->get_col(i));
 
       ufield->field_no = dict_table_get_nth_col_pos(table, col_no);
       dict_col_t *col = table->get_col(col_no);
@@ -3421,7 +3423,8 @@ dberr_t row_ins_index_entry_set_vals(const dict_index_t *index, dtuple_t *entry,
       row_field = dtuple_get_nth_v_field(row, v_col->v_pos);
     } else {
       ut_ad(ind_field != nullptr);
-      row_field = dtuple_get_nth_field(row, ind_field->col->ind);
+      row_field = dtuple_get_nth_field(
+          row, dict_col_get_no(index->table, ind_field->col));
     }
 
     len = dfield_get_len(row_field);

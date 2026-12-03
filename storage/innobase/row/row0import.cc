@@ -35,6 +35,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <my_aes.h>
 #include <sys/types.h>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "sql/dd/types/column_type_element.h"
@@ -125,6 +126,66 @@ struct row_index_t {
 
   row_stats_t m_stats; /*!< Statistics gathered during
                        the import phase */
+};
+
+/** Column metadata read from a .cfg file, not a live dictionary column.
+The array position is the stored-column ordinal. SQL field positions and
+live index memberships belong exclusively to the target table's dict_col_t. */
+struct row_import_column_t {
+  uint32_t prtype{};
+  uint32_t mtype{};
+  uint32_t len{};
+  uint32_t mbminmaxlen{};
+  uint32_t ord_part{};
+  uint32_t max_prefix{};
+  uint32_t phy_pos{UINT32_UNDEFINED};
+  row_version_t version_added{INVALID_ROW_VERSION};
+  row_version_t version_dropped{INVALID_ROW_VERSION};
+
+  /** Bytes owned by row_import::m_heap; SQL NULL has length UNIV_SQL_NULL. */
+  struct Default_value {
+    byte *value{};
+    size_t len{};
+
+    bool matches(const dict_col_default_t &other) const {
+      return len == other.len && (len == UNIV_SQL_NULL || len == 0 ||
+                                  memcmp(value, other.value, len) == 0);
+    }
+  };
+  std::optional<Default_value> instant_default;
+
+  bool is_instant_added() const {
+    return version_added != INVALID_ROW_VERSION && version_added > 0;
+  }
+
+  bool is_instant_dropped() const {
+    return version_dropped != INVALID_ROW_VERSION && version_dropped > 0;
+  }
+
+  /** Version zero and the invalid sentinel both mean no instant ADD/DROP. */
+  bool matches_versions(const dict_col_t &target) const {
+    return is_instant_added() == target.is_instant_added() &&
+           (!is_instant_added() ||
+            version_added == target.get_version_added()) &&
+           is_instant_dropped() == target.is_instant_dropped() &&
+           (!is_instant_dropped() ||
+            version_dropped == target.get_version_dropped());
+  }
+
+  void set_default(const byte *value, size_t length, mem_heap_t *heap) {
+    ut_ad(!instant_default.has_value());
+    ut_ad(length == 0 || length == UNIV_SQL_NULL || value != nullptr);
+    auto &def = instant_default.emplace();
+    def.len = length;
+    if (length == UNIV_SQL_NULL) {
+      ut_ad(!(prtype & DATA_NOT_NULL));
+    } else {
+      const char *bytes =
+          value == nullptr ? "" : reinterpret_cast<const char *>(value);
+      def.value =
+          reinterpret_cast<byte *>(mem_heap_strdupl(heap, bytes, length));
+    }
+  }
 };
 
 /** Meta data required by IMPORT. */
@@ -293,7 +354,7 @@ struct row_import {
 
   uint32_t m_n_instant_nullable;
 
-  dict_col_t *m_cols; /*!< Column data */
+  row_import_column_t *m_cols; /*!< Columns read from the .cfg file */
 
   byte **m_col_names; /*!< Column names, we store the
                       column names separately because
@@ -1396,7 +1457,7 @@ dberr_t row_import::match_table_columns(THD *thd) UNIV_NOTHROW {
     const char *col_name;
     ulint cfg_col_index;
 
-    col_name = m_table->get_col_name(dict_col_get_no(col));
+    col_name = m_table->get_col_name(dict_col_get_no(m_table, col));
 
     if ((strcmp(col_name, "DB_ROW_ID") == 0) ||
         (strcmp(col_name, "DB_TRX_ID") == 0) ||
@@ -1411,19 +1472,20 @@ dberr_t row_import::match_table_columns(THD *thd) UNIV_NOTHROW {
               "Column %s not found in tablespace.", col_name);
 
       err = DB_ERROR;
-    } else if (cfg_col_index != col->ind) {
+    } else if (cfg_col_index != dict_col_get_no(m_table, col)) {
       ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
               "Column %s ordinal value mismatch, it's at"
               " %lu in the table and %lu in the tablespace"
               " meta-data file",
-              col_name, (ulong)col->ind, (ulong)cfg_col_index);
+              col_name, (ulong)dict_col_get_no(m_table, col),
+              (ulong)cfg_col_index);
 
       err = DB_ERROR;
     } else {
-      const dict_col_t *cfg_col;
+      const row_import_column_t *cfg_col;
 
       cfg_col = &m_cols[cfg_col_index];
-      ut_a(cfg_col->ind == cfg_col_index);
+      // The serialized ordinal was checked against cfg_col_index when read.
 
       if (cfg_col->prtype != col->prtype) {
         ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
@@ -1446,10 +1508,6 @@ dberr_t row_import::match_table_columns(THD *thd) UNIV_NOTHROW {
       if (cfg_col->mbminmaxlen != col->mbminmaxlen) {
         ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
                 "Column %s multi-byte len mismatch.", col_name);
-        err = DB_ERROR;
-      }
-
-      if (cfg_col->ind != col->ind) {
         err = DB_ERROR;
       }
 
@@ -1759,7 +1817,7 @@ dberr_t row_import::match_instant_metadata_in_target_table(THD *thd) {
   }
 
   for (uint32_t i = 0; i < m_n_cols; i++) {
-    dict_col_t *cfg_col = &m_cols[i];
+    row_import_column_t *cfg_col = &m_cols[i];
     ut_ad(cfg_col != nullptr);
 
     const char *col_name = (char *)m_col_names[i];
@@ -1775,23 +1833,22 @@ dberr_t row_import::match_instant_metadata_in_target_table(THD *thd) {
 
     ut_a(target_col != nullptr);
 
-    if (!cfg_col->is_version_added_match(target_col) ||
-        !cfg_col->is_version_dropped_match(target_col) ||
-        (cfg_col->ind != target_col->ind) ||
-        (cfg_col->get_phy_pos() != target_col->get_phy_pos())) {
+    if (!cfg_col->matches_versions(*target_col) ||
+        (i != dict_col_get_no(m_table, target_col)) ||
+        (cfg_col->phy_pos != target_col->get_phy_pos())) {
       ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
               "Instant metadata didn't match for column %s", col_name);
       return DB_ERROR;
     }
 
-    if (cfg_col->instant_default == nullptr &&
+    if (!cfg_col->instant_default.has_value() &&
         target_col->instant_default == nullptr) {
       /* This isn't an INSTANT ADD columns or this column has been dropped. */
       ut_ad(!cfg_col->is_instant_added() || cfg_col->is_instant_dropped());
       continue;
     }
 
-    if (cfg_col->instant_default == nullptr &&
+    if (!cfg_col->instant_default.has_value() &&
         target_col->instant_default != nullptr) {
       ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
               "The metadata in the data dictionary and the .cfg file contain"
@@ -1800,7 +1857,7 @@ dberr_t row_import::match_instant_metadata_in_target_table(THD *thd) {
       return DB_ERROR;
     }
 
-    if (cfg_col->instant_default != nullptr &&
+    if (cfg_col->instant_default.has_value() &&
         target_col->instant_default == nullptr) {
       /* set the value from .cfg file. */
       target_col->set_default(cfg_col->instant_default->value,
@@ -1808,7 +1865,7 @@ dberr_t row_import::match_instant_metadata_in_target_table(THD *thd) {
     }
 
     /* If instant_default values are different, error */
-    if (*target_col->instant_default != *cfg_col->instant_default) {
+    if (!cfg_col->instant_default->matches(*target_col->instant_default)) {
       ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
               "The metadata in the data dictionary and the .cfg file contain"
               " different default values for column %s!",
@@ -1829,7 +1886,7 @@ dberr_t row_import::add_instant_dropped_columns(dict_table_t *target_table) {
   uint16_t *mapping = ut::new_arr_withkey<uint16_t>(UT_NEW_THIS_FILE_PSI_KEY,
                                                     ut::Count{index->n_fields});
   for (size_t i = 0; i < index->n_fields; i++) {
-    mapping[i] = index->get_field(i)->col->ind;
+    mapping[i] = dict_col_get_no(index->table, index->get_col(i));
   }
 
   /* Get the table->heap size in saved_heap_size */
@@ -1837,6 +1894,10 @@ dberr_t row_import::add_instant_dropped_columns(dict_table_t *target_table) {
       mem_heap_get_size(target_table->heap) + mem_heap_get_size(index->heap);
 
   uint32_t n_dropped_cols = m_total_column_count - m_current_column_count;
+
+  // Keep the old array alive until every index field has been rebound. Its
+  // addresses still identify the stored ordinals of secondary-index fields.
+  const dict_col_t *old_cols = target_table->cols;
 
   /* Allocate memory for n_cols (table->n_cols + n_dropped_cols) */
   {
@@ -1871,7 +1932,10 @@ dberr_t row_import::add_instant_dropped_columns(dict_table_t *target_table) {
         std::make_unique<uint16_t[]>(secondary_index->n_fields);
 
     for (size_t i = 0; i < secondary_index->n_fields; i++) {
-      secondary_mapping[i] = secondary_index->get_field(i)->col->ind;
+      const auto *col = secondary_index->get_col(i);
+      secondary_mapping[i] = col->is_virtual()
+                                 ? UINT16_MAX
+                                 : static_cast<uint16_t>(col - old_cols);
     }
 
     /* Allocate memory for n_fields (secondary_index->n_fields). No need to
@@ -1887,8 +1951,33 @@ dberr_t row_import::add_instant_dropped_columns(dict_table_t *target_table) {
 
       /* Fix field->col pointers with the mapping created. */
       for (size_t i = 0; i < secondary_index->n_fields; i++) {
-        secondary_index->get_field(i)->col =
-            target_table->get_col(secondary_mapping[i]);
+        if (secondary_mapping[i] != UINT16_MAX) {
+          secondary_index->get_field(i)->col =
+              target_table->get_col(secondary_mapping[i]);
+        }
+      }
+    }
+  }
+
+  /* Generated-column dependencies also point into the old stored-column
+  array. Rebind them before any caller derives an ordinal by subtraction. */
+  const auto rebind = [&](dict_col_t *col) -> dict_col_t * {
+    if (col == nullptr) return nullptr;
+    ut_ad(!col->is_virtual());
+    ut_ad(col >= old_cols && col < old_cols + target_table->n_def);
+    return target_table->get_col(static_cast<uint>(col - old_cols));
+  };
+  for (ulint i = 0; i < target_table->n_v_cols; ++i) {
+    auto *vcol = dict_table_get_nth_v_col(target_table, i);
+    for (ulint j = 0; j < vcol->num_base; ++j) {
+      vcol->base_col[j] = rebind(vcol->base_col[j]);
+    }
+  }
+  if (target_table->s_cols != nullptr) {
+    for (auto &scol : *target_table->s_cols) {
+      scol.m_col = rebind(scol.m_col);
+      for (ulint j = 0; j < scol.num_base; ++j) {
+        scol.base_col[j] = rebind(scol.base_col[j]);
       }
     }
   }
@@ -1901,26 +1990,26 @@ dberr_t row_import::add_instant_dropped_columns(dict_table_t *target_table) {
   /* Take a temp heap and add columns */
   mem_heap_t *heap = mem_heap_create(1000, UT_LOCATION_HERE);
   for (size_t i = 0; i < m_n_cols; i++) {
-    dict_col_t *cfg_col = &m_cols[i];
+    row_import_column_t *cfg_col = &m_cols[i];
     ut_ad(cfg_col != nullptr);
 
     if (cfg_col->is_instant_dropped()) {
       row_version_t v_added = cfg_col->is_instant_added()
-                                  ? cfg_col->get_version_added()
+                                  ? cfg_col->version_added
                                   : INVALID_ROW_VERSION;
-      row_version_t v_dropped = cfg_col->get_version_dropped();
-      uint32_t phy_pos = cfg_col->get_phy_pos();
+      row_version_t v_dropped = cfg_col->version_dropped;
+      uint32_t phy_pos = cfg_col->phy_pos;
       std::string col_name = (char *)m_col_names[i];
 
-      dict_mem_table_add_col(m_table, heap, col_name.c_str(), cfg_col->mtype,
-                             cfg_col->prtype, cfg_col->len, false, phy_pos,
-                             v_added, v_dropped);
+      dict_mem_table_add_col(m_table, DICT_COL_NO_SQL_FIELD, heap,
+                             col_name.c_str(), cfg_col->mtype, cfg_col->prtype,
+                             cfg_col->len, false, phy_pos, v_added, v_dropped);
     }
   }
   mem_heap_free(heap);
 
   for (size_t i = 0; i < m_n_cols; i++) {
-    dict_col_t *cfg_col = &m_cols[i];
+    row_import_column_t *cfg_col = &m_cols[i];
     ut_ad(cfg_col != nullptr);
 
     if (cfg_col->is_instant_dropped()) {
@@ -2015,7 +2104,7 @@ dberr_t row_import::adjust_instant_metadata_in_taregt_table(
   size_t old_size = mem_heap_get_size(m_table->heap);
 
   for (uint32_t i = 0; i < m_n_cols; i++) {
-    dict_col_t *cfg_col = &m_cols[i];
+    row_import_column_t *cfg_col = &m_cols[i];
     ut_ad(cfg_col != nullptr);
 
     std::string col_name = (char *)m_col_names[i];
@@ -2028,10 +2117,10 @@ dberr_t row_import::adjust_instant_metadata_in_taregt_table(
       ut_ad(target_col != nullptr);
       ut_ad(!target_col->is_instant_added() &&
             !target_col->is_instant_dropped());
-      ut_ad(cfg_col->instant_default == nullptr);
+      ut_ad(!cfg_col->instant_default.has_value());
 
       /* We need to adjust phy_pos for column here */
-      target_col->set_phy_pos(cfg_col->get_phy_pos());
+      target_col->set_phy_pos(cfg_col->phy_pos);
       continue;
     }
 
@@ -2042,10 +2131,9 @@ dberr_t row_import::adjust_instant_metadata_in_taregt_table(
       /* This columns must have already been added to table cache in
       add_instant_dropped_columns() */
       ut_ad(target_col != nullptr);
-      ut_ad(target_col->get_phy_pos() == cfg_col->get_phy_pos());
-      ut_ad(target_col->is_version_added_match(cfg_col));
+      ut_ad(target_col->get_phy_pos() == cfg_col->phy_pos);
+      ut_ad(cfg_col->matches_versions(*target_col));
       ut_ad(target_col->is_instant_dropped());
-      ut_ad(target_col->is_version_dropped_match(cfg_col));
 
       /* This column must have already been added to DD::Columns while
       reading columns data from CFG file in row_import_read_columns(). */
@@ -2067,11 +2155,11 @@ dberr_t row_import::adjust_instant_metadata_in_taregt_table(
       }
 
       /* Update version_added/phy_pos for column. */
-      target_col->set_version_added(cfg_col->get_version_added());
-      target_col->set_phy_pos(cfg_col->get_phy_pos());
+      target_col->set_version_added(cfg_col->version_added);
+      target_col->set_phy_pos(cfg_col->phy_pos);
 
       /* Set default value from .cfg file. */
-      ut_ad(cfg_col->instant_default != nullptr);
+      ut_ad(cfg_col->instant_default.has_value());
       target_col->set_default(cfg_col->instant_default->value,
                               cfg_col->instant_default->len, m_table->heap);
     }
@@ -2172,14 +2260,14 @@ dberr_t row_import::set_instant_info(THD *thd,
     const char *col_name;
     ulint cfg_col_index;
 
-    col_name = m_table->get_col_name(dict_col_get_no(col));
+    col_name = m_table->get_col_name(dict_col_get_no(m_table, col));
 
     cfg_col_index = find_col(col_name);
     ut_ad(cfg_col_index != ULINT_UNDEFINED);
 
-    const dict_col_t *cfg_col = &m_cols[cfg_col_index];
+    const row_import_column_t *cfg_col = &m_cols[cfg_col_index];
 
-    if (cfg_col->instant_default == nullptr) {
+    if (!cfg_col->instant_default.has_value()) {
       if (instants > 0) {
         ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
                 "Instant columns read from meta-data"
@@ -2205,7 +2293,7 @@ dberr_t row_import::set_instant_info(THD *thd,
     }
     /* If the instant_default field is equal in the .cfg and DD just continue,
     through the loop. Otherwise there's a collision, return an error here. */
-    else if (*col->instant_default != *cfg_col->instant_default) {
+    else if (!cfg_col->instant_default->matches(*col->instant_default)) {
       ib_errf(thd, IB_LOG_LEVEL_ERROR, ER_TABLE_SCHEMA_MISMATCH,
               "The metadata in the data dictionary and the .cfg file contain"
               " different default values for column %s!",
@@ -4012,16 +4100,14 @@ static dberr_t row_import_read_indexes(
 }
 
 /** Read the metadata config file. Deserialise the contents of
-dict_col_t::instant_default if exists.
+the instant default value if exists.
 Refer to row_quiesce_write_default_value() for the format details.
 @param[in]      file    file to read from
 @param[in,out]  col     column whose default value to read
 @param[in,out]  heap    memory heap to store default value
 @param[in,out]  read    true if default value read */
-[[nodiscard]] static dberr_t row_import_read_default_values(FILE *file,
-                                                            dict_col_t *col,
-                                                            mem_heap_t **heap,
-                                                            bool *read) {
+[[nodiscard]] static dberr_t row_import_read_default_values(
+    FILE *file, row_import_column_t *col, mem_heap_t **heap, bool *read) {
   byte *str;
 
   /* Instant or not byte */
@@ -4082,11 +4168,11 @@ Refer to row_quiesce_write_default_value() for the format details.
 @param[in,out]  table_def       Table definition
 @param[in]      file            file to read from
 @param[in]      thd             session
-@param[in]      col             dict_col_t
+@param[in]      col             imported column metadata
 @param[in]      col_name        name of the columns */
 static dberr_t row_import_read_dropped_col_metadata(dd::Table *table_def,
                                                     FILE *file, THD *thd,
-                                                    dict_col_t *col,
+                                                    row_import_column_t *col,
                                                     const char *col_name) {
   ut_ad(col->is_instant_dropped());
 
@@ -4205,7 +4291,7 @@ static dberr_t row_import_read_dropped_col_metadata(dd::Table *table_def,
       /* Match version added */
       if (col->is_instant_added() && dd_column_is_added(new_column)) {
         uint32_t v = dd_column_get_version_added(new_column);
-        err = (v != (uint32_t)col->get_version_added());
+        err = (v != (uint32_t)col->version_added);
       } else if (col->is_instant_added() || dd_column_is_added(new_column)) {
         err = true;
       }
@@ -4214,7 +4300,7 @@ static dberr_t row_import_read_dropped_col_metadata(dd::Table *table_def,
       if (!err) {
         if (dd_column_is_dropped(new_column)) {
           uint32_t v = dd_column_get_version_dropped(new_column);
-          err = (v != (uint32_t)col->get_version_dropped());
+          err = (v != (uint32_t)col->version_dropped);
         } else {
           err = true;
         }
@@ -4225,7 +4311,7 @@ static dberr_t row_import_read_dropped_col_metadata(dd::Table *table_def,
         const char *s = dd_column_key_strings[DD_INSTANT_PHYSICAL_POS];
         uint32_t v = 0;
         new_column->se_private_data().get(s, &v);
-        err = (v != col->get_phy_pos());
+        err = (v != col->phy_pos);
       }
     }
 
@@ -4281,12 +4367,12 @@ static dberr_t row_import_read_dropped_col_metadata(dd::Table *table_def,
     new_column->se_private_data().clear();
     if (col->is_instant_added()) {
       set(dd_column_key_strings[DD_INSTANT_VERSION_ADDED],
-          (uint32_t)col->get_version_added());
+          (uint32_t)col->version_added);
     }
 
     set(dd_column_key_strings[DD_INSTANT_VERSION_DROPPED],
-        (uint32_t)col->get_version_dropped());
-    set(dd_column_key_strings[DD_INSTANT_PHYSICAL_POS], col->get_phy_pos());
+        (uint32_t)col->version_dropped);
+    set(dd_column_key_strings[DD_INSTANT_PHYSICAL_POS], col->phy_pos);
   }
 
   new_column->set_nullable(is_nullable);
@@ -4308,7 +4394,7 @@ static dberr_t row_import_read_dropped_col_metadata(dd::Table *table_def,
 }
 
 /** Read the meta data (table columns) config file. Deserialise the contents of
-dict_col_t structure, along with the column name.
+column metadata, along with the column name.
 @param[in,out]  table_def       Table definition
 @param[in]      file            file to read from
 @param[in]      thd             session
@@ -4321,8 +4407,8 @@ dict_col_t structure, along with the column name.
   ut_a(cfg->m_n_cols < 1024);
 
   /* Allocate array of columns */
-  cfg->m_cols = ut::new_arr_withkey<dict_col_t>(UT_NEW_THIS_FILE_PSI_KEY,
-                                                ut::Count{cfg->m_n_cols});
+  cfg->m_cols = ut::new_arr_withkey<row_import_column_t>(
+      UT_NEW_THIS_FILE_PSI_KEY, ut::Count{cfg->m_n_cols});
 
   /* Trigger OOM */
   DBUG_EXECUTE_IF("ib_import_OOM_8", ut::delete_arr(cfg->m_cols);
@@ -4331,8 +4417,6 @@ dict_col_t structure, along with the column name.
   if (cfg->m_cols == nullptr) {
     return (DB_OUT_OF_MEMORY);
   }
-
-  // memset(cfg->m_cols, 0x0, sizeof(*cfg->m_cols) * cfg->m_n_cols);
 
   /* Allocated array to store name of the columns */
   cfg->m_col_names = ut::new_arr_withkey<byte *>(UT_NEW_THIS_FILE_PSI_KEY,
@@ -4348,7 +4432,7 @@ dict_col_t structure, along with the column name.
 
   memset(cfg->m_col_names, 0x0, sizeof(cfg->m_col_names) * cfg->m_n_cols);
 
-  dict_col_t *col = cfg->m_cols;
+  row_import_column_t *col = cfg->m_cols;
   byte row[sizeof(uint32_t) * 8];
 
   for (ulint i = 0; i < cfg->m_n_cols; ++i, ++col) {
@@ -4377,7 +4461,12 @@ dict_col_t structure, along with the column name.
     col->mbminmaxlen = mach_read_from_4(ptr);
     ptr += sizeof(uint32_t);
 
-    col->ind = mach_read_from_4(ptr);
+    // The serialized stored-column ordinal must match its array position.
+    if (mach_read_from_4(ptr) != i) {
+      ib::send_errno_error(thd, ER_IO_READ_ERROR,
+                           "Invalid column ordinal in table metadata.");
+      return DB_CORRUPTION;
+    }
     ptr += sizeof(uint32_t);
 
     col->ord_part = mach_read_from_4(ptr);
@@ -4450,7 +4539,7 @@ dict_col_t structure, along with the column name.
         v_dropped =
             (v_dropped == UINT8_UNDEFINED) ? INVALID_ROW_VERSION : v_dropped;
 
-        col->set_phy_pos(mach_read_from_4(ptr));
+        col->phy_pos = mach_read_from_4(ptr);
       } else {
         /* V8: 2 bytes v_added, 2 bytes v_dropped, 4 bytes physical position */
         byte row[2 * sizeof(row_version_t) + sizeof(uint32_t)];
@@ -4469,11 +4558,14 @@ dict_col_t structure, along with the column name.
         v_dropped = mach_read_from_2(ptr);
         ptr += 2;
 
-        col->set_phy_pos(mach_read_from_4(ptr));
+        col->phy_pos = mach_read_from_4(ptr);
       }
 
-      col->set_version_added(v_added);
-      col->set_version_dropped(v_dropped);
+      ut_ad(v_added == INVALID_ROW_VERSION || is_valid_row_version(v_added));
+      col->version_added = v_added;
+      ut_ad(v_dropped == INVALID_ROW_VERSION ||
+            is_valid_row_version(v_dropped));
+      col->version_dropped = v_dropped;
 
       if (col->is_instant_dropped()) {
         const char *col_name = (const char *)cfg->m_col_names[i];

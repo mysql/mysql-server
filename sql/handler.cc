@@ -8241,6 +8241,10 @@ int handler::ha_write_row(uchar *buf) {
 
 int handler::ha_update_row(const uchar *old_data, uchar *new_data) {
   int error;
+  DBUG_EXECUTE_IF("simulate_error_ha_update_row_lock_wait_timeout", {
+    DBUG_SET("-d,simulate_error_ha_update_row_lock_wait_timeout");
+    return HA_ERR_LOCK_WAIT_TIMEOUT;
+  });
   assert(table_share->tmp_table != NO_TMP_TABLE || m_lock_type == F_WRLCK);
   Log_func *log_func = Update_rows_log_event::binlog_row_logging_function;
 

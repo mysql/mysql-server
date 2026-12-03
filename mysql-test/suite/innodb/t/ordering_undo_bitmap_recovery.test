@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE t(id INT PRIMARY KEY, a INT, b INT, c INT,
+  KEY ab(a,b), KEY bc(b,c)) ENGINE=InnoDB;
+INSERT INTO t VALUES(1,10,20,30),(2,11,21,31);
+UPDATE t SET a=12 WHERE id=1;
+SET GLOBAL innodb_flush_log_at_trx_commit=1;
+START TRANSACTION;
+UPDATE t SET c=32 WHERE id=1;
+UPDATE t SET a=13 WHERE id=2;
+DELETE FROM t WHERE id=2;
+# Force preceding redo durable without committing the transaction under test.
+connect (flusher,localhost,root,,test);
+CREATE TABLE flush_redo(id INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO flush_redo VALUES(1);
+disconnect flusher;
+connection default;
+--source include/kill_mysqld.inc
+--source include/start_mysqld.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=12 AND b=20;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(bc) WHERE b=20 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=11 AND b=21;
+# A new write uses membership masks reconstructed from DD after restart.
+START TRANSACTION;
+UPDATE t SET a=16 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=12 AND b=20;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+CHECK TABLE t;
+DROP TABLE t,flush_redo;
+--enable_query_log

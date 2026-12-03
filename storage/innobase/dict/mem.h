@@ -67,6 +67,7 @@ dict_index_t *dict_mem_index_create(
 
 /** Adds a column definition to a table.
 @param[in] table        table
+@param[in] sql_field_pos TABLE::field[] position, or DICT_COL_NO_SQL_FIELD
 @param[in] heap         temporary memory heap, or NULL
 @param[in] name         column name, or NULL
 @param[in] mtype        main datatype
@@ -76,9 +77,9 @@ dict_index_t *dict_mem_index_create(
 @param[in] phy_pos      position of col in physical record
 @param[in] v_added      table row version when col was added INSTANTly
 @param[in] v_dropped    table_row version when col was dropped INSTANTly */
-void dict_mem_table_add_col(dict_table_t *table, mem_heap_t *heap,
-                            const char *name, ulint mtype, ulint prtype,
-                            ulint len, bool is_visible,
+void dict_mem_table_add_col(dict_table_t *table, unsigned sql_field_pos,
+                            mem_heap_t *heap, const char *name, ulint mtype,
+                            ulint prtype, ulint len, bool is_visible,
                             uint32_t phy_pos = UINT32_UNDEFINED,
                             row_version_t v_added = INVALID_ROW_VERSION,
                             row_version_t v_dropped = INVALID_ROW_VERSION);
@@ -86,7 +87,7 @@ void dict_mem_table_add_col(dict_table_t *table, mem_heap_t *heap,
 /** This function populates a dict_col_t memory structure with
 supplied information.
 @param[out] column      column struct to be filled
-@param[in]  col_pos     column position
+@param[in]  sql_field_pos TABLE::field[] position, or NO_SQL_FIELD
 @param[in]  mtype       main data type
 @param[in]  prtype      precise type
 @param[in]  col_len     column length
@@ -94,9 +95,10 @@ supplied information.
 @param[in]  phy_pos     position of col in physical record
 @param[in]  v_added     table row version when col was added INSTANTly
 @param[in]  v_dropped   table row version when col was dropped INSTANTly */
-void dict_mem_fill_column_struct(dict_col_t *column, ulint col_pos, ulint mtype,
-                                 ulint prtype, ulint col_len, bool is_visible,
-                                 uint32_t phy_pos, row_version_t v_added,
+void dict_mem_fill_column_struct(dict_col_t *column, ulint sql_field_pos,
+                                 ulint mtype, ulint prtype, ulint col_len,
+                                 bool is_visible, uint32_t phy_pos,
+                                 row_version_t v_added,
                                  row_version_t v_dropped);
 
 /** Append 'name' to 'col_names'.  @see dict_table_t::col_names

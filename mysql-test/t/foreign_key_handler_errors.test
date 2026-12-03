@@ -1,0 +1,78 @@
+--let $include_silent= 1
+--source include/have_debug.inc
+--disable_query_log
+--let $assert_text= Exercise Server foreign-key handlers
+--let $assert_cond= `SELECT NOT @@global.innodb_native_foreign_keys`
+--source include/assert.inc
+--let $case= 1
+while ($case <= 4)
+{
+  --let $rule= CASCADE
+  --let $dml= UPDATE p SET id=10 WHERE id=1
+  --let $hook= simulate_error_ha_update_row_lock_wait_timeout
+  if ($case == 2)
+  {
+    --let $rule= SET NULL
+  }
+  if ($case == 3)
+  {
+    --let $rule= SET NULL
+    --let $dml= DELETE FROM p WHERE id=1
+  }
+  if ($case == 4)
+  {
+    --let $dml= DELETE FROM p WHERE id=1
+    --let $hook= simulate_error_ha_delete_row_lock_wait_timeout
+  }
+  --echo # Handler failure in cascade case $case must reach SQL
+  CREATE TABLE p(id INT PRIMARY KEY) ENGINE=InnoDB;
+  eval CREATE TABLE c(id INT PRIMARY KEY,pid INT,FOREIGN KEY(pid) REFERENCES p(id) ON UPDATE $rule ON DELETE $rule) ENGINE=InnoDB;
+  INSERT INTO p VALUES(1),(2);
+  INSERT INTO c VALUES(1,1),(2,2);
+  BEGIN;
+  INSERT INTO p VALUES(99);
+  eval SET DEBUG='+d,$hook';
+  --disable_result_log
+  --error ER_LOCK_WAIT_TIMEOUT
+  eval $dml;
+  --enable_result_log
+  --let $assert_text= A descendant handler must consume the injected error
+  --let $assert_cond= `SELECT @@session.debug NOT LIKE '%$hook%'`
+  --source include/assert.inc
+  --let $assert_text= Failed cascade preserves the earlier transaction statement
+  --let $assert_cond= `SELECT GROUP_CONCAT(id ORDER BY id)='1,2,99' FROM p`
+  --source include/assert.inc
+  --let $assert_text= Child rows survive the failed cascade
+  --let $assert_cond= `SELECT GROUP_CONCAT(CONCAT(id,':',pid) ORDER BY id)='1:1,2:2' FROM c`
+  --source include/assert.inc
+  ROLLBACK;
+  --let $assert_text= Full rollback removes the earlier statement too
+  --let $assert_cond= `SELECT GROUP_CONCAT(id ORDER BY id)='1,2' FROM p`
+  --source include/assert.inc
+  eval $dml;
+  --let $assert_text= A later successful cascade must still execute
+  --let $assert_cond= `SELECT COUNT(*)=0 FROM p WHERE id=1`
+  --source include/assert.inc
+  DROP TABLE c,p;
+  --inc $case
+}
+--echo # IGNORE retains the specialized duplicate-key error
+CREATE TABLE p(id INT PRIMARY KEY) ENGINE=InnoDB;
+CREATE TABLE c(id INT PRIMARY KEY,pid INT UNIQUE,FOREIGN KEY(pid) REFERENCES p(id) ON UPDATE CASCADE) ENGINE=InnoDB;
+INSERT INTO p VALUES(1),(2);
+INSERT INTO c VALUES(1,1),(2,2);
+--disable_result_log
+--error ER_FOREIGN_DUPLICATE_KEY_WITH_CHILD_INFO
+UPDATE IGNORE p SET id=2 WHERE id=1;
+--enable_result_log
+--let $assert_text= Do not report a second generic diagnostic after the FK error
+--let $assert_cond= `SELECT @@warning_count=1`
+--source include/assert.inc
+--let $assert_text= Rejected duplicate preserves the parent keys
+--let $assert_cond= `SELECT GROUP_CONCAT(id ORDER BY id)='1,2' FROM p`
+--source include/assert.inc
+--let $assert_text= Rejected duplicate preserves the child references
+--let $assert_cond= `SELECT GROUP_CONCAT(CONCAT(id,':',pid) ORDER BY id)='1:1,2:2' FROM c`
+--source include/assert.inc
+DROP TABLE c,p;
+--enable_query_log

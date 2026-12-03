@@ -489,7 +489,8 @@ void Loader::Thread_data::read_table_entry(const row_prebuilt_t *prebuilt) {
     if (prebuilt->index->is_clustered() &&
         prebuilt->clust_index_was_generated) {
       auto *col = prebuilt->table->get_sys_col(DATA_ROW_ID);
-      auto *dfield = dtuple_get_nth_field(m_table_row, col->ind);
+      auto *dfield = dtuple_get_nth_field(
+          m_table_row, dict_col_get_no(prebuilt->table, col));
       memcpy(m_rowid_data, dfield->data, DATA_ROW_ID_LEN);
     }
     fill_index_entry(m_original_table_entry, m_table_row, prebuilt, m_trx_data,
@@ -881,10 +882,11 @@ void fill_index_entry(dtuple_t *entry, const dtuple_t *tuple,
   for (size_t nth_field = 0; nth_field < n_fields; nth_field++) {
     auto field = dtuple_get_nth_field(entry, nth_field);
     dict_field_t &fld = index->fields[nth_field];
-    auto column_number =
-        index->is_clustered() ? index->get_col_no(nth_field) : nth_field;
-
     const dict_col_t *col = index->get_col(nth_field);
+    // Clustered input is a table ROW tuple; secondary input is already in
+    // index-field order. Only the former needs a stored-column ordinal.
+    auto column_number =
+        index->is_clustered() ? dict_col_get_no(index->table, col) : nth_field;
 
     auto row_field = dtuple_get_nth_field(tuple, column_number);
 #ifdef UNIV_DEBUG
@@ -1070,7 +1072,8 @@ dberr_t fill_tuple_up_to_n_cols(dtuple_t *tuple, const row_prebuilt_t *prebuilt,
         last_rowid = sql_col.m_int_data;
       }
       auto col = prebuilt->table->get_sys_col(DATA_ROW_ID);
-      auto dfield = dtuple_get_nth_field(tuple, col->ind);
+      auto dfield =
+          dtuple_get_nth_field(tuple, dict_col_get_no(prebuilt->table, col));
       dfield_set_data(dfield, row_id_data, DATA_ROW_ID_LEN);
       column_number++;
       n_cols--;

@@ -69,7 +69,7 @@ void dict_index_add_col(dict_index_t *index, const dict_table_t *table,
       v_col->v_indexes->push_back(new_idx);
     }
 
-    col_name = dict_table_get_v_col_name_mysql(table, dict_col_get_no(col));
+    col_name = dict_table_get_v_col_name_mysql(table, col->sql_field_pos);
 #else  /* !UNIV_HOTBACKUP */
     /* PRELIMINARY TEMPORARY WORKAROUND: is this ever used? */
     bool not_hotbackup = false;
@@ -78,7 +78,7 @@ void dict_index_add_col(dict_index_t *index, const dict_table_t *table,
   } else
 #endif /* !UNIV_LIBRARY */
   {
-    col_name = table->get_col_name(dict_col_get_no(col));
+    col_name = table->get_col_name(dict_col_get_no(table, col));
   }
 
   index->add_field(col_name, prefix_len, is_ascending);

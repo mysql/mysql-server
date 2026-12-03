@@ -442,7 +442,7 @@ of dict_col_t default value part if exists.
     mach_write_to_4(ptr, col->mbminmaxlen);
     ptr += sizeof(uint32_t);
 
-    mach_write_to_4(ptr, col->ind);
+    mach_write_to_4(ptr, dict_col_get_no(table, col));
     ptr += sizeof(uint32_t);
 
     mach_write_to_4(ptr, col->ord_part);
@@ -464,7 +464,7 @@ of dict_col_t default value part if exists.
     uint32_t len;
     const char *col_name;
 
-    col_name = table->get_col_name(dict_col_get_no(col));
+    col_name = table->get_col_name(dict_col_get_no(table, col));
 
     /* Include the NUL byte in the length. */
     len = static_cast<uint32_t>(strlen(col_name) + 1);
@@ -515,7 +515,7 @@ of dict_col_t default value part if exists.
 
       /* Write DD::Column specific info for dropped columns */
       if (col->is_instant_dropped()) {
-        const char *col_name = table->get_col_name(dict_col_get_no(col));
+        const char *col_name = table->get_col_name(dict_col_get_no(table, col));
         if (row_quiesce_write_dropped_col_metadata(col, col_name, file, table,
                                                    thd) != DB_SUCCESS) {
           ib::send_errno_warn(thd, ER_IO_WRITE_ERROR,

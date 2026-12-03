@@ -6331,13 +6331,14 @@ static int field_blob_store(Field *field, dict_col_default_t *default_val) {
 /** Function to populate the information_schema.innodb_columns with
 related column information
 @param[in]      thd             thread
-@param[in]      table_id        table id
+@param[in]      dict_table      InnoDB table
 @param[in]      col_name        column name
 @param[in]      column          dict_col_t obj
 @param[in]      nth_v_col       virtual column, its sequence number
 @param[in,out]  table_to_fill   fill this table
 @return 0 on success */
-static int i_s_dict_fill_innodb_columns(THD *thd, table_id_t table_id,
+static int i_s_dict_fill_innodb_columns(THD *thd,
+                                        const dict_table_t *dict_table,
                                         const char *col_name,
                                         dict_col_t *column, ulint nth_v_col,
                                         TABLE *table_to_fill) {
@@ -6347,15 +6348,16 @@ static int i_s_dict_fill_innodb_columns(THD *thd, table_id_t table_id,
 
   fields = table_to_fill->field;
 
-  OK(fields[SYS_COLUMN_TABLE_ID]->store((longlong)table_id, true));
+  OK(fields[SYS_COLUMN_TABLE_ID]->store((longlong)dict_table->id, true));
 
   OK(field_store_string(fields[SYS_COLUMN_NAME], col_name));
 
   if (column->is_virtual()) {
-    ulint pos = dict_create_v_col_pos(nth_v_col, column->ind);
+    ulint pos = dict_create_v_col_pos(nth_v_col, column->sql_field_pos);
     OK(fields[SYS_COLUMN_POSITION]->store(pos, true));
   } else {
-    OK(fields[SYS_COLUMN_POSITION]->store(column->ind, true));
+    OK(fields[SYS_COLUMN_POSITION]->store(dict_col_get_no(dict_table, column),
+                                          true));
   }
 
   OK(fields[SYS_COLUMN_MTYPE]->store(column->mtype));
@@ -6450,18 +6452,18 @@ static void process_rows(THD *thd, Table_ref *tables, const rec_t *rec,
 
     for (size_t i = 0, v_i = 0; i < total_s_cols || v_i < total_v_cols;) {
       if (i < total_s_cols && (!has_virtual_cols || v_i == total_v_cols ||
-                               column->ind < v_column->m_col.ind)) {
+                               i < v_column->m_col.sql_field_pos)) {
         /* Fill up normal column */
         ut_ad(!column->is_virtual());
 
         DBUG_EXECUTE_IF(
             "show_dropped_column", if (column->is_instant_dropped()) {
-              i_s_dict_fill_innodb_columns(thd, table_rec->id, name, column,
+              i_s_dict_fill_innodb_columns(thd, table_rec, name, column,
                                            UINT32_UNDEFINED, tables->table);
             });
 
         if (column->is_visible) {
-          i_s_dict_fill_innodb_columns(thd, table_rec->id, name, column,
+          i_s_dict_fill_innodb_columns(thd, table_rec, name, column,
                                        UINT32_UNDEFINED, tables->table);
         }
 
@@ -6474,13 +6476,12 @@ static void process_rows(THD *thd, Table_ref *tables, const rec_t *rec,
         ut_ad(v_i < total_v_cols);
 
         if (v_column->m_col.is_visible) {
-          uint64_t v_pos =
-              dict_create_v_col_pos(v_column->v_pos, v_column->m_col.ind);
+          uint64_t v_pos = dict_create_v_col_pos(v_column->v_pos,
+                                                 v_column->m_col.sql_field_pos);
           uint64_t nth_v_col = dict_get_v_col_pos(v_pos);
 
-          i_s_dict_fill_innodb_columns(thd, table_rec->id, v_name,
-                                       &v_column->m_col, nth_v_col,
-                                       tables->table);
+          i_s_dict_fill_innodb_columns(thd, table_rec, v_name, &v_column->m_col,
+                                       nth_v_col, tables->table);
         }
 
         v_column++;

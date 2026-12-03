@@ -1,0 +1,12 @@
+# Kill the server
+# restart
+ok
+1
+ok
+1
+ok
+1
+ok
+1
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK

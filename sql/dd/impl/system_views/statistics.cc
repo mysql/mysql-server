@@ -71,7 +71,7 @@ Statistics_base::Statistics_base() {
                          "IF (col.is_nullable = 1, 'YES','')");
   m_target_def.add_field(FIELD_INDEX_TYPE, "INDEX_TYPE",
                          "CASE WHEN idx.type = 'SPATIAL' THEN 'SPATIAL' "
-                         "WHEN idx.algorithm = 'SE_PRIVATE' THEN '' "
+                         "WHEN idx.algorithm = 'SE_SPECIFIC' THEN '' "
                          "ELSE idx.algorithm END ");
   m_target_def.add_field(
       FIELD_COMMENT, "COMMENT",

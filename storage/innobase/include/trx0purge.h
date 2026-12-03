@@ -185,6 +185,12 @@ struct trx_purge_t {
   /** Count of total tasks completed */
   std::atomic<ulint> n_completed;
 
+  /** A worker abandoned an unfinished record during shutdown. Sticky until
+  destruction: iter/limit already include dispatched records, so no later batch
+  or history truncation may acknowledge them. Startup replays retained history
+  with a fresh purge system. Already detached LOB pages still finish cleanup. */
+  std::atomic<bool> shutdown_abandoned_batch;
+
   /* The following two fields form the 'purge pointer' which advances
   during a purge, and which is used in history list truncation */
 

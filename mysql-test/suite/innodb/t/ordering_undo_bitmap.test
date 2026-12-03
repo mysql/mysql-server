@@ -1,0 +1,107 @@
+--disable_query_log
+
+# Overlapping indexes must select one hop, not the transitive closure through b.
+# Unique secondaries still need the appended clustered key in their old entry.
+CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT, d INT,
+  KEY ab(a,b), KEY bc(b,c), UNIQUE KEY ud(d)) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,10,20,30,40),(2,11,21,31,41);
+START TRANSACTION;
+UPDATE t SET a=12 WHERE id=1;
+SAVEPOINT s;
+UPDATE t SET b=22,c=NULL,d=42 WHERE id=1;
+ROLLBACK TO SAVEPOINT s;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=12 AND b=20;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(bc) WHERE b=20 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ud) WHERE d=40;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=10 AND b=20;
+
+# Keep an old read view while another session creates several sparse versions.
+connect (reader,localhost,root,,test);
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+connection default;
+UPDATE t SET a=12 WHERE id=1;
+UPDATE t SET c=32 WHERE id=1;
+UPDATE t SET d=42 WHERE id=1;
+connection reader;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=10 AND b=20;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(bc) WHERE b=20 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ud) WHERE d=40;
+COMMIT;
+disconnect reader;
+connection default;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a=12 AND b=20;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(bc) WHERE b=20 AND c=32;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ud) WHERE d=42;
+START TRANSACTION;
+UPDATE t SET id=3 WHERE id=1;
+DELETE FROM t WHERE id=2;
+ROLLBACK;
+SELECT COUNT(*)=2 AND SUM(id)=3 AS ok FROM t FORCE INDEX(ud);
+
+# Reuse an index bit, then close and reopen the table's handlers.
+ALTER TABLE t DROP INDEX ab, ADD INDEX ac(a,c), ALGORITHM=INPLACE;
+START TRANSACTION;
+UPDATE t SET a=13,c=33 WHERE id=1;
+ROLLBACK;
+FLUSH TABLES t;
+UPDATE t SET a=14 WHERE id=1;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ac) WHERE a=14 AND c=32;
+CHECK TABLE t;
+CREATE TEMPORARY TABLE tt LIKE t;
+INSERT INTO tt SELECT * FROM t;
+START TRANSACTION;
+UPDATE tt SET c=36 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM tt FORCE INDEX(bc) WHERE b=20 AND c=32;
+DROP TEMPORARY TABLE tt;
+DROP TABLE t;
+
+# Prefixes and a variable-length PK exercise the delete/insert update route.
+CREATE TABLE t (id VARCHAR(30) PRIMARY KEY, a VARCHAR(100), b INT, c INT,
+  KEY ab(a(4),b), UNIQUE KEY uc(c)) ENGINE=InnoDB;
+INSERT INTO t VALUES ('x','same old',1,10),('y','different',2,20);
+START TRANSACTION;
+UPDATE t SET a='same new' WHERE id='x';
+UPDATE t SET id='a much longer primary key' WHERE id='x';
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ab) WHERE a='same old' AND b=1;
+UPDATE t SET id='a much longer primary key' WHERE id='x';
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(uc)
+ WHERE c=10 AND id='a much longer primary key';
+CHECK TABLE t;
+DROP TABLE t;
+
+# A changed virtual value must select its stored companion b. Unchanged
+# virtual values retain complete history for consistent-read/lock readers.
+CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT,
+  v INT AS (a+1) VIRTUAL, w INT AS (c+1) VIRTUAL,
+  s INT AS (a+2) STORED, KEY vb(v,b), KEY wc(w,c), KEY ss(s)) ENGINE=InnoDB;
+INSERT INTO t(id,a,b,c) VALUES (1,10,20,30);
+connect (reader,localhost,root,,test);
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+connection default;
+UPDATE t SET a=12 WHERE id=1;
+UPDATE t SET b=22 WHERE id=1;
+connection reader;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(vb) WHERE v=11 AND b=20;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(wc) WHERE w=31 AND c=30;
+COMMIT;
+disconnect reader;
+connection default;
+START TRANSACTION;
+UPDATE t SET a=14,b=24,c=34;
+ROLLBACK;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(vb) WHERE v=13 AND b=22;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ss) WHERE s=14;
+CHECK TABLE t;
+DROP TABLE t;
+--enable_query_log

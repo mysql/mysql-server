@@ -481,7 +481,8 @@ static void dict_mem_fill_vcol_set_for_base_col(const char *col_name,
     }
 
     for (ulint j = 0; j < v_col->num_base; j++) {
-      if (strcmp(col_name, table->get_col_name(v_col->base_col[j]->ind)) == 0) {
+      if (strcmp(col_name, table->get_col_name(dict_col_get_no(
+                               table, v_col->base_col[j]))) == 0) {
         /* A change to a base column changes the complete secondary-index
         record. Include every virtual key part of each affected index, so
         that a cascaded update has the old values required for undo. */
@@ -715,13 +716,6 @@ bool dict_index_t::is_tuple_instant_format(
   return true;
 }
 
-/** Gets the column number the nth field in an index.
-@param[in] pos  position of the field
-@return column number */
-ulint dict_index_t::get_col_no(ulint pos) const {
-  return (dict_col_get_no(get_col(pos)));
-}
-
 /** Returns the position of a system column in an index.
 @param[in] type         DATA_ROW_ID, ...
 @return position, ULINT_UNDEFINED if not contained */
@@ -898,9 +892,11 @@ bool dict_foreign_t::is_fts_col_affected() const {
 
   for (ulint i = 0; i < n_fields; i++) {
     const dict_col_t *col = foreign_index->get_col(i);
+    // SQL DDL prohibits foreign keys on virtual generated columns.
+    ut_ad(!col->is_virtual());
     if (dict_table_is_fts_column(foreign_table->fts->indexes,
-                                 dict_col_get_no(col),
-                                 col->is_virtual()) != ULINT_UNDEFINED) {
+                                 dict_col_get_no(foreign_table, col)) !=
+        ULINT_UNDEFINED) {
       return true;
     }
   }

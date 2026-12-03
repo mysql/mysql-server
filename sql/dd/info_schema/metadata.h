@@ -303,6 +303,7 @@ namespace info_schema {
   Changes:
   - WL#17054 Introduce Support for CHECK/NO CHECK at Table and Column Level,
   and UPDATE/NO UPDATE at Column Level in JSON Duality View
+  - Recognize SE_SPECIFIC index algorithms in I_S.STATISTICS.
 */
 
 static const uint IS_DD_VERSION = 261000;

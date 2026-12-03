@@ -488,7 +488,8 @@ static bool dict_foreign_base_for_stored(const char *col_name,
         continue;
       }
 
-      if (strcmp(col_name, table->get_col_name(s_col.base_col[j]->ind)) == 0) {
+      if (strcmp(col_name, table->get_col_name(dict_col_get_no(
+                               table, s_col.base_col[j]))) == 0) {
         return (true);
       }
     }
@@ -595,16 +596,16 @@ dict_index_t *dict_sdi_create_idx_in_mem(space_id_t space, bool space_discarded,
   dict_table_t *table = dict_mem_table_create(table_name, space, n_cols_sdi, 0,
                                               0, table_flags, 0);
 
-  dict_mem_table_add_col(table, heap, "type", DATA_INT,
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "type", DATA_INT,
                          DATA_NOT_NULL | DATA_UNSIGNED, 4, true);
-  dict_mem_table_add_col(table, heap, "id", DATA_INT,
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "id", DATA_INT,
                          DATA_NOT_NULL | DATA_UNSIGNED, 8, true);
-  dict_mem_table_add_col(table, heap, "uncompressed_len", DATA_INT,
-                         DATA_NOT_NULL | DATA_UNSIGNED, 4, true);
-  dict_mem_table_add_col(table, heap, "compressed_len", DATA_INT,
-                         DATA_NOT_NULL | DATA_UNSIGNED, 4, true);
-  dict_mem_table_add_col(table, heap, "data", DATA_BLOB, DATA_NOT_NULL, 0,
-                         true);
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "uncompressed_len",
+                         DATA_INT, DATA_NOT_NULL | DATA_UNSIGNED, 4, true);
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "compressed_len",
+                         DATA_INT, DATA_NOT_NULL | DATA_UNSIGNED, 4, true);
+  dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, heap, "data", DATA_BLOB,
+                         DATA_NOT_NULL, 0, true);
 
   /* Initialize row version and column counts for new table */
   table->current_row_version = 0;

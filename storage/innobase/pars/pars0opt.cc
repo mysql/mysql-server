@@ -323,7 +323,7 @@ static ulint opt_calc_index_goodness(
       return (0);
     }
 
-    col_no = index->get_col_no(j);
+    col_no = dict_col_get_no(index->table, index->get_col(j));
 
     exp = opt_look_for_col_in_cond_before(
         OPT_EQUAL, col_no, static_cast<func_node_t *>(sel_node->search_cond),
@@ -466,7 +466,9 @@ static void opt_check_order_by(
       ut_a(plan->table == order_table);
 
       ut_a((dict_index_get_n_unique(plan->index) <= plan->n_exact_match) ||
-           (plan->index->get_col_no(plan->n_exact_match) == order_col_no));
+           (dict_col_get_no(plan->table,
+                            plan->index->get_col(plan->n_exact_match)) ==
+            order_col_no));
     }
   }
 }
@@ -622,8 +624,10 @@ static ulint opt_classify_comparison(
 
   if ((dict_index_get_n_fields(plan->index) > plan->n_exact_match) &&
       opt_look_for_col_in_comparison_before(
-          OPT_COMPARISON, plan->index->get_col_no(plan->n_exact_match), cond,
-          sel_node, i, &op)) {
+          OPT_COMPARISON,
+          dict_col_get_no(plan->table,
+                          plan->index->get_col(plan->n_exact_match)),
+          cond, sel_node, i, &op)) {
     if (sel_node->asc && ((op == '<') || (op == PARS_LE_TOKEN))) {
       return (OPT_END_COND);
     }

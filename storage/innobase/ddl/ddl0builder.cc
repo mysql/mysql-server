@@ -667,7 +667,7 @@ dberr_t Builder::init(Cursor &cursor, size_t n_threads) noexcept {
 
     if (thread_ctx == nullptr) {
       ut::delete_(key_buffer);
-      key_buffer = nullptr;
+      return DB_OUT_OF_MEMORY;
     }
 
     m_thread_ctxs.push_back(thread_ctx);
@@ -902,11 +902,11 @@ dberr_t Builder::copy_columns(Copy_ctx &ctx, size_t &mv_rows_added,
 
   for (size_t i = 0; i < ctx.m_n_fields; ++i, ++field, ++ifield) {
     const auto col = ifield->col;
-    const auto col_no = dict_col_get_no(col);
-
     /* Process the Doc ID column. */
-    if (likely(fts.m_doc_id == nullptr || !fts.m_doc_id->is_generated() ||
-               col_no != m_index->table->fts->doc_col || col->is_virtual())) {
+    if (likely(col->is_virtual() || fts.m_doc_id == nullptr ||
+               !fts.m_doc_id->is_generated() ||
+               dict_col_get_no(m_index->table, col) !=
+                   m_index->table->fts->doc_col)) {
       dfield_t *src_field;
 
       /* Use callback to get the virtual column value */
@@ -918,7 +918,8 @@ dberr_t Builder::copy_columns(Copy_ctx &ctx, size_t &mv_rows_added,
           return err;
         }
       } else {
-        src_field = dtuple_get_nth_field(ctx.m_row.m_ptr, col_no);
+        src_field = dtuple_get_nth_field(ctx.m_row.m_ptr,
+                                         dict_col_get_no(m_index->table, col));
       }
 
       dfield_copy(field, src_field);
@@ -954,7 +955,8 @@ dberr_t Builder::copy_columns(Copy_ctx &ctx, size_t &mv_rows_added,
       /* Not an externally stored column. */
     } else if (m_index->is_clustered()) {
       /* Flag externally stored fields. */
-      const byte *buf = row_ext_lookup(ctx.m_row.m_ext, col_no, &len);
+      const byte *buf = row_ext_lookup(
+          ctx.m_row.m_ext, dict_col_get_no(m_index->table, col), &len);
 
       if (buf != nullptr) {
         ut_a(buf != field_ref_zero);
@@ -967,7 +969,8 @@ dberr_t Builder::copy_columns(Copy_ctx &ctx, size_t &mv_rows_added,
       }
     } else if (!col->is_virtual()) {
       /* Only non-virtual column are stored externally */
-      const byte *buf = row_ext_lookup(ctx.m_row.m_ext, col_no, &len);
+      const byte *buf = row_ext_lookup(
+          ctx.m_row.m_ext, dict_col_get_no(m_index->table, col), &len);
 
       if (buf != nullptr) {
         ut_a(buf != field_ref_zero);
@@ -1336,7 +1339,9 @@ dberr_t Builder::batch_add_row(Row &row, size_t thread_id) noexcept {
   {
     const auto ind_field = key_buffer->m_index->get_field(0);
     const auto col = ind_field->col;
-    auto col_no = dict_col_get_no(col);
+    // SQL DDL rejects spatial indexes on virtual generated columns.
+    ut_a(!col->is_virtual());
+    const auto col_no = dict_col_get_no(m_index->table, col);
     const auto dfield = dtuple_get_nth_field(row.m_ptr, col_no);
 
     if (dfield_is_null(dfield) ||
@@ -1362,17 +1367,16 @@ dberr_t Builder::enqueue_parsing(const dtuple_t &row) noexcept {
   const auto &fts = m_ctx.m_fts;
   for (size_t i = 0; i < n_fields; ++i) {
     const auto col = m_index->get_field(i)->col;
-    const auto col_no = dict_col_get_no(col);
+    /* SQL DDL rejects FTS indexes on virtual generated columns. No virtual
+    value needs to be computed here; enqueue the stored field directly. */
+    ut_a(!col->is_virtual());
+    const auto col_no = dict_col_get_no(m_index->table, col);
     /* This assert is mainly to prove that we don't need the logic for calling
     fts_add_doc_id which we see in the non-FTS case. This is because the FTS
     index is never defined over the doc_id column itself - it is defined over
     text column(s) and merely "points to" the doc_id. */
     ut_a(!(fts.m_doc_id != nullptr && fts.m_doc_id->is_generated() &&
-           col_no == m_index->table->fts->doc_col && !col->is_virtual()));
-    /* Current implementation assumes FTS index can't be defined on top of
-    virtual columns, which simplifies this code a lot, as it doesn't have to
-    compute the field value, and can simply copy it as is. */
-    ut_a(!col->is_virtual());
+           col_no == m_index->table->fts->doc_col));
     const auto err = enqueue_parsing(row, col_no);
     if (err != DB_SUCCESS) {
       return err;

@@ -606,10 +606,10 @@ static void row_mysql_convert_row_to_innobase(
       dict_v_col_t *v_col =
           dict_table_get_nth_v_col(prebuilt->table, n_v_col - 1);
 
-      innobase_get_multi_value(prebuilt->m_mysql_table, v_col->m_col.ind,
-                               dfield, &prebuilt->mv_data[n_m_v_col - 1], 0,
-                               dict_table_is_comp(prebuilt->table),
-                               prebuilt->heap);
+      innobase_get_multi_value(
+          prebuilt->m_mysql_table, v_col->m_col.sql_field_pos, dfield,
+          &prebuilt->mv_data[n_m_v_col - 1], 0,
+          dict_table_is_comp(prebuilt->table), prebuilt->heap);
       /* For multi-value data, the deep copy may cost too much.
       So ideally this should be optimized by keeping and reading the
       raw data. However, once more virtual column data needs to be

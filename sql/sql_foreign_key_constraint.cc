@@ -1067,6 +1067,10 @@ static bool on_delete_cascade(THD *thd, const TABLE *table_p, TABLE *table_c,
       DBUG_PRINT(
           "fk",
           ("on_delete_cascade(): child row delete failed. error = %d", *error));
+      // A handler may return an error without installing a SQL diagnostic.
+      // Report it before replacing its code with a boolean failure; callers
+      // otherwise mistake the missing diagnostic for an ignored constraint.
+      if (!thd->is_error()) table_c->file->print_error(*error, MYF(0));
       *error = 1;
     } else {
       *error = 0;
@@ -1223,6 +1227,11 @@ static bool on_update_cascade(THD *thd, const TABLE *table_p, TABLE *table_c,
         // suit here to remain (bug) compatible.
         thd->clear_error();
         report_row_referenced_error(thd, table_c, fk_c);
+      } else if (!thd->is_error()) {
+        // Preserve the specialized diagnostics above, including warnings under
+        // IGNORE. Other handler failures still need a diagnostic before their
+        // code becomes a boolean failure.
+        table_c->file->print_error(*error, MYF(0));
       }
       *error = 1;
     } else {
@@ -1322,6 +1331,10 @@ static bool on_delete_on_update_set_null(THD *thd, const TABLE *table_p,
                  ("on_delete_on_update_set_null(): Failed to update child "
                   "table %s.%s. error = %d",
                   table_c->s->db.str, table_c->s->table_name.str, *error));
+      // A handler may return an error without installing a SQL diagnostic.
+      // Report it before replacing its code with a boolean failure; callers
+      // otherwise mistake the missing diagnostic for an ignored constraint.
+      if (!thd->is_error()) table_c->file->print_error(*error, MYF(0));
       *error = 1;
     } else {
       *error = 0;

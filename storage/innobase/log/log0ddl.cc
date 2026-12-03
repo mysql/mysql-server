@@ -368,17 +368,17 @@ void DDL_Log_Table::create_tuple(const DDL_Record &record) {
   memset(buf, 0xFF, 8);
 
   col = m_table->get_sys_col(DATA_ROW_ID);
-  dfield = dtuple_get_nth_field(m_tuple, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(m_tuple, dict_col_get_no(m_table, col));
   dfield_set_data(dfield, buf, DATA_ROW_ID_LEN);
 
   col = m_table->get_sys_col(DATA_ROLL_PTR);
-  dfield = dtuple_get_nth_field(m_tuple, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(m_tuple, dict_col_get_no(m_table, col));
   dfield_set_data(dfield, buf, DATA_ROLL_PTR_LEN);
 
   buf = static_cast<byte *>(mem_heap_alloc(m_heap, DATA_TRX_ID_LEN));
   mach_write_to_6(buf, m_trx->id);
   col = m_table->get_sys_col(DATA_TRX_ID);
-  dfield = dtuple_get_nth_field(m_tuple, dict_col_get_no(col));
+  dfield = dtuple_get_nth_field(m_tuple, dict_col_get_no(m_table, col));
   dfield_set_data(dfield, buf, DATA_TRX_ID_LEN);
 
   const ulint rec_id = record.get_id();
@@ -573,7 +573,8 @@ ulint DDL_Log_Table::parse_id(const dict_index_t *index, rec_t *rec,
 void DDL_Log_Table::set_field(const byte *data, ulint index_offset, ulint len,
                               DDL_Record &record) {
   dict_index_t *index = dict_sys->ddl_log->first_index();
-  ulint col_offset = index->get_col_no(index_offset);
+  ulint col_offset =
+      dict_col_get_no(index->table, index->get_col(index_offset));
 
   if (col_offset == s_new_file_path_col_no) {
     record.set_new_file_path(data, len);

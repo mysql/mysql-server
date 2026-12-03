@@ -31,6 +31,7 @@ Parallel read implementation
 Created 2018-01-27 by Sunny Bains */
 
 #include <array>
+#include <new>
 
 #include "btr0pcur.h"
 #include "dict0dict.h"
@@ -934,25 +935,34 @@ dberr_t Parallel_reader::Ctx::traverse_recs(PCursor *pcursor, mtr_t *mtr) {
     m_scan_ctx->set_error_state(err);
   }
 
-  mem_heap_free(heap);
-
   if (call_end_page && m_scan_ctx->m_reader->m_finish_callback) {
     /* Page finished. */
     m_thread_ctx->m_state = State::PAGE;
     auto cb_err = m_scan_ctx->m_reader->m_finish_callback(m_thread_ctx);
+    DBUG_EXECUTE_IF("parallel_reader_final_page_callback_oom",
+                    cb_err = DB_OUT_OF_MEMORY;);
 
     if (cb_err != DB_SUCCESS && !m_scan_ctx->is_error_set()) {
       err = cb_err;
+      // This callback runs after the traversal-error propagation above. A
+      // range can end inside a page, so its final flush can be the first
+      // operation to fail. Publish that error before worker() checks the
+      // scan context and decides whether to continue with another range.
+      m_scan_ctx->set_error_state(err);
     }
   }
+
+  mem_heap_free(heap);
 
   return (err);
 }
 
 void Parallel_reader::enqueue(std::shared_ptr<Ctx> ctx) {
-  mutex_enter(&m_mutex);
+  // Allocating a queue node can throw. The caller still owns cleanup of the
+  // reader, which must not unwind with its queue mutex held.
+  IB_mutex_guard mutex_guard(&m_mutex, UT_LOCATION_HERE);
+  DBUG_EXECUTE_IF("parallel_reader_enqueue_oom", throw std::bad_alloc(););
   m_ctxs.push_back(ctx);
-  mutex_exit(&m_mutex);
 }
 
 std::shared_ptr<Parallel_reader::Ctx> Parallel_reader::dequeue() {

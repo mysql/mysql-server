@@ -1,0 +1,46 @@
+CREATE TABLE t (
+v INT AS (a*10) VIRTUAL,
+a INT NOT NULL,
+p VARCHAR(20) NOT NULL,
+b VARCHAR(20),
+PRIMARY KEY(p(3),a),
+KEY by_b(b(4),p,a),
+KEY by_v(v,p(5))
+) ENGINE=InnoDB;
+INSERT INTO t(a,p,b) VALUES
+(2,'betalong','bravo'),(1,'alphalong','alpha'),(3,'gammalong',NULL);
+SET @old_optimizer_switch=@@optimizer_switch;
+SET optimizer_switch='index_condition_pushdown=off';
+SELECT p,a,v,b FROM t FORCE INDEX(PRIMARY) WHERE p>='a' ORDER BY a;
+p	a	v	b
+alphalong	1	10	alpha
+betalong	2	20	bravo
+gammalong	3	30	NULL
+SELECT p,a FROM t FORCE INDEX(by_b) WHERE b>='alpha' ORDER BY a;
+p	a
+alphalong	1
+betalong	2
+SELECT p,a,v FROM t FORCE INDEX(by_v) WHERE v>=20 ORDER BY a;
+p	a	v
+betalong	2	20
+gammalong	3	30
+SELECT b,p FROM t FORCE INDEX(by_b) WHERE b LIKE 'brav%' ORDER BY p;
+b	p
+bravo	betalong
+UPDATE t SET a=4 WHERE p='betalong';
+SELECT v,p,a FROM t FORCE INDEX(by_v) WHERE v>=20 ORDER BY a;
+v	p	a
+30	gammalong	3
+40	betalong	4
+SET optimizer_switch='index_condition_pushdown=on';
+SELECT p,a FROM t FORCE INDEX(by_b)
+WHERE b>='alpha' AND p LIKE '%long' ORDER BY a;
+p	a
+alphalong	1
+betalong	4
+SELECT v,p FROM t FORCE INDEX(by_v) WHERE v>=20 ORDER BY v;
+v	p
+30	gammalong
+40	betalong
+SET optimizer_switch=@old_optimizer_switch;
+DROP TABLE t;

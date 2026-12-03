@@ -351,14 +351,13 @@ UPDATE t1 SET i=@e;
 --replace_regex /> [0-9]*/> max_row_size/
 CREATE INDEX t1k ON t1 (j(767));
 
-# But it does allow a 500 byte index.  And with this, we cannot
-# update the record. This is a problem.  It means that the DDL is
-# allowed to create a table and a record that CANNOT be updated.
-# See bug#12953735
+# Adding another prefix index used to make even a single-column update
+# overflow undo (bug#12953735). Unrelated index columns are now omitted
+# from ordering undo, so this update must succeed.
 --replace_regex /> [0-9]*/> max_row_size/
 CREATE INDEX t1j ON t1 (j(500));
---error ER_UNDO_RECORD_TOO_BIG
 UPDATE t1 SET j=@e;
+SELECT ROW_COUNT();
 SHOW CREATE TABLE t1;
 DROP TABLE t1;
 

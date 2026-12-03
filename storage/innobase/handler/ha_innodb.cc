@@ -65,6 +65,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <algorithm>
 #include <memory>
+#include <type_traits>
 
 #include <sql_table.h>
 #include "mysql/components/services/mysql_system_variable.h"  // sysvar_reader
@@ -200,6 +201,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0sys.h"
 #include "trx0trx.h"
 #include "trx0xa.h"
+#include "ut0bitset.h"
 #include "ut0mem.h"
 #include "ut0test.h"
 #include "ut0ut.h"
@@ -7003,7 +7005,7 @@ static void innobase_vcol_build_templ(const TABLE *table,
     templ->is_virtual = true;
     templ->col_no = col_no;
     templ->clust_rec_field_no = ULINT_UNDEFINED;
-    templ->rec_field_no = col->ind;
+    templ->rec_field_no = col->sql_field_pos;
   } else {
     templ->is_virtual = false;
     templ->col_no = col_no;
@@ -7111,7 +7113,7 @@ void innobase_build_v_templ(const TABLE *table, const dict_table_t *ib_table,
     const dict_v_col_t *vcol = dict_table_get_nth_v_col(ib_table, i);
 
     for (ulint j = 0; j < vcol->num_base; j++) {
-      ulint col_no = vcol->base_col[j]->ind;
+      ulint col_no = dict_col_get_no(ib_table, vcol->base_col[j]);
       marker[col_no] = true;
     }
   }
@@ -7121,7 +7123,7 @@ void innobase_build_v_templ(const TABLE *table, const dict_table_t *ib_table,
       const dict_v_col_t *vcol = &add_v->v_col[i];
 
       for (ulint j = 0; j < vcol->num_base; j++) {
-        ulint col_no = vcol->base_col[j]->ind;
+        ulint col_no = dict_col_get_no(ib_table, vcol->base_col[j]);
         marker[col_no] = true;
       }
     }
@@ -8441,13 +8443,8 @@ static const Field *build_template_needs_field(
     bool fetch_all_in_key,
     /*!< in: true=fetch all fields in
     the index */
-    bool fetch_primary_key_cols,
-    /*!< in: true=fetch the
-    primary key columns */
-    dict_index_t *index, /*!< in: InnoDB index to use */
-    const TABLE *table,  /*!< in: MySQL table object */
-    ulint i,             /*!< in: field index in InnoDB table */
-    ulint num_v)         /*!< in: num virtual column so far */
+    const TABLE *table, /*!< in: MySQL table object */
+    ulint i)            /*!< in: SQL field position */
 {
   const Field *field = table->field[i];
 
@@ -8466,14 +8463,6 @@ static const Field *build_template_needs_field(
 
   if (bitmap_is_set(table->read_set, static_cast<uint>(i)) ||
       bitmap_is_set(table->write_set, static_cast<uint>(i))) {
-    /* This field is needed in the query */
-
-    return (field);
-  }
-
-  ut_ad(i >= num_v);
-  if (fetch_primary_key_cols &&
-      dict_table_col_in_clustered_key(index->table, i - num_v)) {
     /* This field is needed in the query */
 
     return (field);
@@ -8502,55 +8491,11 @@ inline bool build_template_needs_field_in_icp(
                                          prebuilt->index, i, is_virtual));
 }
 
-/** Adds a field to a m_prebuilt struct 'template'.
- @return the field template */
-static mysql_row_templ_t *build_template_field(
-    row_prebuilt_t *prebuilt,  /*!< in/out: template */
-    dict_index_t *clust_index, /*!< in: InnoDB clustered index */
-    dict_index_t *index,       /*!< in: InnoDB index to use */
-    TABLE *table,              /*!< in: MySQL table object */
-    const Field *field,        /*!< in: field in MySQL table */
-    ulint i,                   /*!< in: field index in InnoDB table */
-    ulint v_no)                /*!< in: field index for virtual col */
-{
-  mysql_row_templ_t *templ;
-  const dict_col_t *col;
-
-  ut_ad(clust_index->table == index->table);
-
-  templ = prebuilt->mysql_template + prebuilt->n_template++;
-  UNIV_MEM_INVALID(templ, sizeof *templ);
-
-  if (innobase_is_v_fld(field)) {
-    templ->is_virtual = true;
-    col = &dict_table_get_nth_v_col(index->table, v_no)->m_col;
-  } else {
-    templ->is_virtual = false;
-    col = index->table->get_col(i);
-  }
-
-  if (!templ->is_virtual) {
-    templ->col_no = i;
-    templ->clust_rec_field_no = dict_col_get_clust_pos(col, clust_index);
-    ut_a(templ->clust_rec_field_no != ULINT_UNDEFINED);
-
-    if (index->is_clustered()) {
-      templ->rec_field_no = templ->clust_rec_field_no;
-    } else {
-      templ->rec_field_no = index->get_col_pos(i);
-    }
-  } else {
-    templ->clust_rec_field_no = v_no;
-    if (index->is_clustered()) {
-      templ->rec_field_no = templ->clust_rec_field_no;
-    } else {
-      templ->rec_field_no = index->get_col_pos(v_no, false, true);
-    }
-  }
-
-  /* Set in set_templ_icp(). */
-  templ->icp_rec_field_no = ULINT_UNDEFINED;
-
+/** Finish a template whose column and record positions are already known.
+This part performs no search through index fields. */
+static mysql_row_templ_t *finish_template_field(
+    row_prebuilt_t *prebuilt, dict_index_t *index, TABLE *table,
+    const Field *field, const dict_col_t *col, mysql_row_templ_t *templ) {
   if (field->is_nullable()) {
     templ->mysql_null_byte_offset = field->null_offset();
 
@@ -8609,6 +8554,62 @@ static mysql_row_templ_t *build_template_field(
   return (templ);
 }
 
+/** Adds a field to a m_prebuilt struct 'template'.
+ @return the field template */
+static mysql_row_templ_t *build_template_field(
+    row_prebuilt_t *prebuilt,  /*!< in/out: template */
+    dict_index_t *clust_index, /*!< in: InnoDB clustered index */
+    dict_index_t *index,       /*!< in: InnoDB index to use */
+    TABLE *table,              /*!< in: MySQL table object */
+    const Field *field,        /*!< in: field in MySQL table */
+    ulint i,                   /*!< in: field index in InnoDB table */
+    ulint v_no)                /*!< in: field index for virtual col */
+{
+  mysql_row_templ_t *templ;
+  const dict_col_t *col;
+
+  ut_ad(clust_index->table == index->table);
+
+  templ = prebuilt->mysql_template + prebuilt->n_template++;
+  UNIV_MEM_INVALID(templ, sizeof *templ);
+
+  if (innobase_is_v_fld(field)) {
+    templ->is_virtual = true;
+    col = &dict_table_get_nth_v_col(index->table, v_no)->m_col;
+  } else {
+    templ->is_virtual = false;
+    col = index->table->get_col(i);
+  }
+
+  // SQL positions must remain valid across virtual and instant DDL. The
+  // stored ordinal i deliberately omits virtual columns.
+  ut_ad(col->sql_field_pos == field->field_index());
+
+  if (!templ->is_virtual) {
+    templ->col_no = i;
+    templ->clust_rec_field_no = dict_col_get_clust_pos(col, clust_index);
+    ut_a(templ->clust_rec_field_no != ULINT_UNDEFINED);
+
+    if (index->is_clustered()) {
+      templ->rec_field_no = templ->clust_rec_field_no;
+    } else {
+      templ->rec_field_no = index->get_col_pos(i);
+    }
+  } else {
+    templ->clust_rec_field_no = v_no;
+    if (index->is_clustered()) {
+      templ->rec_field_no = templ->clust_rec_field_no;
+    } else {
+      templ->rec_field_no = index->get_col_pos(v_no, false, true);
+    }
+  }
+
+  /* Set in set_templ_icp(). */
+  templ->icp_rec_field_no = ULINT_UNDEFINED;
+
+  return finish_template_field(prebuilt, index, table, field, col, templ);
+}
+
 /** Set Index Condition Push down (ICP) field number in template.
 @param[in,out]  templ           mysql column template
 @param[in]      index           index used to build the template
@@ -8636,6 +8637,203 @@ static void set_templ_icp(mysql_row_templ_t *templ, const dict_index_t *index,
   templ->icp_rec_field_no = icp_field_no;
 }
 
+/** Build the ordinary (non-ICP) template in SQL-field order without looking up
+each SQL column in either index. mysql_template already has one slot per SQL
+field: use those slots as sparse output, then compact them in place.
+The Release path is linear in the SQL, active-index and clustered-index field
+counts. Debug keeps the old searches as independent cross-checks. */
+static void build_template_linear(row_prebuilt_t *prebuilt,
+                                  dict_index_t *clust_index,
+                                  dict_index_t *index, TABLE *table,
+                                  bool whole_row, bool fetch_all_in_key) {
+  static_assert(std::is_trivially_copyable_v<mysql_row_templ_t>);
+  ut_ad(clust_index->table == index->table);
+  ut_ad(index == clust_index || index == prebuilt->index);
+  const auto n_sql = table->s->fields;
+  auto *slots = prebuilt->mysql_template;
+  auto *scan_index = prebuilt->index;
+  const bool secondary_scan =
+      scan_index != nullptr && !scan_index->is_clustered();
+  ut_ad(n_sql <= REC_MAX_N_USER_FIELDS);
+  using Bitmap_storage =
+      uint64_t[ut::div_ceil(size_t{REC_MAX_N_USER_FIELDS}, size_t{64})];
+  Bitmap_storage secondary_bits, used_bits;
+  const size_t bitmap_bytes = ut::div_ceil(size_t{n_sql}, size_t{64}) * 8;
+  const auto make_bitmap = [&](Bitmap_storage &storage) {
+    const Bitset<> bits(reinterpret_cast<byte *>(storage), bitmap_bytes);
+    return bits;
+  };
+  const auto secondary_columns = make_bitmap(secondary_bits);
+  const auto used = make_bitmap(used_bits);
+  used.reset();
+  if (secondary_scan) {
+    secondary_columns.reset();
+  }
+
+  // Presence belongs to the compact bitmaps, not sentinel values spread over
+  // every template slot. Read a scratch position only after its presence bit
+  // has been set. Unselected columns need no initialized template description.
+  // Retain undefined-memory checking for inapplicable output members.
+  UNIV_MEM_INVALID(slots, n_sql * sizeof(*slots));
+
+  if (secondary_scan) {
+    for (ulint i = 0; i < dict_index_get_n_fields(scan_index); ++i) {
+      const auto *field = scan_index->get_field(i);
+      const auto sql_pos = field->col->sql_field_pos;
+      if (sql_pos == dict_col_t::NO_SQL_FIELD) {
+        continue;
+      }
+      ut_ad(sql_pos < n_sql);
+      auto &slot = slots[sql_pos];
+      // Preserve the old searches' first full-field and first any-prefix
+      // answers separately. A prefix establishes membership, not coverage.
+      if (!secondary_columns.test(sql_pos)) {
+        // Initialize scratch positions only for encountered columns. A single
+        // presence bit guards both; the sentinel means no full field yet.
+        slot.icp_rec_field_no = i;
+        slot.rec_field_no = ULINT_UNDEFINED;
+        secondary_columns.set(sql_pos);
+      }
+      if (!field->prefix_len && slot.rec_field_no == ULINT_UNDEFINED) {
+        slot.rec_field_no = i;
+      }
+    }
+  }
+
+  const auto emit = [&](const dict_col_t *col, ulint clust_pos) {
+    const auto sql_pos = col->sql_field_pos;
+    ut_ad(sql_pos < n_sql);
+    const auto *field = table->field[sql_pos];
+    auto &slot = slots[sql_pos];
+    const bool is_virtual = col->is_virtual();
+    ut_ad(is_virtual == innobase_is_v_fld(field));
+    // The existing membership helper treats a clustered scan as supplying
+    // every SQL column, including virtual values evaluated from the row.
+    // This is logical availability, not physical storage in that record.
+    const bool scan_contains =
+        !secondary_scan || secondary_columns.test(sql_pos);
+    const bool index_contains = index == clust_index || scan_contains;
+
+    if (whole_row && is_virtual && prebuilt->read_just_key && !scan_contains) {
+      prebuilt->template_type = ROW_MYSQL_REC_FIELDS;
+      return;
+    }
+
+    const bool needed =
+        whole_row || ((!prebuilt->read_just_key || index_contains) &&
+                      ((index_contains && fetch_all_in_key) ||
+                       bitmap_is_set(table->read_set, sql_pos) ||
+                       bitmap_is_set(table->write_set, sql_pos)));
+
+#ifdef UNIV_DEBUG
+    // Keep the old searches as an oracle in Debug; the Release path above
+    // contains no per-SQL-field index walk.
+    const ulint col_no =
+        is_virtual ? clust_pos : dict_col_get_no(index->table, col);
+    ut_ad(index_contains ==
+          dict_index_contains_col_or_prefix(index, col_no, is_virtual));
+    ut_ad(needed ==
+          (whole_row || build_template_needs_field(
+                            index_contains, prebuilt->read_just_key,
+                            fetch_all_in_key, table, sql_pos) != nullptr));
+    if (!is_virtual) {
+      ut_ad(clust_pos == dict_col_get_clust_pos(col, clust_index));
+    }
+#endif
+    if (!needed) {
+      return;
+    }
+
+    const bool has_secondary =
+        secondary_scan && secondary_columns.test(sql_pos);
+    const auto full_field = has_secondary ? slot.rec_field_no : ULINT_UNDEFINED;
+    const auto any_field =
+        has_secondary ? slot.icp_rec_field_no : ULINT_UNDEFINED;
+    slot.is_virtual = is_virtual;
+    if (!is_virtual) {
+      slot.col_no = dict_col_get_no(index->table, col);
+    }
+    slot.clust_rec_field_no = clust_pos;
+    slot.rec_field_no = index == clust_index ? clust_pos : full_field;
+    slot.icp_rec_field_no =
+        is_virtual && secondary_scan
+            ? (full_field != ULINT_UNDEFINED ? full_field : any_field)
+            : ULINT_UNDEFINED;
+#ifdef UNIV_DEBUG
+    ut_ad(slot.rec_field_no ==
+          (index == clust_index
+               ? clust_pos
+               : index->get_col_pos(col_no, false, is_virtual)));
+    if (is_virtual && secondary_scan) {
+      mysql_row_templ_t old{};
+      old.is_virtual = is_virtual;
+      old.rec_field_no = slot.rec_field_no;
+      set_templ_icp(&old, index, scan_index, col_no);
+      ut_ad(old.icp_rec_field_no == slot.icp_rec_field_no);
+    }
+#endif
+    finish_template_field(prebuilt, index, table, field, col, &slot);
+    used.set(sql_pos);
+  };
+
+  for (ulint i = 0; i < clust_index->n_def; ++i) {
+    const auto *field = clust_index->get_field(i);
+    const auto *col = field->col;
+    const auto sql_pos = col->sql_field_pos;
+    if (sql_pos == dict_col_t::NO_SQL_FIELD) {
+      continue;
+    }
+    ut_ad(sql_pos < n_sql && !col->is_virtual());
+    // A prefix is not the complete SQL value. Its full field occurs later.
+    // Required primary-key fields are already included in table->read_set.
+    if (field->prefix_len) {
+      continue;
+    }
+    emit(col, i);
+  }
+  // Virtual fields are absent from the clustered record. This includes the
+  // hidden generated columns implementing functional indexes.
+  for (ulint i = 0; i < index->table->n_v_cols; ++i) {
+    const auto *col = &dict_table_get_nth_v_col(index->table, i)->m_col;
+    emit(col, i);
+  }
+
+#ifdef UNIV_DEBUG
+  // Also check the complete SQL field set. Per-emitted-column checks alone
+  // would not catch a requested column accidentally omitted from both walks.
+  ulint num_virtual = 0;
+  for (uint i = 0; i < n_sql; ++i) {
+    const bool is_virtual = innobase_is_v_fld(table->field[i]);
+    const ulint ordinal = is_virtual ? num_virtual : i - num_virtual;
+    const bool skip_virtual =
+        whole_row && is_virtual && prebuilt->read_just_key &&
+        !dict_index_contains_col_or_prefix(scan_index, ordinal, true);
+    const bool expected =
+        !skip_virtual &&
+        (whole_row ||
+         build_template_needs_field(
+             dict_index_contains_col_or_prefix(index, ordinal, is_virtual),
+             prebuilt->read_just_key, fetch_all_in_key, table, i) != nullptr);
+    ut_ad(expected == used.test(i));
+    if (is_virtual) {
+      ++num_virtual;
+    }
+  }
+#endif
+
+  ulint out = 0;
+  for (auto i = used.find_set(0); i < n_sql; i = used.find_set(i + 1)) {
+    ut_ad(i < n_sql);
+    if (out != i) {
+      // Some members are deliberately unset when inapplicable (for example
+      // col_no for a virtual field). Copy the representation, not their values.
+      memcpy(&slots[out], &slots[i], sizeof(slots[i]));
+    }
+    ++out;
+  }
+  prebuilt->n_template = out;
+}
+
 /** Builds a 'template' to the m_prebuilt struct. The template is used in fast
 retrieval of just those column values MySQL needs in its processing.
 @param[in] whole_row true if access is needed to a whole row, false if accessing
@@ -8645,8 +8843,10 @@ void ha_innobase::build_template(bool whole_row) {
   dict_index_t *clust_index;
   ulint n_fields;
   bool fetch_all_in_key = false;
-  bool fetch_primary_key_cols = false;
   ulint i;
+
+  ut_ad(m_prebuilt->hint_need_to_fetch_extra_cols == 0 ||
+        m_prebuilt->hint_need_to_fetch_extra_cols == ROW_RETRIEVE_ALL_COLS);
 
   if (m_prebuilt->select_lock_type == LOCK_X) {
     /* We always retrieve the whole clustered index record if we
@@ -8671,16 +8871,6 @@ void ha_innobase::build_template(bool whole_row) {
       } else {
         whole_row = true;
       }
-    } else if (m_prebuilt->hint_need_to_fetch_extra_cols ==
-               ROW_RETRIEVE_PRIMARY_KEY) {
-      /* We must at least fetch all primary key cols. Note
-      that if the clustered index was internally generated
-      by InnoDB on the row id (no primary key was
-      defined), then row_search_for_mysql() will always
-      retrieve the row id to a special buffer in the
-      m_prebuilt struct. */
-
-      fetch_primary_key_cols = true;
     }
   }
 
@@ -8762,9 +8952,9 @@ void ha_innobase::build_template(bool whole_row) {
         if (whole_row) {
           field = table->field[i];
         } else {
-          field = build_template_needs_field(
-              index_contains, m_prebuilt->read_just_key, fetch_all_in_key,
-              fetch_primary_key_cols, index, table, i, num_v);
+          field = build_template_needs_field(index_contains,
+                                             m_prebuilt->read_just_key,
+                                             fetch_all_in_key, table, i);
           if (!field) {
             if (innobase_is_v_fld(table->field[i])) {
               num_v++;
@@ -8842,9 +9032,9 @@ void ha_innobase::build_template(bool whole_row) {
         if (whole_row) {
           field = table->field[i];
         } else {
-          field = build_template_needs_field(
-              index_contains, m_prebuilt->read_just_key, fetch_all_in_key,
-              fetch_primary_key_cols, index, table, i, num_v);
+          field = build_template_needs_field(index_contains,
+                                             m_prebuilt->read_just_key,
+                                             fetch_all_in_key, table, i);
           if (!field) {
             if (innobase_is_v_fld(table->field[i])) {
               num_v++;
@@ -8864,69 +9054,9 @@ void ha_innobase::build_template(bool whole_row) {
 
     m_prebuilt->idx_cond = true;
   } else {
-    mysql_row_templ_t *templ;
-    ulint num_v = 0;
-    /* No index condition pushdown */
     m_prebuilt->idx_cond = false;
-
-    for (i = 0; i < n_fields; i++) {
-      const Field *field;
-      bool is_virtual = innobase_is_v_fld(table->field[i]);
-
-      if (whole_row) {
-        /* Even this is whole_row, if the search is
-        on a virtual column, and read_just_key is
-        set, and field is not in this index, we
-        will not try to fill the value since they
-        are not stored in such index nor in the
-        cluster index. */
-        if (is_virtual && m_prebuilt->read_just_key &&
-            !dict_index_contains_col_or_prefix(m_prebuilt->index, num_v,
-                                               true)) {
-          /* Turn off ROW_MYSQL_WHOLE_ROW */
-          m_prebuilt->template_type = ROW_MYSQL_REC_FIELDS;
-          num_v++;
-          continue;
-        }
-
-        field = table->field[i];
-      } else {
-        bool contain;
-
-        if (innobase_is_v_fld(table->field[i])) {
-          contain = dict_index_contains_col_or_prefix(index, num_v, true);
-        } else {
-          contain = dict_index_contains_col_or_prefix(index, i - num_v, false);
-        }
-
-        field = build_template_needs_field(
-            contain, m_prebuilt->read_just_key, fetch_all_in_key,
-            fetch_primary_key_cols, index, table, i, num_v);
-        if (!field) {
-          if (is_virtual) {
-            num_v++;
-          }
-          continue;
-        }
-      }
-
-      templ = build_template_field(m_prebuilt, clust_index, index, table, field,
-                                   i - num_v, num_v);
-
-      /* Virtual columns may have to be read from the secondary index before
-      evaluating an end-range condition in row_search_end_range_check(). Set
-      ICP field number for virtual column. */
-      auto scan_index = m_prebuilt->index;
-      bool is_sec_idx = (scan_index != nullptr && !scan_index->is_clustered());
-
-      if (is_virtual && is_sec_idx) {
-        set_templ_icp(templ, index, scan_index, num_v);
-      }
-
-      if (templ->is_virtual) {
-        num_v++;
-      }
-    }
+    build_template_linear(m_prebuilt, clust_index, index, table, whole_row,
+                          fetch_all_in_key);
   }
 
   if (index != clust_index && m_prebuilt->need_to_access_clustered) {
@@ -11591,7 +11721,7 @@ void innodb_base_col_setup(dict_table_t *table, const Field *field,
       ut_ad(z != table->n_cols);
 
       v_col->base_col[n] = table->get_col(z);
-      ut_ad(v_col->base_col[n]->ind == z);
+      ut_ad(dict_col_get_no(table, v_col->base_col[n]) == z);
       n++;
     }
   }
@@ -11936,7 +12066,7 @@ void innodb_base_col_setup_for_stored(const dict_table_t *table,
       }
 
       dict_mem_table_add_col(
-          table, heap, field_name, col_type,
+          table, i, heap, field_name, col_type,
           dtype_form_prtype((ulint)field->type() | nulls_allowed |
                                 unsigned_type | binary_type | long_true_varchar,
                             charset_no),
@@ -12358,8 +12488,8 @@ inline int create_index(
     const char *field_name = key_part->field->field_name;
     if (handler != nullptr && handler->is_intrinsic()) {
       ut_ad(!innobase_is_v_fld(key_part->field));
-      ulint col_no =
-          dict_col_get_no(handler->get_col(key_part->field->field_index()));
+      ulint col_no = dict_col_get_no(
+          handler, handler->get_col(key_part->field->field_index()));
       field_name = handler->get_col_name(col_no);
     }
 
@@ -23991,7 +24121,8 @@ dfield_t *innobase_compute_stored_gcol(const dtuple_t *row,
     mysql_row_templ_t templ;
     build_template_for_field(&templ, table, base_col, mysql_table, mysql_field);
 
-    dfield_t *row_field = dtuple_get_nth_field(row, base_col->ind);
+    dfield_t *row_field =
+        dtuple_get_nth_field(row, dict_col_get_no(table, base_col));
     const byte *data = static_cast<const byte *>(row_field->data);
     size_t len = row_field->len;
 
@@ -24033,7 +24164,8 @@ dfield_t *innobase_compute_stored_gcol(const dtuple_t *row,
     return nullptr;
   }
 
-  dfield_t *field = dtuple_get_nth_field(row, stored_gcol.m_col->ind);
+  dfield_t *field =
+      dtuple_get_nth_field(row, dict_col_get_no(table, stored_gcol.m_col));
   ut_ad(field->type.mtype != DATA_SYS);
 
   mysql_row_templ_t templ;
@@ -24053,7 +24185,7 @@ dfield_t *innobase_compute_stored_gcol(const dtuple_t *row,
   if (stored_gcol.m_col->is_multi_value()) {
     Field_typed_array *fld;
     fld = down_cast<Field_typed_array *>(
-        mysql_table->field[stored_gcol.m_col->ind]);
+        mysql_table->field[stored_gcol.m_col->sql_field_pos]);
     json_binary::Value v(json_binary::parse_binary(mv_data_ptr, mv_length));
     multi_value_data *value = nullptr;
 
@@ -24123,7 +24255,7 @@ dfield_t *innobase_get_computed_value(
   for (ulint i = 0; i < col->num_base; i++) {
     dict_col_t *base_col = col->base_col[i];
     const dfield_t *row_field = nullptr;
-    uint32_t col_no = base_col->ind;
+    uint32_t col_no = dict_col_get_no(table, base_col);
     const mysql_row_templ_t *const templ = table->vc_templ->vtempl[col_no];
     const byte *data;
 
@@ -24179,7 +24311,7 @@ dfield_t *innobase_get_computed_value(
   bitmap_init(&column_map, col_map_storage, REC_MAX_N_FIELDS);
 
   /* Specify the column the server should evaluate */
-  bitmap_set_bit(&column_map, col->m_col.ind);
+  bitmap_set_bit(&column_map, col->m_col.sql_field_pos);
 
   Temp_table_handle tblhdl;
 
@@ -24237,7 +24369,8 @@ dfield_t *innobase_get_computed_value(
 
   if (col->m_col.is_multi_value()) {
     Field_typed_array *fld;
-    fld = down_cast<Field_typed_array *>(mysql_table->field[col->m_col.ind]);
+    fld = down_cast<Field_typed_array *>(
+        mysql_table->field[col->m_col.sql_field_pos]);
     json_binary::Value v(json_binary::parse_binary(mv_data_ptr, mv_length));
     multi_value_data *value = nullptr;
 
@@ -24647,7 +24780,7 @@ static void innodb_fill_fake_column_struct(
       /* InnoDB always treats BIT as char. */
       true, fk_col_type->numeric_scale, fk_col_type->is_unsigned);
 
-  dict_mem_fill_column_struct(col, 0 /* fake col_pos */, mtype, fake_prtype,
+  dict_mem_fill_column_struct(col, dict_col_t::NO_SQL_FIELD, mtype, fake_prtype,
                               col_len, true, UINT32_UNDEFINED, 0, 0);
 }
 

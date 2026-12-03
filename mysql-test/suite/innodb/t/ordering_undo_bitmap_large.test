@@ -1,0 +1,105 @@
+--source include/have_debug.inc
+--source include/have_innodb_16k.inc
+--disable_query_log
+
+# The indexes share b, but changing a affects only ka(a,b). Do not follow a
+# transitive dependency through b to all the large prefixes: that would still
+# overflow one undo page. A debug switch runs the original writer as a control.
+--let $ddl= CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, KEY ka(a,b)
+--let $values= 1,1,7
+--let $i= 1
+while ($i <= 24)
+{
+  # Leave room for b in a 3072-byte key even with utf8mb4.
+  --let $ddl= $ddl, c$i TEXT, KEY k$i(b,c$i(767))
+  --let $values= $values, REPEAT('x',10000)
+  --inc $i
+}
+eval $ddl) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+eval INSERT INTO t VALUES ($values);
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,ordering_undo_log_all';
+--error ER_UNDO_RECORD_TOO_BIG
+UPDATE t SET a=2 WHERE id=1;
+SET SESSION debug=@saved_debug;
+START TRANSACTION;
+UPDATE t SET a=2 WHERE id=1;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ka) WHERE a=2;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ka) WHERE a=1;
+UPDATE t SET a=3 WHERE id=1;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(ka) WHERE a=3;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k24) WHERE c24=REPEAT('x',10000);
+CHECK TABLE t;
+# DELETE must still log all index fields, and therefore retain this error.
+--error ER_UNDO_RECORD_TOO_BIG
+DELETE FROM t WHERE id=1;
+DROP TABLE t;
+
+# Exercise bit 63 without building a nonstandard MAX_INDEXES server.
+--let $ddl= CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT
+--let $i= 1
+while ($i <= 62)
+{
+  --let $ddl= $ddl, KEY k$i(a)
+  --inc $i
+}
+--disable_warnings
+eval $ddl, KEY k63(b,c)) ENGINE=InnoDB;
+--enable_warnings
+INSERT INTO t VALUES(1,10,20,30);
+START TRANSACTION;
+UPDATE t SET b=21 WHERE id=1;
+ROLLBACK;
+UPDATE t SET b=22 WHERE id=1;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k63) WHERE b=22 AND c=30;
+CHECK TABLE t;
+DROP TABLE t;
+
+# No SQL primary/unique key: InnoDB creates GEN_CLUST_INDEX. The 64 SQL
+# indexes below therefore need 65 dictionary index masks. This naturally
+# exhausts the 40-bit membership bitmap, without injecting dictionary state.
+# Large prefixes belong only to the first 24 indexes. Updating k64 must not
+# activate all their buckets: that would exceed the undo-page size. A shared
+# bucket may select one extra prefix; dependency expansion is only one pass.
+--let $ddl= CREATE TABLE t (a INT, b INT, c INT
+--let $values= 10,20,30
+--let $i= 1
+while ($i <= 24)
+{
+  --let $ddl= $ddl, c$i TEXT, KEY k$i(a,c$i(767))
+  --let $values= $values, REPEAT('x',10000)
+  --inc $i
+}
+while ($i <= 63)
+{
+  --let $ddl= $ddl, KEY k$i(a)
+  --inc $i
+}
+--disable_warnings
+eval $ddl) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+--enable_warnings
+eval INSERT INTO t VALUES ($values);
+ALTER TABLE t ADD KEY k64(b,c), ALGORITHM=INPLACE;
+SELECT COUNT(*)=65 AS index_count_ok,
+       SUM(NAME='GEN_CLUST_INDEX')=1 AS hidden_clustered_ok
+FROM INFORMATION_SCHEMA.INNODB_INDEXES
+WHERE TABLE_ID=(SELECT TABLE_ID FROM INFORMATION_SCHEMA.INNODB_TABLES
+                WHERE NAME='test/t');
+START TRANSACTION;
+UPDATE t SET b=21;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k64) WHERE b=20 AND c=30;
+CHECK TABLE t;
+UPDATE t SET b=22;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k1) WHERE a=10;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k64) WHERE b=22 AND c=30;
+CHECK TABLE t;
+DROP TABLE t;
+--enable_query_log

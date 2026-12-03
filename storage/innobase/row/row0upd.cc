@@ -1437,7 +1437,6 @@ bool row_upd_changes_ord_field_binary_func(dict_index_t *index,
   for (i = 0; i < n_unique; i++) {
     const dict_field_t *ind_field;
     const dict_col_t *col;
-    ulint col_no;
     const upd_field_t *upd_field;
     const dfield_t *dfield;
     dfield_t dfield_ext;
@@ -1447,7 +1446,6 @@ bool row_upd_changes_ord_field_binary_func(dict_index_t *index,
 
     ind_field = index->get_field(i);
     col = ind_field->col;
-    col_no = dict_col_get_no(col);
 
     if (col->is_virtual()) {
       vcol = reinterpret_cast<const dict_v_col_t *>(col);
@@ -1470,7 +1468,7 @@ bool row_upd_changes_ord_field_binary_func(dict_index_t *index,
     if (col->is_virtual()) {
       dfield = dtuple_get_nth_v_field(row, vcol->v_pos);
     } else {
-      dfield = dtuple_get_nth_field(row, col_no);
+      dfield = dtuple_get_nth_field(row, dict_col_get_no(index->table, col));
     }
 
     /* For spatial index update, since the different geometry
@@ -1580,13 +1578,16 @@ bool row_upd_changes_ord_field_binary_func(dict_index_t *index,
 
     if (UNIV_LIKELY(ind_field->prefix_len == 0) || dfield_is_null(dfield)) {
       /* do nothing special */
-    } else if (ext) {
+    } else if (ext && !col->is_virtual()) {
       /* Silence a compiler warning without
       silencing a Valgrind error. */
       dfield_len = 0;
       UNIV_MEM_INVALID(&dfield_len, sizeof dfield_len);
       /* See if the column is stored externally. */
-      buf = row_ext_lookup(ext, col_no, &dfield_len);
+      // The external-prefix cache contains stored columns only. A virtual
+      // field's SQL position must never be used to probe that namespace.
+      buf =
+          row_ext_lookup(ext, dict_col_get_no(index->table, col), &dfield_len);
 
       ut_ad(col->ord_part);
 
@@ -1679,12 +1680,14 @@ bool row_upd_changes_doc_id(dict_table_t *table,    /*!< in: table */
   fts_t *fts = table->fts;
 
   ut_ad(!table->skip_alter_undo);
+  // field_no is a clustered-index position here, not a virtual-column ordinal.
+  ut_ad(!upd_field->is_virtual());
 
   clust_index = table->first_index();
 
   /* Convert from index-specific column number to table-global
   column number. */
-  col_no = clust_index->get_col_no(upd_field->field_no);
+  col_no = dict_col_get_no(table, clust_index->get_col(upd_field->field_no));
 
   return (col_no == fts->doc_col);
 }
@@ -1697,15 +1700,16 @@ ulint row_upd_changes_fts_column(dict_table_t *table, upd_field_t *upd_field) {
   ut_ad(!table->skip_alter_undo);
 
   if (upd_field->is_virtual()) {
-    col_no = upd_field->field_no;
-    return (dict_table_is_fts_column(fts->indexes, col_no, true));
+    // A table with FTS indexes can have unrelated virtual columns, but SQL
+    // DDL prohibits putting those columns in an FTS index.
+    return ULINT_UNDEFINED;
   } else {
     clust_index = table->first_index();
 
     /* Convert from index-specific column number to table-global
     column number. */
-    col_no = clust_index->get_col_no(upd_field->field_no);
-    return (dict_table_is_fts_column(fts->indexes, col_no, false));
+    col_no = dict_col_get_no(table, clust_index->get_col(upd_field->field_no));
+    return (dict_table_is_fts_column(fts->indexes, col_no));
   }
 }
 
@@ -2181,7 +2185,7 @@ code or DB_LOCK_WAIT */
   if (!node->is_delete && dict_index_is_spatial(index) &&
       index->srid_is_valid) {
     const dict_col_t *col = index->get_field(0)->col;
-    ulint col_no = dict_col_get_no(col);
+    ulint col_no = dict_col_get_no(index->table, col);
     const dfield_t *dfield = dtuple_get_nth_field(node->upd_row, col_no);
     uchar *dptr = static_cast<uchar *>(dfield_get_data(dfield));
     uint32_t srid = uint4korr(dptr);
@@ -2733,7 +2737,8 @@ static void row_upd_check_autoinc_counter(const upd_node_t *node) {
   same as in clustered index, we need to get
   the column number in the table instead. */
   const uint64_t old_counter = row_get_autoinc_counter(
-      node->row, index->get_col_no(table->autoinc_field_no));
+      node->row,
+      dict_col_get_no(table, index->get_col(table->autoinc_field_no)));
 
   /* We just check if the updated counter is bigger than
   the old one, which may result in more redo logs, since

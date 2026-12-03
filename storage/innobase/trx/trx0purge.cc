@@ -231,6 +231,7 @@ void trx_purge_sys_mem_create() {
 
   new (&purge_sys->iter) purge_iter_t;
   new (&purge_sys->limit) purge_iter_t;
+  new (&purge_sys->shutdown_abandoned_batch) std::atomic<bool>(false);
   new (&purge_sys->undo_trunc) undo_truncate::Truncate;
   new (&purge_sys->rsegs_queue) std::vector<trx_rseg_t *>;
 #ifdef UNIV_DEBUG
@@ -1889,6 +1890,7 @@ static void trx_purge_wait_for_workers_to_complete() {
 
 /** Remove old historical changes from the rollback segments. */
 static void trx_purge_truncate(void) {
+  ut_ad(!purge_sys->shutdown_abandoned_batch.load());
   ut_ad(trx_purge_check_limit());
   if (purge_sys->limit.trx_no == 0) {
     trx_purge_truncate_history(&purge_sys->iter);
@@ -1912,6 +1914,13 @@ ulint trx_purge(ulint n_purge_threads, /*!< in: number of purge tasks
   ulint n_pages_handled;
 
   ut_a(n_purge_threads > 0);
+
+  // Shutdown invokes trx_purge again for final draining/truncation. An earlier
+  // abandoned record makes the already-advanced iter/limit unsafe for both.
+  if (purge_sys->shutdown_abandoned_batch.load()) {
+    ut_ad(srv_shutdown_state.load() >= SRV_SHUTDOWN_PURGE);
+    return 0;
+  }
 
   srv_dml_needed_delay = trx_purge_dml_delay();
 
@@ -1950,14 +1959,19 @@ ulint trx_purge(ulint n_purge_threads, /*!< in: number of purge tasks
 
   ut_a(purge_sys->n_submitted == purge_sys->n_completed);
 
+  // Task completion is not record completion after a failed shutdown attempt.
+  const bool abandoned = purge_sys->shutdown_abandoned_batch.load();
+
 #ifdef UNIV_DEBUG
-  rw_lock_x_lock(&purge_sys->latch, UT_LOCATION_HERE);
-  if (purge_sys->limit.trx_no == 0) {
-    purge_sys->done = purge_sys->iter;
-  } else {
-    purge_sys->done = purge_sys->limit;
+  if (!abandoned) {
+    rw_lock_x_lock(&purge_sys->latch, UT_LOCATION_HERE);
+    if (purge_sys->limit.trx_no == 0) {
+      purge_sys->done = purge_sys->iter;
+    } else {
+      purge_sys->done = purge_sys->limit;
+    }
+    rw_lock_x_unlock(&purge_sys->latch);
   }
-  rw_lock_x_unlock(&purge_sys->latch);
 #endif /* UNIV_DEBUG */
 
   /* The first page of LOBs are freed at the end of a purge batch because
@@ -1972,6 +1986,14 @@ ulint trx_purge(ulint n_purge_threads, /*!< in: number of purge tasks
        thr = UT_LIST_GET_NEXT(thrs, thr)) {
     purge_node_t *node = static_cast<purge_node_t *>(thr->child);
     node->free_lob_pages();
+  }
+
+  // LOB purge has already cleared the owning references before queuing these
+  // detached first pages. Finish the existing cleanup after the worker barrier,
+  // even when undo history must remain; dropping the RAM-only queues leaks
+  // them.
+  if (abandoned) {
+    return 0;
   }
 
   /* During upgrade, to know whether purge is empty,

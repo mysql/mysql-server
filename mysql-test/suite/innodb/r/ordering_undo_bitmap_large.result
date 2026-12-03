@@ -1,0 +1,28 @@
+ERROR HY000: Undo log record is too big.
+ok
+1
+ok
+1
+ok
+1
+ok
+1
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+ERROR HY000: Undo log record is too big.
+ok
+1
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+index_count_ok	hidden_clustered_ok
+1	1
+ok
+1
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+ok
+1
+ok
+1
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK

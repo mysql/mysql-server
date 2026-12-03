@@ -467,6 +467,7 @@ dict_index_t *FTS::create_index(dict_index_t *index, dict_table_t *table,
 
   field->col = static_cast<dict_col_t *>(
       mem_heap_alloc(new_index->heap, sizeof(dict_col_t)));
+  field->col->sql_field_pos = dict_col_t::NO_SQL_FIELD;
 
   field->col->len = FTS_MAX_WORD_LEN;
 
@@ -488,6 +489,7 @@ dict_index_t *FTS::create_index(dict_index_t *index, dict_table_t *table,
 
   field->col = static_cast<dict_col_t *>(
       mem_heap_alloc(new_index->heap, sizeof(dict_col_t)));
+  field->col->sql_field_pos = dict_col_t::NO_SQL_FIELD;
 
   field->col->mtype = DATA_INT;
   *doc_id_32_bit = false;
@@ -535,6 +537,7 @@ dict_index_t *FTS::create_index(dict_index_t *index, dict_table_t *table,
 
   field->col = static_cast<dict_col_t *>(
       mem_heap_alloc(new_index->heap, sizeof(dict_col_t)));
+  field->col->sql_field_pos = dict_col_t::NO_SQL_FIELD;
 
   field->col->mtype = DATA_INT;
   field->col->len = 4;

@@ -1,0 +1,125 @@
+--source include/have_innodb_16k.inc
+--disable_query_log
+
+# Removing indexes must remove their buckets from columns that remain indexed.
+# Reuse those buckets for unrelated large-prefix indexes. A stale dependency
+# would log all 24 prefixes and fail with ER_UNDO_RECORD_TOO_BIG.
+
+# stored-column memberships, including the companion fields of each index.
+--let $ddl= CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, KEY keep_key(a)
+--let $columns= id,a,b
+--let $values= 1,10,20
+--let $drop= ALTER TABLE t
+--let $add= ALTER TABLE t
+--let $sep=
+--let $i= 1
+while ($i <= 24)
+{
+  --let $ddl= $ddl, c$i TEXT, KEY old$i(a,c$i(767))
+  --let $columns= $columns,c$i
+  --let $values= $values, REPEAT('x',10000)
+  --let $drop= $drop $sep DROP KEY old$i
+  --let $add= $add $sep ADD KEY new$i(b,c$i(767))
+  --let $sep= ,
+  --inc $i
+}
+eval $ddl) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+eval INSERT INTO t ($columns) VALUES ($values);
+# Natural control: before DROP, all the large-prefix indexes ARE affected.
+--error ER_UNDO_RECORD_TOO_BIG
+UPDATE t SET a=12 WHERE id=1;
+eval $drop, ALGORITHM=INPLACE;
+eval $add, ALGORITHM=INPLACE;
+START TRANSACTION;
+UPDATE t SET a=12 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(keep_key) WHERE a=10;
+CHECK TABLE t;
+UPDATE t SET a=14 WHERE id=1;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(keep_key) WHERE a=14;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(new24)
+ WHERE b=20 AND c24=REPEAT('x',10000);
+CHECK TABLE t;
+DROP TABLE t;
+
+# virtual-column memberships, including the companion fields of each index.
+--let $ddl= CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, g INT AS (ABS(a)) VIRTUAL, v INT AS (g+1) VIRTUAL, KEY keep_key(v)
+--let $columns= id,a,b
+--let $values= 1,10,20
+--let $drop= ALTER TABLE t
+--let $add= ALTER TABLE t
+--let $sep=
+--let $i= 1
+while ($i <= 24)
+{
+  --let $ddl= $ddl, c$i TEXT, KEY old$i(v,c$i(767))
+  --let $columns= $columns,c$i
+  --let $values= $values, REPEAT('x',10000)
+  --let $drop= $drop $sep DROP KEY old$i
+  --let $add= $add $sep ADD KEY new$i(b,c$i(767))
+  --let $sep= ,
+  --inc $i
+}
+eval $ddl) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+eval INSERT INTO t ($columns) VALUES ($values);
+# Natural control: before DROP, all the large-prefix indexes ARE affected.
+--error ER_UNDO_RECORD_TOO_BIG
+UPDATE t SET a=12 WHERE id=1;
+eval $drop, ALGORITHM=INPLACE;
+eval $add, ALGORITHM=INPLACE;
+START TRANSACTION;
+UPDATE t SET a=12 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(keep_key) WHERE v=11;
+CHECK TABLE t;
+UPDATE t SET a=14 WHERE id=1;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(keep_key) WHERE v=15;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(new24)
+ WHERE b=20 AND c24=REPEAT('x',10000);
+CHECK TABLE t;
+DROP TABLE t;
+
+# Failed in-place ADD must also discard memberships of its abandoned indexes.
+# The duplicate UNIQUE key supplies a natural failure after dictionary setup.
+--let $ddl= CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, KEY keep_key(a)
+--let $columns= id,a,b
+--let $values= 10,20
+--let $failed= ALTER TABLE t
+--let $add= ALTER TABLE t
+--let $sep=
+--let $i= 1
+while ($i <= 24)
+{
+  --let $ddl= $ddl, c$i TEXT
+  --let $columns= $columns,c$i
+  --let $values= $values, REPEAT('x',10000)
+  --let $failed= $failed $sep ADD KEY old$i(a,c$i(767))
+  --let $add= $add $sep ADD KEY new$i(b,c$i(767))
+  --let $sep= ,
+  --inc $i
+}
+eval $ddl) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+eval INSERT INTO t ($columns) VALUES (1,$values),(2,$values);
+--disable_result_log
+--error ER_DUP_ENTRY
+eval $failed, ADD UNIQUE KEY fail_key(a), ALGORITHM=INPLACE;
+--enable_result_log
+eval $add, ALGORITHM=INPLACE;
+START TRANSACTION;
+UPDATE t SET a=12 WHERE id=1;
+ROLLBACK;
+SELECT COUNT(*)=2 AS ok FROM t FORCE INDEX(keep_key) WHERE a=10;
+CHECK TABLE t;
+UPDATE t SET a=14 WHERE id=1;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(keep_key) WHERE a=14;
+SELECT COUNT(*)=2 AS ok FROM t FORCE INDEX(new24)
+ WHERE b=20 AND c24=REPEAT('x',10000);
+CHECK TABLE t;
+DROP TABLE t;
+--enable_query_log

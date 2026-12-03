@@ -3873,7 +3873,7 @@ void TableStatsRecord::set_data(const byte *data, ulint col_offset, ulint len) {
   dict_index_t *index = table->first_index();
   ulint value;
   uint64_t n_row;
-  ulint index_col_offset = index->get_col_no(col_offset);
+  ulint index_col_offset = dict_col_get_no(table, index->get_col(col_offset));
 
   switch (index_col_offset) {
     case DB_NAME_COL_NO:

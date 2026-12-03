@@ -1191,7 +1191,7 @@ const dtuple_t *row_log_table_get_pk(
       ifield = new_index->get_field(new_i);
       dfield = dtuple_get_nth_field(tuple, new_i);
 
-      const ulint col_no = ifield->col->ind;
+      const ulint col_no = dict_col_get_no(new_index->table, ifield->col);
 
       if (const dict_col_t *col = row_log_table_get_pk_old_col(
               index->table, log->col_map, col_no)) {
@@ -1394,7 +1394,8 @@ void row_log_table_blob_alloc(
       continue;
     }
 
-    ulint col_no = log->col_map[dict_col_get_no(col)];
+    const ulint old_col_no = dict_col_get_no(index->table, col);
+    ulint col_no = log->col_map[old_col_no];
 
     if (col_no == ULINT_UNDEFINED) {
       /* dropped column */
@@ -1478,7 +1479,7 @@ void row_log_table_blob_alloc(
       const uint32_t unexpected_changes =
           non_nullability_diff & ~charset_coll_mask;
       const bool expected_change =
-          log->col_has_compatible_charset_change[dict_col_get_no(col)] &&
+          log->col_has_compatible_charset_change[old_col_no] &&
           unexpected_changes == 0;
 
       ut_ad(expected_change);

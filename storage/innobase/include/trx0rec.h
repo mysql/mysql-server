@@ -130,8 +130,9 @@ const byte *trx_undo_update_rec_get_update(
     lob::undo_vers_t *lob_undo, type_cmpl_t &type_cmpl);
 
 /** Builds a partial row from an update undo log record, for purge.
- It contains the columns which occur as ordering in any index of the table.
- Any missing columns are indicated by col->mtype == DATA_MISSING.
+ It contains the ordering-column values stored in the undo record. Updates of
+ live records may omit stored columns belonging only to unaffected indexes.
+ Missing stored columns are marked with DATA_MISSING in the field type.
  @return pointer to remaining part of undo record */
 [[nodiscard]] const byte *trx_undo_rec_get_partial_row(
     const byte *ptr,     /*!< in: remaining part in update undo log

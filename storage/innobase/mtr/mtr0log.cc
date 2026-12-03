@@ -964,7 +964,7 @@ static const byte *parse_index_fields(const byte *ptr, const byte *end_ptr,
     the rest is 0 or 0x7fff for variable-length fields,
     and 1..0x7ffe for fixed-length fields. */
     dict_mem_table_add_col(
-        table, nullptr, nullptr,
+        table, DICT_COL_NO_SQL_FIELD, nullptr, nullptr,
         ((len + 1) & 0x7fff) <= 1 ? DATA_BINARY : DATA_FIXBINARY,
         len & 0x8000 ? DATA_NOT_NULL : 0, len & 0x7fff, true, phy_pos, v_added,
         v_dropped);
@@ -1124,8 +1124,9 @@ static void populate_dummy_fields(dict_index_t *index, dict_table_t *table,
   size_t dummy_len = 10;
 
   for (size_t i = 0; i < n; i++) {
-    dict_mem_table_add_col(table, nullptr, nullptr, DATA_BINARY, DATA_NOT_NULL,
-                           dummy_len, true, phy_pos, v_added, v_dropped);
+    dict_mem_table_add_col(table, DICT_COL_NO_SQL_FIELD, nullptr, nullptr,
+                           DATA_BINARY, DATA_NOT_NULL, dummy_len, true, phy_pos,
+                           v_added, v_dropped);
 
     dict_index_add_col(index, table, table->get_col(i), 0, true);
   }

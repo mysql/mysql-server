@@ -1992,7 +1992,8 @@ static bool innobase_col_check_fk(const char *col_name,
     dict_s_col_t s_col = *it;
 
     for (ulint j = 0; j < s_col.num_base; j++) {
-      if (strcmp(col_name, table->get_col_name(s_col.base_col[j]->ind)) == 0) {
+      if (strcmp(col_name, table->get_col_name(dict_col_get_no(
+                               table, s_col.base_col[j]))) == 0) {
         return (true);
       }
     }
@@ -2985,7 +2986,7 @@ enum fts_doc_id_index_enum innobase_fts_check_doc_id_index(
         field->col->mtype == DATA_INT && field->col->len == 8 &&
         field->col->prtype & DATA_NOT_NULL && !field->col->is_virtual()) {
       if (fts_doc_col_no) {
-        *fts_doc_col_no = dict_col_get_no(field->col);
+        *fts_doc_col_no = dict_col_get_no(index->table, field->col);
       }
       return (FTS_EXIST_DOC_ID_INDEX);
     } else {
@@ -3270,8 +3271,7 @@ static bool check_col_exists_in_indexes(const dict_table_t *table, ulint col_no,
     return (true);
   }
 
-  for (const dict_index_t *index = table->first_index(); index;
-       index = index->next()) {
+  for (const auto *index : table->indexes) {
     for (ulint i = 0; i < index->n_user_defined_cols; i++) {
       const dict_col_t *idx_col = index->get_col(i);
 
@@ -3284,7 +3284,7 @@ static bool check_col_exists_in_indexes(const dict_table_t *table, ulint col_no,
       }
 
       if (!is_v && !idx_col->is_virtual() &&
-          dict_col_get_no(idx_col) == col_no) {
+          dict_col_get_no(index->table, idx_col) == col_no) {
         return (true);
       }
     }
@@ -3293,20 +3293,63 @@ static bool check_col_exists_in_indexes(const dict_table_t *table, ulint col_no,
   return (false);
 }
 
+/** Collect a column's ordering-undo buckets from the remaining cached indexes.
+Include indexes still being built or awaiting cleanup: their memberships remain
+conservative until they are removed from the cache.
+@param[in] table table whose index definitions are stable under DDL protection
+@param[in] col_no stored-column number or virtual-column position
+@param[in] is_v whether this is a virtual column
+@return union of all relevant index buckets */
+static dict_ordering_mask_t compute_col_ordering_mask(const dict_table_t *table,
+                                                      ulint col_no, bool is_v) {
+  dict_ordering_mask_t mask;
+  for (const auto *index : table->indexes) {
+    if (index->type & DICT_FTS) {
+      continue;
+    }
+    /* Match dictionary insertion: the clustered key only, but all secondary
+    fields, including appended PK fields even in unique secondary indexes. */
+    const auto n_fields = dict_index_get_n_unique_in_tree(index);
+    for (ulint i = 0; i < n_fields; ++i) {
+      const auto *col = index->get_col(i);
+      if (col->is_virtual() != is_v) {
+        continue;
+      }
+      const auto position =
+          is_v ? reinterpret_cast<const dict_v_col_t *>(col)->v_pos
+               : dict_col_get_no(index->table, col);
+      if (position == col_no) {
+        mask |= index->ordering_undo_mask;
+        break;
+      }
+    }
+  }
+  return mask;
+}
+
 /** Reset dict_col_t::ord_part for those columns that fail to be indexed,
-Check every existing column to see if any current index references them.
-This should be checked after an index is dropped during ALTER TABLE.
+Check every existing column to see if any current index references them, and
+refresh ordering-undo memberships. This also removes stale buckets after a
+failed ALTER TABLE has discarded its new indexes.
 @param[in,out]  table   InnoDB table to check */
 static inline void reset_column_ord_part(dict_table_t *table) {
   for (ulint i = 0; i < table->get_n_cols(); i++) {
     if (!check_col_exists_in_indexes(table, i, false)) {
       table->cols[i].ord_part = 0;
+      table->cols[i].store_ordering_indexes({});
+    } else {
+      table->cols[i].store_ordering_indexes(
+          compute_col_ordering_mask(table, i, false));
     }
   }
 
   for (ulint i = 0; i < dict_table_get_n_v_cols(table); i++) {
     if (!check_col_exists_in_indexes(table, i, true)) {
       table->v_cols[i].m_col.ord_part = 0;
+      table->v_cols[i].m_col.store_ordering_indexes({});
+    } else {
+      table->v_cols[i].m_col.store_ordering_indexes(
+          compute_col_ordering_mask(table, i, true));
     }
   }
 }
@@ -3722,12 +3765,14 @@ PK columns follows rule(2);
   ulint existing_field_count = 0;
   ulint old_n_cols = old_clust_index->table->get_n_cols();
   for (ulint new_field = 0; new_field < new_n_uniq; new_field++) {
-    ulint new_col_no = new_clust_index->fields[new_field].col->ind;
+    ulint new_col_no = dict_col_get_no(new_clust_index->table,
+                                       new_clust_index->get_col(new_field));
 
     /* Check if there is a match in old primary key. */
     ulint old_field = 0;
     while (old_field < old_n_uniq) {
-      ulint old_col_no = old_clust_index->fields[old_field].col->ind;
+      ulint old_col_no = dict_col_get_no(old_clust_index->table,
+                                         old_clust_index->get_col(old_field));
 
       if (col_map[old_col_no] == new_col_no) {
         break;
@@ -3989,7 +4034,7 @@ static bool prepare_inplace_add_virtual(Alter_inplace_info *ha_alter_info,
 
     ctx->add_vcol[j].m_col.len = col_len;
 
-    ctx->add_vcol[j].m_col.ind = i - 1;
+    ctx->add_vcol[j].m_col.sql_field_pos = i - 1;
     ctx->add_vcol[j].num_base = field->gcol_info->non_virtual_base_columns();
     ctx->add_vcol_name[j] = field->field_name;
     ctx->add_vcol[j].base_col = static_cast<dict_col_t **>(mem_heap_alloc(
@@ -4115,7 +4160,7 @@ static bool prepare_inplace_drop_virtual(Alter_inplace_info *ha_alter_info,
 
     ctx->drop_vcol[j].m_col.len = col_len;
 
-    ctx->drop_vcol[j].m_col.ind = old_i;
+    ctx->drop_vcol[j].m_col.sql_field_pos = old_i;
 
     ctx->drop_vcol_name[j] = field->field_name;
 
@@ -4849,11 +4894,10 @@ template <typename Table>
             field->gcol_info->non_virtual_base_columns(),
             !field->is_hidden_by_system());
       } else {
-        dict_mem_table_add_col(
-            ctx->new_table, ctx->heap, field->field_name, col_type,
-            dtype_form_prtype(field_type, charset_no), col_len,
-            !field->is_hidden_by_system(), UINT32_UNDEFINED,
-            INVALID_ROW_VERSION, INVALID_ROW_VERSION);
+        dict_mem_table_add_col(ctx->new_table, i, ctx->heap, field->field_name,
+                               col_type,
+                               dtype_form_prtype(field_type, charset_no),
+                               col_len, !field->is_hidden_by_system());
       }
     }
 
@@ -6166,58 +6210,6 @@ bool ha_innobase::prepare_inplace_alter_table_impl(
       add_fts_doc_id, add_fts_doc_id_idx);
 }
 
-/** Check that the column is part of a virtual index(index contains
-virtual column) in the table
-@param[in]      table           Table containing column
-@param[in]      col             column to be checked
-@return true if this column is indexed with other virtual columns */
-static bool dict_col_in_v_indexes(dict_table_t *table, dict_col_t *col) {
-  for (dict_index_t *index = table->first_index()->next(); index != nullptr;
-       index = index->next()) {
-    if (!dict_index_has_virtual(index)) {
-      continue;
-    }
-    for (ulint k = 0; k < index->n_fields; k++) {
-      dict_field_t *field = index->get_field(k);
-      if (field->col->ind == col->ind) {
-        return (true);
-      }
-    }
-  }
-
-  return (false);
-}
-
-/* Check whether a columnn length change alter operation requires
-to rebuild the template.
-@param[in]      altered_table   TABLE object for new version of table.
-@param[in]      ha_alter_info   Structure describing changes to be done
-                                by ALTER TABLE and holding data used
-                                during in-place alter.
-@param[in]      table           table being altered
-@return true if needs rebuild. */
-static bool alter_templ_needs_rebuild(TABLE *altered_table,
-                                      Alter_inplace_info *ha_alter_info,
-                                      dict_table_t *table) {
-  List_iterator_fast<Create_field> cf_it(
-      ha_alter_info->alter_info->create_list);
-
-  for (Field **fp = altered_table->field; *fp; fp++) {
-    cf_it.rewind();
-    while (const Create_field *cf = cf_it++) {
-      for (ulint j = 0; j < table->n_cols; j++) {
-        dict_col_t *cols = table->get_col(j);
-        if (cf->max_display_width_in_bytes() > cols->len &&
-            dict_col_in_v_indexes(table, cols)) {
-          return (true);
-        }
-      }
-    }
-  }
-
-  return (false);
-}
-
 /** Get the name of an erroneous key.
 @param[in]      error_key_num   InnoDB number of the erroneous key
 @param[in]      ha_alter_info   changes that were being performed
@@ -6304,13 +6296,14 @@ bool ha_innobase::inplace_alter_table_impl(TABLE *altered_table,
   table, which indicates the virtual columns and their base columns
   info. This is used to do the computation callback, so that the
   data in base columns can be extracted send to server.
-  If the Column length changes and it is a part of virtual
-  index then we need to rebuild the template. */
-  rebuild_templ =
-      ctx->need_rebuild() ||
-      ((ha_alter_info->handler_flags &
-        Alter_inplace_info::ALTER_COLUMN_EQUAL_PACK_LENGTH) &&
-       alter_templ_needs_rebuild(altered_table, ha_alter_info, ctx->new_table));
+  A column length change can shift offsets in the SQL record even when
+  InnoDB can perform the ALTER without rebuilding the table. Rebuild the
+  virtual-column evaluation template for the new layout, regardless of
+  whether the changed column belongs to a virtual index or is a base
+  column of a virtual expression. */
+  rebuild_templ = ctx->need_rebuild() ||
+                  (ha_alter_info->handler_flags &
+                   Alter_inplace_info::ALTER_COLUMN_EQUAL_PACK_LENGTH);
 
   if ((ctx->new_table->n_v_cols > 0) && rebuild_templ) {
     /* Save the templ if isn't NULL so as to restore the
@@ -7212,8 +7205,8 @@ inline void commit_cache_rebuild(ha_innobase_inplace_ctx *ctx) {
 /** Set of column numbers */
 typedef std::set<ulint, std::less<ulint>, ut::allocator<ulint>> col_set;
 
-/** Store the column number of the columns in a list belonging
-to indexes which are not being dropped.
+/** Collect columns of indexes being dropped, including appended PK fields,
+so their ordering flags and undo memberships can be refreshed after removal.
 @param[in]      ctx             In-place ALTER TABLE context
 @param[in, out] drop_col_list   list which will be set, containing columns
                                 which is part of index being dropped
@@ -7227,7 +7220,8 @@ static void get_col_list_to_be_dropped(const ha_innobase_inplace_ctx *ctx,
        index_count++) {
     const dict_index_t *index = ctx->drop_index[index_count];
 
-    for (ulint col = 0; col < index->n_user_defined_cols; col++) {
+    const auto n_fields = dict_index_get_n_unique_in_tree(index);
+    for (ulint col = 0; col < n_fields; col++) {
       const dict_col_t *idx_col = index->get_col(col);
 
       if (idx_col->is_virtual()) {
@@ -7236,7 +7230,7 @@ static void get_col_list_to_be_dropped(const ha_innobase_inplace_ctx *ctx,
         drop_v_col_list.insert(v_col->v_pos);
 
       } else {
-        ulint col_no = dict_col_get_no(idx_col);
+        ulint col_no = dict_col_get_no(index->table, idx_col);
         drop_col_list.insert(col_no);
       }
     }
@@ -7386,12 +7380,20 @@ after a successful commit_try_norebuild() call.
   for (col_it = drop_list.begin(); col_it != drop_list.end(); ++col_it) {
     if (!check_col_exists_in_indexes(ctx->new_table, *col_it, false)) {
       ctx->new_table->cols[*col_it].ord_part = 0;
+      ctx->new_table->cols[*col_it].store_ordering_indexes({});
+    } else {
+      ctx->new_table->cols[*col_it].store_ordering_indexes(
+          compute_col_ordering_mask(ctx->new_table, *col_it, false));
     }
   }
 
   for (col_it = v_drop_list.begin(); col_it != v_drop_list.end(); ++col_it) {
     if (!check_col_exists_in_indexes(ctx->new_table, *col_it, true)) {
       ctx->new_table->v_cols[*col_it].m_col.ord_part = 0;
+      ctx->new_table->v_cols[*col_it].m_col.store_ordering_indexes({});
+    } else {
+      ctx->new_table->v_cols[*col_it].m_col.store_ordering_indexes(
+          compute_col_ordering_mask(ctx->new_table, *col_it, true));
     }
   }
 

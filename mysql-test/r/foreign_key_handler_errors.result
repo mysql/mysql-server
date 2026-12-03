@@ -1,0 +1,5 @@
+# Handler failure in cascade case 1 must reach SQL
+# Handler failure in cascade case 2 must reach SQL
+# Handler failure in cascade case 3 must reach SQL
+# Handler failure in cascade case 4 must reach SQL
+# IGNORE retains the specialized duplicate-key error
