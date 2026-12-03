@@ -1,0 +1,7 @@
+Vendored for the ScaNN CMake proof of concept.
+Upstream: https://github.com/google/highway
+Version: 1.3.0, matching ScaNN MODULE.bazel.
+Source: https://github.com/google/highway/releases/download/1.3.0/highway-1.3.0.tar.gz
+Archive SHA-256 (base64): 6NaWkAtF9BI76KnWhm9Oe2gxv1mfS5wXiWTZaOalimk=
+Retrieved 2026-09-21. Upstream license files are included unchanged.
+Built using upstream CMake with tests, examples, and contrib disabled.

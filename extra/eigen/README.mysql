@@ -1,0 +1,7 @@
+Vendored for the ScaNN CMake proof of concept.
+Upstream: https://github.com/eigen-mirror/eigen
+Revision: 8ad4344ca79f2f248bc5ed70eec72e4b9c4d5e88
+Matches ScaNN MODULE.bazel's eigen 4.0.0-20241125.bcr.2 source archive.
+Archive SHA-256 (base64): vkWFjA4/u1dOO5RC/ZJw3u3eudiVBWHryM3jF4mN7cc=
+Retrieved 2026-09-21. Upstream license files are included unchanged.
+Only the header include directory is used; no Eigen build is required.

@@ -1,0 +1,14 @@
+ScaNN vendored for the InnoDB vector-index CMake proof of concept.
+
+Upstream: https://github.com/google-research/google-research
+Revision: 4700efb9afa54286b0e04473ba80a13e8461e25f
+Subdirectory: scann/
+Retrieved: 2026-09-21
+License: Apache-2.0; upstream repository LICENSE included here.
+
+The contribution's build_scann.sh downloads unpinned upstream HEAD. This
+snapshot records the HEAD resolved when vendoring, rather than claiming to
+reproduce the unknown revision used to build Google's original binary.
+All imported files were checked against their upstream Git blob hashes.
+
+Local modifications are recorded in subsequent commits.
