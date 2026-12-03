@@ -15,9 +15,18 @@ call mtr.add_suppression("Not enough memory to collect training dataset");
 --let $rows=1000
 --let $deterministic=1
 
---exec include/vector_data_generate.sh t1 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t2 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t3 $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= t1
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t2
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t3
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 
 # For a 1000 row table, if we set num_leaves to 100, the tree size will be around 4000.
 create vector index v1 on t1(j) distance_measure=cosine num_leaves=100;

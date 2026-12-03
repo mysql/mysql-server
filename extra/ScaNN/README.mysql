@@ -12,3 +12,25 @@ reproduce the unknown revision used to build Google's original binary.
 All imported files were checked against their upstream Git blob hashes.
 
 Local modifications are recorded in subsequent commits.
+
+Build integration:
+- CMakeLists.txt and sources.cmake replace the contribution's Bazel shell script.
+- Protocol buffers and batched SIMD kernel sources are generated in the build
+  directory. MySQL supplies protoc, protobuf, Abseil, and gtest_prod.h.
+- Eigen and Highway are vendored separately under extra/ with their own
+  provenance files. Python and TensorFlow bindings are not compiled.
+- The contribution script's GCC compatibility edits are applied in source.
+  Forward declarations are kept at namespace scope; the original script also
+  inserted a duplicate declaration inside UntypedSingleMachineSearcherBase.
+  Its dummy AMX intrinsics are replaced by disabling AMX for GCC, so unsupported
+  kernels cannot silently run with no-op operations.
+- Highway uses its release lane representation even with a debug MySQL build,
+  because ScaNN requires constexpr lane counts. Upstream's mandatory SIMD kernel
+  optimization flags are retained to avoid excessive debug stack usage.
+- CMake defines PLATFORM_IS_X86 for ScaNN so its CPU detector initializes SIMD
+  dispatch from CPUID instead of silently returning false for every feature.
+  The CPU detector includes its own logging and fixed-width integer dependencies.
+  The integration smoke test checks detection and dispatch against GCC's detector.
+
+This is a Linux x86-64, GCC 14 proof of concept with an AVX2/FMA baseline.
+See kmeans_interface/README.md in the MySQL source root for build commands.

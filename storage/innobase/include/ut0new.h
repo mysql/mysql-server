@@ -310,6 +310,7 @@ static constexpr const char *auto_event_names[] = {
     "row0log",
     "row0mysql",
     "row0pread",
+    "row0pread-range",
     "row0sel",
     "srv0srv",
     "srv0start",

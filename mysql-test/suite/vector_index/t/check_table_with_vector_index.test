@@ -13,14 +13,20 @@
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index.inc
 
 # Test - 2: Corrupted index in the sub_table routine
 SET SESSION debug='+d,dict_set_sub_table_index_corrupted';
 --let $table_name=t2
 --let $index_name=t2_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index.inc
 SET SESSION debug='-d,dict_set_sub_table_index_corrupted';
 
@@ -28,7 +34,10 @@ SET SESSION debug='-d,dict_set_sub_table_index_corrupted';
 SET SESSION debug='+d,dict_set_sub_table_clust_index_corrupted';
 --let $table_name=t3
 --let $index_name=t3_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index.inc
 SET SESSION debug='-d,dict_set_sub_table_clust_index_corrupted';
 
@@ -36,7 +45,10 @@ SET SESSION debug='-d,dict_set_sub_table_clust_index_corrupted';
 SET SESSION debug='+d,dict_set_sub_table_clust_index_row_scan_corrupted';
 --let $table_name=t4
 --let $index_name=t4_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index.inc
 SET SESSION debug='-d,dict_set_sub_table_clust_index_row_scan_corrupted';
 
@@ -44,7 +56,10 @@ SET SESSION debug='-d,dict_set_sub_table_clust_index_row_scan_corrupted';
 SET SESSION debug='+d,dict_set_sub_table_corrupted_clust_index';
 --let $table_name=t5
 --let $index_name=t5_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index.inc
 SET SESSION debug='-d,dict_set_sub_table_corrupted_clust_index';
 
@@ -52,7 +67,10 @@ SET SESSION debug='-d,dict_set_sub_table_corrupted_clust_index';
 SET SESSION debug='+d,dict_set_sub_table_mismatch_rows_count';
 --let $table_name=t6
 --let $index_name=t6_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index.inc
 SET SESSION debug='-d,dict_set_sub_table_mismatch_rows_count';
 
@@ -60,7 +78,10 @@ SET SESSION debug='-d,dict_set_sub_table_mismatch_rows_count';
 SET SESSION debug='+d,dict_set_sub_table_clust_index_corrupted';
 --let $table_name=t7
 --let $index_name=t7_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index_with_option.inc
 SET SESSION debug='-d,dict_set_sub_table_clust_index_corrupted';
 
@@ -68,6 +89,9 @@ SET SESSION debug='-d,dict_set_sub_table_clust_index_corrupted';
 SET SESSION debug='+d,dict_set_sub_table_corrupted_clust_index';
 --let $table_name=t8
 --let $index_name=t8_j
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --source suite/vector_index/include/check_table_with_vector_index_with_option.inc
 SET SESSION debug='-d,dict_set_sub_table_corrupted_clust_index';

@@ -4433,9 +4433,12 @@ dberr_t row_mysql_parallel_select_count_star(
   return err;
 }
 
-dberr_t parallel_check_table(trx_t *trx, dict_index_t *index,
-                                    size_t n_threads, ulint *n_rows) {
-  ut_a(n_threads > 1);
+dberr_t parallel_check_table(trx_t *trx, dict_index_t *index, size_t n_threads,
+                             ulint *n_rows) {
+  ut_a(n_threads <= Parallel_reader::MAX_THREADS);
+  /* A synchronous reader has no reserved worker slots, but its callback uses
+  thread id 0 and still needs one set of scratch buffers. */
+  const auto n_contexts = std::max(size_t{1}, n_threads);
   using Shards = Counter::Shards<Parallel_reader::MAX_THREADS>;
 
   Shards n_recs{};
@@ -4455,7 +4458,7 @@ dberr_t parallel_check_table(trx_t *trx, dict_index_t *index,
   Tuples prev_tuples;
   Blocks prev_blocks;
 
-  for (size_t i = 0; i < n_threads; ++i) {
+  for (size_t i = 0; i < n_contexts; ++i) {
     heaps.push_back(mem_heap_create(4096, UT_LOCATION_HERE));
   }
 
@@ -4537,8 +4540,8 @@ dberr_t parallel_check_table(trx_t *trx, dict_index_t *index,
   });
 
   if (err == DB_SUCCESS) {
-    prev_tuples.resize(n_threads);
-    prev_blocks.resize(n_threads);
+    prev_tuples.resize(n_contexts);
+    prev_blocks.resize(n_contexts);
 
     err = reader.run();
   }

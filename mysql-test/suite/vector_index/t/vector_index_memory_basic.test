@@ -15,13 +15,34 @@
 --let $dimensions=2
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh t1 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t2 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t3 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t4 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t5 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t6 $dimensions $rows $deterministic| $MYSQL test 2>&1
---exec include/vector_data_generate.sh t7 $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= t1
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t2
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t3
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t4
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t5
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t6
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
+--let $vector_data_table= t7
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 
 
 ### test memory regulator
@@ -32,6 +53,7 @@
 #   register index      15                00                    85              none                v1
 create vector index v1 on t1(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # creating the 2nd index
@@ -40,6 +62,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 #   register index      30                00                    70              none                v1,v2
 create vector index v2 on t2(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # creating the 3rd index
@@ -48,6 +71,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 #   register index      45                00                    55              none                v1,v2,v3
 create vector index v3 on t3(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # creating the 4th index
@@ -56,6 +80,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 #   register index      60                00                    40              none                v1,v2,v3,v4
 create vector index v4 on t4(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # creating the 5th index
@@ -64,6 +89,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 #   register index      75                00                    25              none                v1,v2,v3,v4,v5
 create vector index v5 on t5(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # creating the 6th index
@@ -72,6 +98,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 #   register index      75                00                    25              v1                  v2,v3,v4,v5,v6
 create vector index v6 on t6(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # do an ANN to bring back v1
@@ -86,6 +113,7 @@ select i from t1 order by approx_distance(j, string_to_vector('[1,1]'), "distanc
 #   register index      75                00                    25              v2,v3               v4,v5,v6,v1,v7
 create vector index v7 on t7(j) distance_measure=cosine;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # drop 2 indexes
@@ -94,6 +122,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 drop index v5 on t5;
 drop index v6 on t6;
 
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 # build 1 index
@@ -108,6 +137,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 #   stage               index_memory      training_memory       free_memory     deflated            lrd
 #   building            30                60                    10              v2,v3,v4            v1,v7
 --connect (c2, localhost, root)
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 --send create vector index v6 on t6(j) distance_measure=cosine;
 
@@ -121,6 +151,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 select i from t3 order by approx_distance(j, string_to_vector('[1,1]'), "distance_measure=cosine") limit 1;
 --replace_column 1 x
 select i from t4 order by approx_distance(j, string_to_vector('[1,1]'), "distance_measure=cosine") limit 1;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 --sleep 10
@@ -128,6 +159,7 @@ select index_name, state from information_schema.innodb_vector_indexes;
 # now v5 v6 both are built
 #   stage               index_memory      training_memory       free_memory     deflated            lrd
 #   finale              60                0                     40              v2,v1,v7            v3,v4,v5,v6
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 
 ### clean up

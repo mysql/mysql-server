@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -213,7 +214,7 @@ class Dataset : public virtual DatasetView {
   class Mutator;
   virtual StatusOr<typename Dataset::Mutator*> GetUntypedMutator() const = 0;
 
- protected:
+ public:
   void set_dimensionality_no_checks(DimensionIndex dim) {
     dimensionality_.store(dim);
   }

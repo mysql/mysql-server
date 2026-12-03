@@ -119,6 +119,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "row0row.h"
 #include "row0sel.h"
 #include "row0upd.h"
+#include "vector0dd.h"
 #include "srv0tmp.h"
 #include "trx0purge.h"
 #include "trx0roll.h"
@@ -127,7 +128,6 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "ut0crc32.h"
 #include "ut0dbg.h"
 #include "ut0new.h"
-#include "vector0dd.h"
 
 /** true if a raw partition is in use */
 bool srv_start_raw_disk_in_use = false;
@@ -1827,6 +1827,7 @@ dberr_t srv_start(bool create_new_db) {
       undo_truncate::num2id_map =
           ut::make_unique<undo_truncate::Undo_num2id_map>(space_ids.value());
     }
+
     /* Initialize vector index registry. */
     if (const auto err = ib_vector::init_vector_index_registry(
             opt_cloudsql_vector_max_mem_size);

@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -49,7 +50,7 @@ SCANN_AVX2_OUTLINE size_t Avx2GatherCreateLeafLocalAllowlist(
         reinterpret_cast<const int*>(global_allowlist.data()), uint32_idxs, 4);
     __m256i shifted = _mm256_srlv_epi32(uint32s, bit_idxs);
     __m256i mask = _mm256_slli_epi32(shifted, 31);
-    size_t bitmask_bits = _mm256_movemask_ps(static_cast<__m256>(mask));
+    size_t bitmask_bits = _mm256_movemask_ps(_mm256_castsi256_ps(mask));
     leaf_view.data()[start_idx / kSizetBits] |= bitmask_bits
                                                 << (start_idx % kSizetBits);
   }

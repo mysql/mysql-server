@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -55,6 +56,11 @@ using StatusOrSearcherUntyped =
 
 template <typename T>
 class SingleMachineSearcherBase;
+template <typename T>
+StatusOrSearcherUntyped RetrainAndReindexSearcherImpl(
+    UntypedSingleMachineSearcherBase* untyped_searcher,
+    absl::Mutex* searcher_pointer_mutex, ScannConfig config,
+    shared_ptr<ThreadPool> parallelization_pool);
 
 template <typename T>
 class BruteForceSearcher;

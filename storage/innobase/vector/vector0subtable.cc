@@ -98,15 +98,14 @@ dict_table_t* create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
                                     parent_table->flags, flags2);
   ut_ad(sub_table != nullptr);
 
-
   mem_heap_t *heap = mem_heap_create(1024, UT_LOCATION_HERE);
-  dict_mem_table_add_col(sub_table, heap, "partition_id", DATA_INT,
+  dict_mem_table_add_col(sub_table, 0, heap, "partition_id", DATA_INT,
                          DATA_NOT_NULL, 8, true);
-  dict_mem_table_add_col(
-      sub_table, heap, "base_pk", DATA_BINARY, DATA_NOT_NULL, 3072, true);
+  dict_mem_table_add_col(sub_table, 1, heap, "base_pk", DATA_BINARY,
+                         DATA_NOT_NULL, 3072, true);
 
-  dict_mem_table_add_col(sub_table, heap, "content", DATA_BLOB,
-                         0, 0 /* zero means variable size */, true);
+  dict_mem_table_add_col(sub_table, 2, heap, "content", DATA_BLOB, 0,
+                         0 /* zero means variable size */, true);
 
   error = row_create_table_for_mysql(sub_table, nullptr, nullptr, trx, nullptr);
 

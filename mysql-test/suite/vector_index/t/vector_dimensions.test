@@ -4,7 +4,10 @@
 --let $dimensions=16000
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --echo Initial Data inserted
 --disable_result_log
 SELECT i, vector_to_string(j) FROM t1 LIMIT 1;

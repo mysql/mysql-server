@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -98,19 +99,10 @@ size_t KMeansSearcher::get_parallelism() const {
     return 0;
   }
 
-  /* Try getting threads from the pool */
-  size_t n_threads = Parallel_reader::available_threads(parallelism, false);
-  if (n_threads == 1) {
-    /* Might as well do it inline */
-    Parallel_reader::release_threads(n_threads);
-    return 0;
-  }
-
-  return n_threads;
+  return parallelism;
 }
 
 void KMeansSearcher::init_for_scan() {
-  m_n_threads = get_parallelism();
   if (m_n_threads == 0) {
     MONITOR_INC(MONITOR_VECTOR_INDEX_SINGLE_THREAD_QUERIES);
   }
@@ -172,7 +164,10 @@ void KMeansSearcher::get_distances(const Page_ctx_ptr ctx) {
   /* lambda function to get the l2_norm of the datapoint */
   auto get_l2_norm = [&](int i) -> VectorDistT {
     if (m_dist_measure == DistMeasure::L2_SQUARED) {
-      return *reinterpret_cast<const VectorDistT*>(vec_data_ptr[i] + vec_len);
+      // The norm follows the SQ8 bytes without alignment padding.
+      VectorDistT norm;
+      std::memcpy(&norm, vec_data_ptr[i] + vec_len, sizeof(norm));
+      return norm;
     }
     return 0.0;
   };
@@ -222,7 +217,10 @@ void KMeansSearcher::get_distances(const Page_ctx_ptr ctx) {
 dberr_t KMeansSearcher::run_scan() {
   ut_a(m_trx);
 
+  m_n_threads = get_parallelism();
   SubTableReader sub_table_scanner(*this);
+  m_n_threads = sub_table_scanner.max_threads();
+  init_for_scan();
 
   // set up the lambda function as callback for each row scanned
   auto row_scanner_lambda = [&](const Parallel_reader::Ctx* ctx) -> dberr_t {
@@ -263,7 +261,7 @@ dberr_t KMeansSearcher::run_scan() {
 
   ut_a(m_n_threads == 0 || m_thread_heaps.size() == m_n_threads);
 
-  err = sub_table_scanner.run(m_n_threads);
+  err = sub_table_scanner.run();
   if (err == DB_OUT_OF_RESOURCES) {
     /* Should only happen if we are trying to run multiple threads */
     ut_a(m_n_threads > 0);
@@ -271,14 +269,13 @@ dberr_t KMeansSearcher::run_scan() {
         << "Resource not available to create threads for parallel scan."
         << " Falling back to single thread mode.";
 
-    err = sub_table_scanner.run(0);
+    err = sub_table_scanner.run_sync();
   }
 
   return err;
 }
 
 dberr_t KMeansSearcher::get_neighbors(Neighbors& neighbors) {
-  init_for_scan();
   auto err = run_scan();
   process_results(neighbors);
   return err;

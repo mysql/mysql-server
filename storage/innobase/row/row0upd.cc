@@ -42,8 +42,10 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "rem0rec.h"
 #include "row0upd.h"
+#ifndef UNIV_HOTBACKUP
 #include "vector0dd.h"
 #include "vector0index.h"
+#endif /* !UNIV_HOTBACKUP */
 #include "trx0undo.h"
 #ifndef UNIV_HOTBACKUP
 

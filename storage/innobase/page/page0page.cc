@@ -2251,9 +2251,14 @@ bool page_validate(const page_t *page, dict_index_t *index,
       goto func_exit;
     }
 
+    /* These hooks belong to innodb.check_table_debug's test/t1. CHECK TABLE
+    also validates dictionary-buffer pages while persisting the corruption
+    flag; injecting into those pages would crash the metadata write instead
+    of testing CHECK TABLE's diagnosis of the user index. */
     DBUG_EXECUTE_IF(
         "check_table_set_wrong_min_bit",
-        if (page_rec_is_user_rec(rec) &&
+        if (check_min_rec && strcmp(index->table_name, "test/t1") == 0 &&
+            page_rec_is_user_rec(rec) &&
             !(is_first_non_leaf_page && page_rec_is_first(rec, page))) {
           ut_ad(!rec_is_min_rec_flag_set(rec, page_is_comp(page)));
           ut_ad(page_is_comp(page));
@@ -2265,7 +2270,8 @@ bool page_validate(const page_t *page, dict_index_t *index,
 
     DBUG_EXECUTE_IF(
         "check_table_reset_correct_min_bit",
-        if (page_rec_is_user_rec(rec) &&
+        if (check_min_rec && strcmp(index->table_name, "test/t1") == 0 &&
+            page_rec_is_user_rec(rec) &&
             (is_first_non_leaf_page && page_rec_is_first(rec, page))) {
           ut_ad(rec_is_min_rec_flag_set(rec, page_is_comp(page)));
           ut_ad(page_is_comp(page));

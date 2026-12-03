@@ -51,55 +51,12 @@ IF(MSVC AND NOT WIN32_CLANG)
   ADD_COMPILE_OPTIONS("/wd4589")
 ENDIF()
 
-# TODO: Fix up all non-canonical include paths and remove this.
-INCLUDE_DIRECTORIES(
-  ${CMAKE_SOURCE_DIR}/sql
-  ${CMAKE_SOURCE_DIR}/sql/auth
-  ${CMAKE_SOURCE_DIR}/extra/abseil/abseil-cpp-20250814.1
-  ${CMAKE_SOURCE_DIR}/kmeans_interface/genproto
-)
-
-file(GLOB_RECURSE SCANN_PROTO_FILES "${CMAKE_SOURCE_DIR}/kmeans_interface/genproto/*.proto")
-
-set(GENERATED_CC_FILES)
-file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scann_genproto")
-set(LOCAL_PROTOBUF_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/extra/protobuf/protobuf-24.4/src")
-foreach(PROTO ${SCANN_PROTO_FILES})
-  get_filename_component(REL_PATH ${PROTO} PATH)
-  string(REPLACE "${CMAKE_SOURCE_DIR}/kmeans_interface/genproto" "" REL_DIR "${REL_PATH}")
-  get_filename_component(WE "${PROTO}" NAME_WE)
-  set(PB_CC "${CMAKE_CURRENT_BINARY_DIR}/scann_genproto${REL_DIR}/${WE}.pb.cc")
-  set(PB_H "${CMAKE_CURRENT_BINARY_DIR}/scann_genproto${REL_DIR}/${WE}.pb.h")
-
-  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/scann_genproto${REL_DIR}")
-
-  add_custom_command(
-    OUTPUT "${PB_CC}" "${PB_H}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/scann_genproto${REL_DIR}"
-    COMMAND ${PROTOBUF_PROTOC_EXECUTABLE}
-    ARGS --experimental_editions
-         --cpp_out "${CMAKE_CURRENT_BINARY_DIR}/scann_genproto"
-         -I "${LOCAL_PROTOBUF_INCLUDE_DIR}"
-         -I "${CMAKE_SOURCE_DIR}/kmeans_interface/genproto"
-         ${PROTO}
-    DEPENDS ${PROTO} ${PROTOBUF_PROTOC_EXECUTABLE}
-  )
-  list(APPEND GENERATED_CC_FILES "${PB_CC}")
-endforeach()
-
-add_library(scann_proto_lib STATIC ${GENERATED_CC_FILES})
-set_property(TARGET scann_proto_lib PROPERTY EXCLUDE_FROM_ALL TRUE)
-target_include_directories(scann_proto_lib SYSTEM BEFORE PUBLIC "${LOCAL_PROTOBUF_INCLUDE_DIR}")
-target_include_directories(scann_proto_lib SYSTEM PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/scann_genproto)
-if(WITH_PROTOBUF STREQUAL "bundled")
-  target_include_directories(scann_proto_lib SYSTEM BEFORE PUBLIC "${BUNDLED_ABSEIL_SRCDIR}")
-endif()
-target_compile_options(scann_proto_lib PRIVATE 
-  -Wno-ignored-qualifiers -Wno-sign-compare -Wno-undef 
-  -Wno-unused-parameter -Wno-unused-variable)
-add_dependencies(protobuf_generated_all scann_proto_lib)
-
-INCLUDE_DIRECTORIES(${CMAKE_CURRENT_BINARY_DIR}/scann_genproto)
+# Build the bundled ScaNN implementation with the same toolchain as MySQL.
+ADD_SUBDIRECTORY(${CMAKE_SOURCE_DIR}/extra/ScaNN
+                 ${CMAKE_BINARY_DIR}/extra/ScaNN)
+INCLUDE_DIRECTORIES(${CMAKE_SOURCE_DIR}/sql)
+INCLUDE_DIRECTORIES(SYSTEM ${BUNDLED_ABSEIL_SRCDIR})
+INCLUDE_DIRECTORIES(${CMAKE_BINARY_DIR}/extra/ScaNN/generated)
 
 # Conflicting YYSTYPE, because we have multiple Bison grammars.
 # WL#11100 Migrate to Bison 3.x should fix this.
@@ -414,7 +371,6 @@ INCLUDE_DIRECTORIES(
   ${CMAKE_SOURCE_DIR}/kmeans_interface
   ${CMAKE_SOURCE_DIR}/vector-common
   ${CMAKE_SOURCE_DIR}/storage/innobase/include
-  ${CMAKE_SOURCE_DIR}/storage/innobase/vector/include
 )
 
 UNSET(NUMA_LIBRARY)
@@ -422,14 +378,13 @@ IF(HAVE_LIBNUMA)
   SET(NUMA_LIBRARY "numa")
 ENDIF()
 
-SET(SCANN_LIB "${CMAKE_SOURCE_DIR}/kmeans_interface/libscann.so")
 
 MYSQL_ADD_PLUGIN(innobase
   ${INNOBASE_SOURCES} ${INNOBASE_ZIP_DECOMPRESS_SOURCES} STORAGE_ENGINE
   MANDATORY
   MODULE_OUTPUT_NAME ha_innodb
   LINK_LIBRARIES sql_dd sql_gis ext::zlib ext::lz4 ${NUMA_LIBRARY}
-                 extra::rapidjson extra::unordered_dense library_mysys ${SCANN_LIB} scann_proto_lib ext::libprotobuf)
+                 extra::rapidjson extra::unordered_dense library_mysys scann_mysql ext::libprotobuf)
 
 # InnoDB needs DD/GIS symbols at final link, but the static archive can be
 # built without waiting for those archives to be created.

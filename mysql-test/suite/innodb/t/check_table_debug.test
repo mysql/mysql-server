@@ -49,6 +49,16 @@ CHECK TABLE t1;
 --let SEARCH_PATTERN= Minimum record flag is wrongly set to rec on page '4' at level '3' for index 'GEN_CLUST_INDEX' of table 'test/t1'.
 --source include/search_pattern.inc
 SET SESSION debug="-d,check_table_set_wrong_min_bit";
+# CHECK TABLE remembers the corrupt index. Start the next injection with a
+# fresh table so it actually validates the records again.
+DROP TABLE t1;
+CREATE TABLE t1(c1 CHAR(10), c2 CHAR(10));
+insert into t1 values ("r1c1", "r1c2");
+insert into t1 values ("r2c1", "r2c2");
+insert into t1 values ("r3c1", "r3c2");
+insert into t1 values ("r4c1", "r4c2");
+insert into t1 values ("r5c1", "r5c2");
+insert into t1 values ("r6c1", "r6c2");
 
 #-------------------------------------------------------------------------------
 # Scenario 2 : Min bit is not set to a record which is the first record on first

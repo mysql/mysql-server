@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -158,6 +159,7 @@ class Int8DatabaseTile;
 
 #ifdef __x86_64__
 
+#ifdef SCANN_HAVE_AMX
 namespace amx {
 #define SCANN_SIMD_ATTRIBUTE SCANN_AMX
 
@@ -205,6 +207,7 @@ class Int32AccumulatorTile {
 #include "scann/distance_measures/many_to_many/int8_tile_codec.inc"
 #undef SCANN_SIMD_ATTRIBUTE
 }  // namespace amx
+#endif  // SCANN_HAVE_AMX
 
 namespace avx512_vnni {
 #define SCANN_SIMD_ATTRIBUTE SCANN_AVX512_VNNI

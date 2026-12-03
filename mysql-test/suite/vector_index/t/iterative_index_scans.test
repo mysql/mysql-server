@@ -192,7 +192,10 @@ set session debug='-d,return_ann_failed';
 --let $dimensions=3
 --let $rows=10000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 CREATE VECTOR INDEX vec_index3 ON t3(j) DISTANCE_MEASURE=l2_squared;
 
 select i from t3 where i % 4 = 0 and i % 3 = 0 and i < 500 order by ROUND(approx_distance(j, string_to_vector('[8000,8000,8000]'), 'distance_measure=l2_squared'), -8), i DESC limit 10;

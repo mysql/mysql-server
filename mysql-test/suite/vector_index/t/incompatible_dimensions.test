@@ -21,7 +21,10 @@ update t1 set embeddings = string_to_vector('[1.2, 2.0, -0.8]') where id = 1;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 
 --echo # Table has compatible dimensions except for the last row
 create table t3(i int primary key, j blob);
@@ -44,13 +47,23 @@ select vector_to_string(j) from t2 where i in (1000, 999, 998, 997);
 --let $deterministic=1
 --let $bulk=1
 --let $add_one_less_dimension=0
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic $bulk $add_one_less_dimension| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--let $vector_data_bulk= $bulk
+--let $vector_data_short_row= $add_one_less_dimension
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 select vector_to_string(j) from t4 where i in (8000, 7999, 7998, 7997);
 
 --echo # Bulk insert rows with incompatible dimensions (one row has one less dimension)
 --let $add_one_less_dimension=1
 --let $table_name=t5
+--let $vector_data_table= $table_name
+--let $vector_data_bulk= $bulk
+--let $vector_data_short_row= $add_one_less_dimension
+--source include/vector_data_generate.inc
 --error 1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic $bulk $add_one_less_dimension| $MYSQL test 2>&1
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 
 drop table t1, t2, t3, t4, t5;

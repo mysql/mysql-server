@@ -506,8 +506,8 @@ bool convert_search_results_to_mysql_format(
       /* Virtual column at MySQL level. These columns (generated columns) are
       not present in physical InnoDB record. */
       n_virtual_columns++;
-    } else if (dict_table_col_in_clustered_key(index->table,
-                                               i - n_virtual_columns)) {
+    } else if (index->get_col_pos(i - n_virtual_columns, true) <
+               dict_index_get_n_unique(index)) {
       /* It is a PK column. Initialize the template. */
       auto templ = templates + n_pk_columns;
       build_template_field(index, mysql_table, mysql_table->field[i],

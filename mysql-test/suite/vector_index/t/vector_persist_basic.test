@@ -18,6 +18,7 @@ CREATE VECTOR INDEX l2_sq ON t1(j) DISTANCE_MEASURE=l2_squared NUM_LEAVES=5;
 CREATE VECTOR INDEX cos ON t2(j) DISTANCE_MEASURE=cosine NUM_LEAVES=20;
 CREATE VECTOR INDEX dot ON t3(j) DISTANCE_MEASURE=dot_product NUM_LEAVES=50;
 
+--sorted_result
 select * from information_schema.innodb_vector_indexes;
 
 --source include/restart_mysqld.inc
@@ -25,6 +26,7 @@ select * from information_schema.innodb_vector_indexes;
 select count(*) from t1;
 select count(*) from t2;
 select count(*) from t3;
+--sorted_result
 select * from information_schema.innodb_vector_indexes;
 
 DROP TABLE t1;

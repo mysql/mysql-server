@@ -1,0 +1,25 @@
+# Structural validation must persist the ordinary secondary-index corrupt flag.
+--source include/have_debug.inc
+--let $include_silent=1
+--disable_query_log
+--disable_result_log
+CREATE TABLE structural_check(id INT PRIMARY KEY, value INT, KEY bad(value))
+ ENGINE=InnoDB;
+INSERT INTO structural_check VALUES(1,10),(2,20);
+SET SESSION debug='+d,check_table_fail_secondary_validation';
+CHECK TABLE structural_check;
+SET SESSION debug='-d,check_table_fail_secondary_validation';
+--error ER_INDEX_CORRUPT
+SELECT value FROM structural_check FORCE INDEX(bad) WHERE value=10;
+--let $assert_text=The clustered index remains usable
+--let $assert_cond=`SELECT COUNT(*)=2 FROM structural_check FORCE INDEX(PRIMARY)`
+--source include/assert.inc
+--source include/restart_mysqld.inc
+--disable_query_log
+--disable_result_log
+--error ER_INDEX_CORRUPT
+SELECT value FROM structural_check FORCE INDEX(bad) WHERE value=10;
+DROP TABLE structural_check;
+--enable_result_log
+--enable_query_log
+--echo Structural validation failure persists the secondary-index corrupt flag.

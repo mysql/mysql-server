@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -48,7 +49,7 @@ inline bool RuntimeSupportsAvx512Vnni() {
   return flags_internal::should_use_avx512_vnni;
 }
 
-#if (defined(__clang__) && __clang_major__ < 20) || defined(MEMORY_SANITIZER)
+#if !defined(__clang__) || __clang_major__ < 20 || defined(MEMORY_SANITIZER)
 
 inline bool RuntimeSupportsAmx() { return false; }
 

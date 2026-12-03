@@ -54,11 +54,13 @@ insert into t3(j) select j from t2 where i <= 2000;
 create vector index v1 on t1(j) distance_measure=cosine;
 create vector index v2 on t2(j) distance_measure=cosine;
 create vector index v3 on t3(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 drop index v1 on t1;
 drop index v2 on t2;
 drop index v3 on t3;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 
@@ -75,6 +77,7 @@ set global cloudsql_vector_max_mem_size = 184320;
 create vector index v1 on t1(j) distance_measure=cosine;
 create vector index v2 on t2(j) distance_measure=cosine;
 create vector index v3 on t3(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 drop index v2 on t2;
@@ -87,6 +90,7 @@ create vector index v1 on t1(j) distance_measure=cosine;
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v2 on t2(j) distance_measure=cosine;
 create vector index v3 on t3(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 drop index v3 on t3;
@@ -99,6 +103,7 @@ create vector index v1 on t1(j) distance_measure=cosine;
 create vector index v2 on t2(j) distance_measure=cosine;
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v3 on t3(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 
@@ -111,6 +116,7 @@ set global cloudsql_vector_max_mem_size = 24576;
 create vector index v1 on t1(j) distance_measure=cosine num_leaves=500;
 create vector index v2 on t2(j) distance_measure=cosine num_leaves=500;
 create vector index v3 on t3(j) distance_measure=cosine num_leaves=500;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 drop index v1 on t1;
@@ -127,6 +133,7 @@ create vector index v1 on t1(j) distance_measure=cosine num_leaves=500;
 create vector index v2 on t2(j) distance_measure=cosine num_leaves=500;
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v3 on t3(j) distance_measure=cosine num_leaves=500;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 
@@ -147,12 +154,14 @@ insert into t4(j) select j from t3 where i < 1000;
 # fail by default
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v4 on t4(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 
 # fail with num_leaves
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v4 on t4(j) distance_measure=cosine num_leaves=100;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 
@@ -169,6 +178,7 @@ create vector index v1 on t1(j) distance_measure=cosine;
 create vector index v2 on t2(j) distance_measure=cosine;
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v3 on t3(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 
@@ -181,6 +191,7 @@ create vector index v1 on t1(j) distance_measure=cosine;
 create vector index v2 on t2(j) distance_measure=cosine;
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
 create vector index v3 on t3(j) distance_measure=cosine;
+--sorted_result
 select index_name, state from information_schema.innodb_vector_indexes;
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 

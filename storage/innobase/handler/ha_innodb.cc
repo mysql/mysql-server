@@ -80,7 +80,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <mysql/service_thd_alloc.h>
 #include <mysql/service_thd_wait.h>
 #include <mysql_com.h>
-#include <sql_acl.h>
+#include "sql/auth/sql_acl.h"
 #include <sql_class.h>
 #include <sql_show.h>
 #include <sql_tablespace.h>
@@ -89,7 +89,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "api0misc.h"
 #include "arch0arch.h"
 #include "arch0page.h"
-#include "auth_acls.h"
+#include "sql/auth/auth_acls.h"
 #include "btr0btr.h"
 #include "btr0cur.h"
 #include "btr0sea.h"
@@ -18897,6 +18897,11 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
       } else {
         valid = btr_validate_index(index, m_prebuilt->trx, false);
       }
+      DBUG_EXECUTE_IF("check_table_fail_secondary_validation", {
+        if (!index->is_clustered()) {
+          valid = false;
+        }
+      });
 
       /* Restore the fatal lock wait timeout after
       CHECK TABLE. */
@@ -18904,6 +18909,8 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
 
       if (!valid) {
         is_ok = false;
+        // A failed structural check must also prevent subsequent use of the
+        // index; reporting the CHECK result alone leaves it dictionary-usable.
         if (!index->is_corrupted()) {
           dict_set_corrupted(index);
           if (dict_index_is_vector(index)) {

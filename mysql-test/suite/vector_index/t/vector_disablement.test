@@ -9,7 +9,10 @@ CREATE TABLE t1(i INTEGER PRIMARY KEY, j VECTOR(3) USING VARBINARY);
 #--let $dimensions=3
 #--let $rows=1000
 #--let $deterministic=1
-#--exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+#--let $vector_data_table= $table_name
+#--source include/vector_data_generate.inc
+#--exec $MYSQL test < "$vector_data_file" 2>&1
+#--remove_file $vector_data_file
 #CREATE VECTOR INDEX t2_x ON t2(j) DISTANCE_MEASURE=l2_squared;
 
 # Turn off vector for rest of the Test

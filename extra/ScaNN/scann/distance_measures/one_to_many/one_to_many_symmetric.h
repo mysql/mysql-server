@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -51,12 +52,44 @@ namespace research_scann {
 #ifdef __SSE3__
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 constexpr bool kX64Simd = true;
 }
 
 #else
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 constexpr bool kX64Simd = false;
 }
 
@@ -198,6 +231,22 @@ void DenseGeneralHammingDistanceOneToMany(const DatapointPtr<T>& query,
                                           ThreadPool* pool);
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 
 template <typename T, typename DatasetView, typename Lambdas,
           typename ResultElem, typename CallbackFunctor>
@@ -223,7 +272,7 @@ DenseAccumulatingDistanceMeasureOneToManyNoFma(
     const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
     const Lambdas& lambdas, MutableSpan<ResultElem> result,
     CallbackFunctor* __restrict__ callback, ThreadPool* pool) {
-  return DenseAccumulatingDistanceMeasureOneToMany<T, DatasetView, Lambdas,
+  return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToMany<T, DatasetView, Lambdas,
                                                    ResultElem>(
       query, database, lambdas, result, callback, pool);
 }
@@ -632,11 +681,11 @@ DenseAccumulatingDistanceMeasureOneToManyNoFma(
   if (dims < 8 || !kX64Simd || !RuntimeSupportsAvx1()) {
     if (!pool && database->dimensionality() <= kMaxPrefetchAheadDims &&
         database->dimensionality() >= kMinPrefetchAheadDims) {
-      return DenseAccumulatingDistanceMeasureOneToManyInternal<
+      return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternal<
           T, DatasetView, Lambdas, ResultElem, true>(query, database, lambdas,
                                                      result, callback, nullptr);
     } else {
-      return DenseAccumulatingDistanceMeasureOneToManyInternal<
+      return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternal<
           T, DatasetView, Lambdas, ResultElem, false>(query, database, lambdas,
                                                       result, callback, pool);
     }
@@ -645,11 +694,11 @@ DenseAccumulatingDistanceMeasureOneToManyNoFma(
 #ifdef __x86_64__
   if (!pool && database->dimensionality() <= kMaxPrefetchAheadDims &&
       database->dimensionality() >= kMinPrefetchAheadDims) {
-    return DenseAccumulatingDistanceMeasureOneToManyInternalAvx1<
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternalAvx1<
         T, DatasetView, Lambdas, ResultElem, true>(query, database, lambdas,
                                                    result, callback, nullptr);
   } else {
-    return DenseAccumulatingDistanceMeasureOneToManyInternalAvx1<
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternalAvx1<
         T, DatasetView, Lambdas, ResultElem, false>(query, database, lambdas,
                                                     result, callback, pool);
   }
@@ -666,7 +715,7 @@ DenseAccumulatingDistanceMeasureOneToMany(
   const DimensionIndex dims = query.nonzero_entries();
 
   if (dims < 8 || !kX64Simd || !RuntimeSupportsAvx2()) {
-    return DenseAccumulatingDistanceMeasureOneToManyNoFma<T, DatasetView,
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyNoFma<T, DatasetView,
                                                           Lambdas, ResultElem>(
         query, database, lambdas, result, callback, pool);
   }
@@ -677,11 +726,11 @@ DenseAccumulatingDistanceMeasureOneToMany(
   constexpr size_t kMaxPrefetchAheadDims = 512;
   if (!pool && database->dimensionality() <= kMaxPrefetchAheadDims &&
       database->dimensionality() >= kMinPrefetchAheadDims) {
-    return DenseAccumulatingDistanceMeasureOneToManyInternalAvx2<
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternalAvx2<
         T, DatasetView, Lambdas, ResultElem, true>(query, database, lambdas,
                                                    result, callback, nullptr);
   } else {
-    return DenseAccumulatingDistanceMeasureOneToManyInternalAvx2<
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternalAvx2<
         T, DatasetView, Lambdas, ResultElem, false>(query, database, lambdas,
                                                     result, callback, pool);
   }
@@ -907,11 +956,11 @@ DenseAccumulatingDistanceMeasureOneToMany(
   constexpr size_t kMaxPrefetchAheadDims = 256;
   if (!pool && database->dimensionality() <= kMaxPrefetchAheadDims &&
       database->dimensionality() >= kMinPrefetchAheadDims) {
-    return DenseAccumulatingDistanceMeasureOneToManyInternal<
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternal<
         T, DatasetView, Lambdas, ResultElem, true>(query, database, lambdas,
                                                    result, callback, nullptr);
   } else {
-    return DenseAccumulatingDistanceMeasureOneToManyInternal<
+    return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternal<
         T, DatasetView, Lambdas, ResultElem, false>(query, database, lambdas,
                                                     result, callback, pool);
   }
@@ -924,7 +973,7 @@ DenseAccumulatingDistanceMeasureOneToManyNoFma(
     const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
     const Lambdas& lambdas, MutableSpan<ResultElem> result,
     CallbackFunctor* __restrict__ callback, ThreadPool* pool) {
-  return DenseAccumulatingDistanceMeasureOneToMany<T, DatasetView, Lambdas,
+  return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToMany<T, DatasetView, Lambdas,
                                                    ResultElem>(
       query, database, lambdas, result, callback, pool);
 }
@@ -1112,6 +1161,22 @@ void DenseDotProductDistanceOneToMany(const DatapointPtr<T>& query,
 }
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 template <typename T>
 class AbsDotProductDistanceLambdas {
  public:
@@ -1181,6 +1246,22 @@ void DenseAbsDotProductDistanceOneToMany(const DatapointPtr<T>& query,
 }
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 template <typename T>
 class CosineDistanceLambdas {
  public:
@@ -1275,6 +1356,22 @@ void DenseSquaredL2DistanceOneToMany(const DatapointPtr<T>& query,
 }
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 template <typename T>
 class L2DistanceLambdas {
  public:
@@ -1360,6 +1457,22 @@ void DenseL2DistanceOneToMany(const DatapointPtr<T>& query,
 }
 
 namespace one_to_many_low_level {
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, float>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
+template <typename T, typename DatasetView, typename Lambdas,
+          typename ResultElem, bool kShouldPrefetch,
+          typename CallbackFunctor>
+enable_if_t<std::is_same_v<T, double>, void>
+DenseAccumulatingDistanceMeasureOneToManyInternal(
+    const DatapointPtr<T>& query, const DatasetView* __restrict__ database,
+    const Lambdas& lambdas, MutableSpan<ResultElem> result,
+    CallbackFunctor* __restrict__ callback, ThreadPool* pool);
 #ifdef __SSE3__
 constexpr int32_t kAbsMaskScalar = 0x7FFFFFFF;
 #endif
@@ -1565,11 +1678,11 @@ void DenseLimitedInnerProductDistanceOneToMany(
 
     if (database->dimensionality() <= kMaxPrefetchAheadDims &&
         database->dimensionality() >= kMinPrefetchAheadDims) {
-      return DenseAccumulatingDistanceMeasureOneToManyInternal<
+      return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternal<
           T, DatasetView, Lambdas, ResultElem, true>(query, database, lambdas,
                                                      result, callback, nullptr);
     } else {
-      return DenseAccumulatingDistanceMeasureOneToManyInternal<
+      return one_to_many_low_level::DenseAccumulatingDistanceMeasureOneToManyInternal<
           T, DatasetView, Lambdas, ResultElem, false>(
           query, database, lambdas, result, callback, nullptr);
     }

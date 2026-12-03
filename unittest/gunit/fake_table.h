@@ -162,6 +162,7 @@ class Fake_TABLE : public TABLE {
     pos_in_table_list->set_tableno(highest_table_id);
     highest_table_id = (highest_table_id + 1) % MAX_TABLES;
     key_info = &m_keys[0];
+    s->key_info = key_info;
     record[0] = m_record.data();
     null_flags = m_null_flags.data();
     s->null_bytes = (s->fields + 7) / 8;

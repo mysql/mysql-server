@@ -34,7 +34,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "storage/innobase/handler/i_s.h"
 
 #include <field.h>
-#include <sql_acl.h>
+#include "sql/auth/sql_acl.h"
 #include <sql_show.h>
 #include <sql_time.h>
 #include <sys/types.h>
@@ -42,7 +42,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <string_view>
 #include <unordered_map>
 
-#include "auth_acls.h"
+#include "sql/auth/auth_acls.h"
 #include "btr0btr.h"
 #include "btr0pcur.h"
 #include "btr0types.h"

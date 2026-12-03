@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL: compile AMX kernels only when supported.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -127,12 +128,14 @@ namespace avx512_vnni {
 #undef SCANN_SIMD_ATTRIBUTE
 }  // namespace avx512_vnni
 
+#ifdef SCANN_HAVE_AMX
 namespace amx {
 #define SCANN_SIMD_ATTRIBUTE SCANN_AMX
 #include "scann/distance_measures/many_to_many/many_to_many_impl.inc"
 #include "scann/distance_measures/many_to_many/many_to_many_sfp8_impl.inc"
 #undef SCANN_SIMD_ATTRIBUTE
 }  // namespace amx
+#endif  // SCANN_HAVE_AMX
 
 #elif HWY_HAVE_CONSTEXPR_LANES
 

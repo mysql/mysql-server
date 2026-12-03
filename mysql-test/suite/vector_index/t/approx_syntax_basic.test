@@ -11,7 +11,10 @@ flush status;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --echo Initial Data inserted
 
 --echo # verify fallback to KNN before index is created
@@ -187,7 +190,10 @@ explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 --echo Initial Data inserted
 
 --echo # create vector index

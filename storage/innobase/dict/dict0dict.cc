@@ -125,7 +125,9 @@ extern uint ibuf_debug;
 #include "ut0new.h"
 #endif /* !UNIV_HOTBACKUP */
 
+#ifndef UNIV_HOTBACKUP
 #include "vector0dd.h"
+#endif /* !UNIV_HOTBACKUP */
 
 static_assert(DATA_ROW_ID == 0, "DATA_ROW_ID != 0");
 static_assert(DATA_TRX_ID == 1, "DATA_TRX_ID != 1");

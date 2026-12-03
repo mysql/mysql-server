@@ -36,9 +36,9 @@ create vector index v2 on t2(j) distance_measure=cosine;
 create vector index v3 on t3(j) distance_measure=cosine;
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
-v3	INDEX_READY_TO_USE
-v2	INDEX_READY_TO_USE
 v1	INDEX_READY_TO_USE
+v2	INDEX_READY_TO_USE
+v3	INDEX_READY_TO_USE
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 index_memory	training_memory
 53681	0
@@ -57,8 +57,8 @@ create vector index v2 on t2(j) distance_measure=cosine;
 create vector index v3 on t3(j) distance_measure=cosine;
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
-v3	INDEX_READY_TO_USE
 v2	INDEX_READY_TO_USE
+v3	INDEX_READY_TO_USE
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 index_memory	training_memory
 5724	0
@@ -95,9 +95,9 @@ create vector index v2 on t2(j) distance_measure=cosine num_leaves=500;
 create vector index v3 on t3(j) distance_measure=cosine num_leaves=500;
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
-v3	INDEX_READY_TO_USE
-v2	INDEX_PENDING_LOAD
 v1	INDEX_PENDING_LOAD
+v2	INDEX_PENDING_LOAD
+v3	INDEX_READY_TO_USE
 select index_memory, training_memory from information_schema.innodb_vector_indexes_memory;
 index_memory	training_memory
 20909	0

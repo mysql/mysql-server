@@ -184,7 +184,7 @@ Database: INFORMATION_SCHEMA
 | ENABLED_ROLES                         |
 | ENGINES                               |
 | EVENTS                                |
-| FILES                                 |                               |
+| FILES                                 |
 | INNODB_ALL_VECTOR_INDEXES             |
 | INNODB_BUFFER_PAGE                    |
 | INNODB_BUFFER_PAGE_LRU                |

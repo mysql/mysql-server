@@ -489,8 +489,6 @@ const char *ut_strerr(dberr_t num) {
       return "Row is too big for LOAD BULK DATA operation.";
     case DB_BULK_GCOL_INVALID_DATA:
       return "Data for generated column is invalid";
-    case DB_UNDO_FILE_UNDER_TRUNCATION:
-      return "Undo file is undergoing truncation.";
     case DB_VEC_ANN_FAILED:
       return "Vector ANN search failed";
     case DB_VEC_INDEX_CONFIG_ERROR:
@@ -509,6 +507,8 @@ const char *ut_strerr(dberr_t num) {
       return "Vector index: load in memory failed";
     case DB_VEC_INDEX_LOAD_TIMEDOUT:
       return "Vector index: time out while loading into memory";
+    case DB_UNDO_FILE_UNDER_TRUNCATION:
+      return "Undo file is undergoing truncation.";
     case DB_ERROR_UNSET:;
       /* Fall through. */
 

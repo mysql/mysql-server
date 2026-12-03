@@ -16,7 +16,10 @@ call mtr.add_suppression("Failed to persist partitioner to sub_table");
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic| $MYSQL test 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL test < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 
 #  TODO: The following three tests are upstream hooks in the parallel ddl code.
 #  They do work sometimes, but not always. Sometimes the build succceeds

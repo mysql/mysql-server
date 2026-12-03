@@ -38,7 +38,7 @@ Created Nov 22, 2013 Mattias Jonsson */
 #include <log.h>
 #include <my_check_opt.h>
 #include <mysqld.h>
-#include <sql_acl.h>
+#include "sql/auth/sql_acl.h"
 #include <sql_backup_lock.h>
 #include <sql_class.h>
 #include <sql_show.h>

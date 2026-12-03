@@ -45,9 +45,9 @@ external tools. */
 #endif /* !UNIV_LIBRARY */
 #endif /* !UNIV_HOTBACKUP */
 
-#ifndef UNIV_LIBRARY
+#if !defined(UNIV_LIBRARY) && !defined(UNIV_HOTBACKUP)
 #include "vector0dd.h"
-#endif /* !UNIV_LIBRARY */
+#endif /* !UNIV_LIBRARY && !UNIV_HOTBACKUP */
 
 /** Append 'name' to 'col_names'.  @see dict_table_t::col_names
  @return new column names array */
@@ -302,7 +302,7 @@ dict_index_t *dict_mem_index_create(
 
   index = static_cast<dict_index_t *>(mem_heap_zalloc(heap, sizeof(*index)));
 
-#ifndef UNIV_LIBRARY
+#if !defined(UNIV_LIBRARY) && !defined(UNIV_HOTBACKUP)
   if (type & DICT_VECTOR) {
     index->vec_index_info = std::make_shared<ib_vector::VectorIndexInfo>();
   }

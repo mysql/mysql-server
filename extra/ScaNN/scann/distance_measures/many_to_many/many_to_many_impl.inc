@@ -1,3 +1,4 @@
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 
 
 #ifdef __aarch64__
@@ -48,8 +49,7 @@ SCANN_SIMD_INLINE void ExpandPretransposedFP8BlockImpl(
         __m256 inv_multiplier_simd = _mm256_broadcast_ss((
 
             inverse_multipliers_or_null + dim_idx));
-        __m128i int8s = _mm_loadl_pi(_mm_setzero_si128(),
-                                     reinterpret_cast<const __m64*>(src));
+        __m128i int8s = _mm_castps_si128(_mm_loadl_pi(_mm_castsi128_ps(_mm_setzero_si128()), reinterpret_cast<const __m64*>(src)));
         __m256i int32s = _mm256_cvtepi8_epi32(int8s);
         __m256 floats = _mm256_cvtepi32_ps(int32s) * inv_multiplier_simd;
 

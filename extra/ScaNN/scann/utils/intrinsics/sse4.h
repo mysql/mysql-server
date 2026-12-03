@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for the MySQL CMake integration; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -819,15 +820,15 @@ class Sse4<T, kNumRegistersInferred> {
   static SCANN_SSE4_INLINE pair<ExpansionIntelType, ExpansionIntelType>
   ExpandOneRegister(IntelType x) {
     if constexpr (IsSame<T, float>()) {
-      __m128 hi = _mm_srli_si128(x, 8);
-      __m128 lo = x;
-      return std::make_pair(_mm_cvtps_pd(lo), _mm_cvtps_pd(hi));
+      __m128i hi = _mm_srli_si128((__m128i)x, 8);
+      __m128i lo = (__m128i)x;
+      return std::make_pair(_mm_cvtps_pd((__m128)lo), _mm_cvtps_pd((__m128)hi));
     }
     static_assert(!IsSame<T, double>(), "Nothing to expand to");
 
     if constexpr (!IsSameAny<T, float, double>()) {
-      __m128 hi = _mm_srli_si128(x, 8);
-      __m128 lo = x;
+      __m128i hi = _mm_srli_si128((__m128i)x, 8);
+      __m128i lo = (__m128i)x;
 
       if constexpr (IsSame<T, int8_t>()) {
         return std::make_pair(_mm_cvtepi8_epi16(lo), _mm_cvtepi8_epi16(hi));

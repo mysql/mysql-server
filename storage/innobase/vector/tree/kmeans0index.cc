@@ -28,6 +28,7 @@
 #include "kmeans0searcher.h"
 
 #include "my_dbug.h"
+#include "my_compiler.h"
 #include "row0pread.h"
 #include "trx0trx.h"
 #include "ut0dbg.h"
@@ -386,7 +387,8 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
   }
 
   // confirm the actual # of threads we can use
-  auto n_threads = Parallel_reader::available_threads(parallelism, true);
+  Parallel_reader reader(parallelism, true);
+  const auto n_threads = reader.max_threads();
 
   // use a big enough range, OK to waste
   using Shards = Counter::Shards<1024>;
@@ -449,7 +451,6 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
   reset_base_table_size();
 
   dberr_t err{DB_SUCCESS};
-  Parallel_reader reader(n_threads);
   const Parallel_reader::Scan_range FULL_SCAN;
   Parallel_reader::Config config(FULL_SCAN, index);
 
@@ -522,7 +523,7 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
   });
 
   if (err == DB_SUCCESS) {
-    err = reader.run(n_threads);
+    err = reader.run();
   }
 
   if (err == DB_OUT_OF_RESOURCES) {
@@ -532,7 +533,7 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
         << "Resource not available to create threads for parallel scan."
         << " Falling back to single thread mode.";
 
-    err = reader.run(0);
+    err = reader.run_sync();
   }
 
   if (err != DB_SUCCESS) {
@@ -583,7 +584,9 @@ index_err_t KMeansIndex::train() {
   }
 
   // assign query & mutate partitioners
-  create_partitioners(std::move(part));
+  if (!create_partitioners(std::move(part))) {
+    return KMEANS_ERROR;
+  }
 
   // calculate multiplier
   auto multipliers = ComputeMaxQuantizationMultipliers(*m_dataset);
@@ -840,7 +843,12 @@ void KMeansIndex::generate_kmeans_partitioning_cfg() {
   part->Clear();
 
   // Partitioning configuration
+  // ScaNN still consumes this field, although its proto marks it deprecated.
+  MY_COMPILER_DIAGNOSTIC_PUSH()
+  MY_COMPILER_GCC_DIAGNOSTIC_IGNORE("-Wdeprecated-declarations")
+  MY_COMPILER_CLANG_DIAGNOSTIC_IGNORE("-Wdeprecated-declarations")
   part->set_max_num_levels(m_config[Options::TREE_LEVELS]);
+  MY_COMPILER_DIAGNOSTIC_POP()
   part->set_num_children(m_config[Options::NUM_PARTITIONS]);
   part->set_min_cluster_size(m_config[Options::MIN_CLUSTER_SIZE]);
   part->set_max_clustering_iterations(
@@ -957,4 +965,3 @@ index_err_t KMeansIndex::log_and_get_kmeans_error(const absl::Status& st) const 
 }
 
 } /* namespace ib_vector */
-

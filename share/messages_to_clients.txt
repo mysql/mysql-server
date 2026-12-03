@@ -11100,6 +11100,12 @@ ER_MRS_UDFS_REGISTER_ERROR
 ER_MRS_BACKEND_INIT_ERROR
   eng "Failed to initialize backend."
 
+#
+#  End of "9.7 cal-ver compatibility lineage (starts from 26.7)" error messages (server-to-client).
+#
+
+# Google vector-index contribution error range.
+start-error-number 9000
 ER_VECTOR_NOT_SUPPORTED_DIMENSIONS
   eng "Vector dimension %d is not supported (min = %d, max = %d)"
 
@@ -11163,9 +11169,6 @@ ER_VECTOR_QUERY_DIMENSION_MISMATCH
 ER_VECTOR_DATA_DIMENSION_MISMATCH
   eng "Provided vector dimensions (%d) do not match the defined column dimensions (%d)."
 
-#
-#  End of "9.7 cal-ver compatibility lineage (starts from 26.7)" error messages (server-to-client).
-#
 
 ################################################################################
 # DO NOT add messages for the error-log to this file;

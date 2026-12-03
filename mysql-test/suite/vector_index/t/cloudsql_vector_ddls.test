@@ -309,7 +309,10 @@ DROP TABLE t1;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL csqlvectorddls 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL csqlvectorddls < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 SHOW CREATE TABLE t1;
 ALTER TABLE t1 MODIFY i INT;
 CREATE VECTOR INDEX t1_vector_index ON t1(j) DISTANCE_MEASURE=L2_SQUARED;
@@ -322,7 +325,10 @@ DROP TABLE t1;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL csqlvectorddls 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL csqlvectorddls < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 ALTER TABLE t1 MODIFY i INT;
 ALTER TABLE t1 DROP PRIMARY KEY;
 SHOW CREATE TABLE t1;
@@ -353,7 +359,10 @@ DROP TABLE t1;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL csqlvectorddls 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL csqlvectorddls < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 ALTER TABLE t1 MODIFY i INT;
 CREATE VECTOR INDEX t1_vector_index ON t1(j) DISTANCE_MEASURE=L2_SQUARED;
 SHOW CREATE TABLE t1;
@@ -448,7 +457,10 @@ DROP TABLE t2;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL csqlvectorddls 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL csqlvectorddls < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 CREATE VECTOR INDEX v3 ON t2(j) DISTANCE_MEASURE=L2_SQUARED;
 -- ERROR ER_VECTOR_FEATURE_UNSUPPORTED
 ALTER TABLE t2 MODIFY COLUMN i BIT(4);
@@ -569,7 +581,10 @@ DROP TABLE t2;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL csqlvectorddls 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL csqlvectorddls < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 CREATE VECTOR INDEX v7 ON t2(j) DISTANCE_MEASURE=L2_SQUARED;
 -- ERROR ER_VECTOR_FEATURE_UNSUPPORTED
 ALTER TABLE t2 MODIFY COLUMN i BINARY(15);
@@ -679,7 +694,10 @@ DROP TABLE t2;
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
---exec include/vector_data_generate.sh $table_name $dimensions $rows $deterministic | $MYSQL csqlvectorddls 2>&1
+--let $vector_data_table= $table_name
+--source include/vector_data_generate.inc
+--exec $MYSQL csqlvectorddls < "$vector_data_file" 2>&1
+--remove_file $vector_data_file
 INSERT INTO t2 VALUES (1001, string_to_vector('[3,4,5]'));
 CREATE VECTOR INDEX v10 ON t2(j) DISTANCE_MEASURE=L2_SQUARED;
 -- ERROR ER_VECTOR_INDEX_FEATURE_UNSUPPORTED

@@ -325,9 +325,6 @@ dberr_t scan_sub_table_recs(dict_table_t* table, trx_t* trx, size_t max_threads,
     goto close_sub_table_and_exit;
   }
 
-  max_threads = Parallel_reader::available_threads(max_threads, false);
-  // if no threads are available, use 1 thread for synchronous scan.
-  max_threads = max_threads <= 1 ? 2 : max_threads;
 
   DBUG_EXECUTE_IF(
       "dict_set_sub_table_clust_index_row_scan_corrupted",

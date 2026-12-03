@@ -48,7 +48,9 @@ Data dictionary interface */
 #include "dict0dict.h"
 #include "dict0mem.h"
 #include "dict0priv.h"
+#ifndef UNIV_HOTBACKUP
 #include "vector0dd.h"
+#endif /* !UNIV_HOTBACKUP */
 #include "sql/dd/impl/types/column_impl.h"
 #include "sql/dd/types/column_type_element.h"
 #ifndef UNIV_HOTBACKUP
