@@ -115,7 +115,7 @@
 #include "sql/sql_list.h"         // List_iterator_fast
 #include "sql/sql_planner.h"      // calculate_condition_filter
 #include "sql/sql_table.h"
-#include "sql/sql_test.h"         // print_where
+#include "sql/sql_test.h"  // print_where
 #include "sql/sql_tmp_table.h"
 #include "sql/system_variables.h"
 #include "sql/table.h"
