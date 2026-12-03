@@ -108,6 +108,9 @@ class UDT_Parameter : virtual public Entity_object {
   virtual enum_column_types data_type() const = 0;
   virtual void set_data_type(enum_column_types type) = 0;
 
+  virtual const String_type &data_type_utf8() const = 0;
+  virtual void set_data_type_utf8(const String_type &data_type_utf8) = 0;
+
   /////////////////////////////////////////////////////////////////////////
   // is_unsigned.
   /////////////////////////////////////////////////////////////////////////

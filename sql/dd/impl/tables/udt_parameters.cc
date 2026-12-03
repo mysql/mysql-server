@@ -29,6 +29,7 @@
 #include "mysql/strings/m_ctype.h"
 #include "sql/dd/impl/raw/object_keys.h"  // Parent_id_range_key
 #include "sql/dd/impl/raw/raw_record.h"
+#include "sql/dd/impl/tables/builtin_type_enum.h"
 #include "sql/dd/impl/tables/dd_properties.h"  // TARGET_DD_VERSION
 #include "sql/dd/impl/types/object_table_definition_impl.h"
 #include "sql/dd/impl/types/udt_parameter_impl.h"  // dd::UDT_Parameter_impl
@@ -65,6 +66,9 @@ UDT_Parameters::UDT_Parameters() {
 
   m_target_def.add_field(FIELD_IS_RESULT, "FIELD_IS_RESULT", "is_result BOOL");
 
+  m_target_def.add_field(FIELD_DATA_TYPE, "FIELD_DATA_TYPE",
+                         "data_type " MYSQL_TYPE_ENUM_STRING " NOT NULL");
+
   m_target_def.add_field(FIELD_IS_UNSIGNED, "FIELD_IS_UNSIGNED",
                          "is_unsigned BOOL");
   m_target_def.add_field(FIELD_CHAR_MAX_LENGTH, "FIELD_CHAR_MAX_LENGTH",
@@ -79,6 +83,10 @@ UDT_Parameters::UDT_Parameters() {
                          "datetime_precision INT UNSIGNED");
   m_target_def.add_field(FIELD_COLLATION_ID, "FIELD_COLLATION_ID",
                          "collation_id BIGINT UNSIGNED");
+
+  m_target_def.add_field(FIELD_DATA_TYPE_UTF8, "FIELD_DATA_TYPE_UTF8",
+                         "data_type_utf8 MEDIUMTEXT NOT NULL");
+
   m_target_def.add_field(FIELD_IS_EXPLICIT_COLLATION,
                          "FIELD_IS_EXPLICIT_COLLATION",
                          "is_explicit_collation BOOL");

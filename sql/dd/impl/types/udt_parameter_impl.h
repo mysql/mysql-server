@@ -110,6 +110,13 @@ class UDT_Parameter_impl : public Entity_object_impl, public UDT_Parameter {
   enum_column_types data_type() const override { return m_data_type; }
   void set_data_type(enum_column_types type) override { m_data_type = type; }
 
+  const String_type &data_type_utf8() const override {
+    return m_data_type_utf8;
+  }
+  void set_data_type_utf8(const String_type &data_type_utf8) override {
+    m_data_type_utf8 = data_type_utf8;
+  }
+
   /////////////////////////////////////////////////////////////////////////
   // is_unsigned.
   /////////////////////////////////////////////////////////////////////////
@@ -243,10 +250,10 @@ class UDT_Parameter_impl : public Entity_object_impl, public UDT_Parameter {
   // Fields
 
   Object_id m_method_id;
-  enum_column_types m_data_type;
   uint m_ordinal_position;
   enum_parameter_mode m_mode;
   bool m_is_result;
+  enum_column_types m_data_type;
 
   bool m_is_unsigned;
   size_t m_char_max_length;
@@ -258,6 +265,7 @@ class UDT_Parameter_impl : public Entity_object_impl, public UDT_Parameter {
   uint m_datetime_precision_null;
 
   Object_id m_collation_id;
+  String_type m_data_type_utf8;
   bool m_is_explicit_collation;
 
   ulonglong m_created;
