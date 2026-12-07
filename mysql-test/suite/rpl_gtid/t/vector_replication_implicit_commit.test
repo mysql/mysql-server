@@ -1,82 +1,123 @@
-# Test support for replication of Cloudsql Vector columns
-
+# DDL implicit commits and subsequent DML with autocommit OFF and ON.
 --source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
 --source include/rpl/init_source_replica.inc
-
+# IVF_AUX_TABLE
 --connection master
-
-# Initial data
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
---echo Initial Data inserted
-
-SELECT vector_to_string(j) FROM test.t1 WHERE i = 133;
-
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--source include/rpl/sync_to_replica.inc
+SET @old133=(SELECT HEX(j) FROM t1 WHERE i=133);
+--connection master
 SET AUTOCOMMIT=0;
 START TRANSACTION;
-DROP INDEX vec_index ON test.t1;
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=cosine;
-SET @new_embedding = string_to_vector('[7.0, 8.0, 9.0]') ;
-UPDATE t1 SET j = @new_embedding WHERE i = 133;
-
---echo # checking values on the slave before commit with implicit commit
+# DROP must commit this preceding DML even with autocommit disabled.
+UPDATE t1 SET j=STRING_TO_VECTOR('[5,6,7]') WHERE i=100;
+DROP INDEX vec_index_1 ON t1;
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=10);
+UPDATE t1 SET j=STRING_TO_VECTOR('[7,8,9]') WHERE i=133;
 --source include/rpl/sync_to_replica.inc
-SET @new_embedding = string_to_vector('[7.0, 8.0, 9.0]') ;
---let $assert_text= with implicit commit, vector values on slave doesn't change before commit
---let $assert_cond= [SELECT COUNT(*) FROM test.t1 WHERE i = 133 AND j = @new_embedding] = 0
+--echo # DDL committed preceding vector update
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[5,6,7]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=100;
+--let $assert_text=DDL committed preceding vector update
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1 AND
+  [SELECT @rpl_actual_vector IS NOT NULL] = 1 AND
+  "[SELECT @rpl_actual_vector]" = "[SELECT @rpl_expected_vector]";
 --source include/assert.inc
-
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
---let $rpl_connection_name = master
---source include/connection.inc
+--echo # Following update remains uncommitted with autocommit disabled
+SELECT COUNT(*),MIN(HEX(j)),@old133
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=133;
+--let $assert_text=Following update remains uncommitted with autocommit disabled
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1 AND
+  [SELECT @rpl_actual_vector IS NOT NULL] = 1 AND
+  "[SELECT @rpl_actual_vector]" = "[SELECT @rpl_expected_vector]";
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=COSINE
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--connection master
 COMMIT;
---let $assert_text= with implicit commit, vector values on master changes after commit
---let $assert_cond= [SELECT COUNT(*) FROM test.t1 WHERE i = 133 AND j = @new_embedding] = 1
---source include/assert.inc
-
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
---echo # checking values on the slave after commit with implicit commit
 --source include/rpl/sync_to_replica.inc
---let $assert_text= with implicit commit, vector values on slave changes after commit
---let $assert_cond= [SELECT COUNT(*) FROM test.t1 WHERE i = 133 AND j = @new_embedding] = 1
+--echo # Explicit commit publishes following vector update
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[7,8,9]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=133;
+--let $assert_text=Explicit commit publishes following vector update
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1 AND
+  [SELECT @rpl_actual_vector IS NOT NULL] = 1 AND
+  "[SELECT @rpl_actual_vector]" = "[SELECT @rpl_expected_vector]";
 --source include/assert.inc
-
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
---let $rpl_connection_name = master
---source include/connection.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=COSINE
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--connection master
 SET AUTOCOMMIT=1;
 START TRANSACTION;
-# Vector index DDLs happens immediately
-DROP INDEX vec_index ON test.t1;
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-SET @new_embedding_2 = string_to_vector('[8.0, 8.0, 8.0]');
-UPDATE t1 SET j = @new_embedding_2 WHERE i = 122;
-
---echo # checking values on the slave before commit with auto commit
+UPDATE t1 SET j=STRING_TO_VECTOR('[-5,-6,-7]') WHERE i=101;
+DROP INDEX vec_index_1 ON t1;
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+UPDATE t1 SET j=STRING_TO_VECTOR('[8,8,8]') WHERE i=122;
 --source include/rpl/sync_to_replica.inc
-SET @new_embedding_2 = string_to_vector('[8.0, 8.0, 8.0]');
---let $assert_text= with auto commit, vector values on master changes without commit
---let $assert_cond= [SELECT COUNT(*) FROM test.t1 WHERE i = 122 AND j = @new_embedding_2] = 1
+--echo # DDL committed preceding update from explicit transaction
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[-5,-6,-7]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=101;
+--let $assert_text=DDL committed preceding update from explicit transaction
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1 AND
+  [SELECT @rpl_actual_vector IS NOT NULL] = 1 AND
+  "[SELECT @rpl_actual_vector]" = "[SELECT @rpl_expected_vector]";
 --source include/assert.inc
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
---let $rpl_connection_name = master
---source include/connection.inc
-COMMIT;
+--echo # After DDL autocommit publishes subsequent update without COMMIT
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[8,8,8]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=122;
+--let $assert_text=After DDL autocommit publishes subsequent update without COMMIT
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1 AND
+  [SELECT @rpl_actual_vector IS NOT NULL] = 1 AND
+  "[SELECT @rpl_actual_vector]" = "[SELECT @rpl_expected_vector]";
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--connection master
+ROLLBACK;
 --source include/rpl/sync_to_replica.inc
---let $assert_text= with auto commit, vector values on slave changes without commit
---let $assert_cond= [SELECT COUNT(*) FROM test.t1 WHERE i = 122 AND j = @new_embedding_2] = 1
+--echo # Rollback cannot undo changes already committed by DDL or autocommit
+SELECT SUM(i=101 AND HEX(j)=HEX(STRING_TO_VECTOR('[-5,-6,-7]'))),
+       SUM(i=122 AND HEX(j)=HEX(STRING_TO_VECTOR('[8,8,8]')))
+INTO @rpl_id_101_vector_matches,@rpl_id_122_vector_matches
+FROM t1;
+--let $assert_text=Rollback cannot undo changes already committed by DDL or autocommit
+let $assert_cond=
+  [SELECT @rpl_id_101_vector_matches] = 1 AND
+  [SELECT @rpl_id_122_vector_matches] = 1;
 --source include/assert.inc
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
-
---let $rpl_connection_name = master
---source include/connection.inc
---echo # cleanup
-DROP TABLE test.t1;
-
+--connection master
+DROP TABLE t1;
+--source include/rpl/sync_to_replica.inc
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
 --source include/rpl/deinit.inc
+--enable_result_log
+--enable_query_log
+--echo Vector DDL implicit-commit checks passed.

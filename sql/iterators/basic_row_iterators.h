@@ -131,9 +131,8 @@ class IndexScanIterator final : public TableRowIterator {
 };
 
 /**
-  Perform a distance index scan along an index.
-  For now it is just like the IndexScanIterator, waiting for innodb
-  implementation of distance index scan functions
+  Perform a spatial distance scan or a bounded vector ANN scan. The handler
+  returns visible base rows without repeated vector proposals.
 */
 class IndexDistanceScanIterator final : public TableRowIterator {
  public:
@@ -144,8 +143,9 @@ class IndexDistanceScanIterator final : public TableRowIterator {
   //
   // "examined_rows", if not nullptr, is incremented for each successful Read().
   IndexDistanceScanIterator(THD *thd, TABLE *table, int idx,
-                            QUICK_RANGE *query_mbr, double expected_rows,
-                            ha_rows *examined_rows);
+                            QUICK_RANGE *query_range, double expected_rows,
+                            ha_rows *examined_rows, ha_rows vector_limit,
+                            bool vector_post_filtering);
 
  private:
   bool DoInit() override;
@@ -153,7 +153,12 @@ class IndexDistanceScanIterator final : public TableRowIterator {
 
   uchar *const m_record;
   const int m_idx;
-  QUICK_RANGE *m_query_mbr;
+  // The range carries either a spatial MBR or vector query bytes, as determined
+  // by m_idx. QUICK_RANGE owns neither payload; both live in the statement
+  // arena.
+  QUICK_RANGE *m_query_range;
+  const ha_rows m_vector_limit;
+  const bool m_vector_post_filtering;
   const double m_expected_rows;
   ha_rows *const m_examined_rows;
   bool m_first = true;

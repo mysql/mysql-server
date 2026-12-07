@@ -1,0 +1,60 @@
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE metric_binding(id INT PRIMARY KEY,v VECTOR(2),w VECTOR(5));
+INSERT INTO metric_binding
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,IF(i<=1024,TO_VECTOR('[100,0]'),TO_VECTOR('[1,1]')),
+IF(i<=1024,TO_VECTOR('[1,1,0,0,0]'),TO_VECTOR('[100,0,0,0,0]')) FROM seq;
+CREATE VECTOR INDEX vl2 ON metric_binding(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+CREATE VECTOR INDEX vcos ON metric_binding(v) USING IVF_AUX_TABLE(distance=COSINE,lists=2);
+CREATE VECTOR INDEX wl2 ON metric_binding(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM metric_binding FORCE INDEX(vl2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS vl2_plan_uses_ann;
+vl2_plan_uses_ann
+1
+include/assert.inc [vl2 metric binding query uses ANN]
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes WHERE table_name='test.metric_binding' AND index_name='vl2';
+SELECT COUNT(*),SUM(id>1024) INTO @n,@correct FROM
+(SELECT id FROM metric_binding FORCE INDEX(vl2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes WHERE table_name='test.metric_binding' AND index_name='vl2';
+SELECT 'vl2' AS index_name,@n AS candidate_count,@correct AS expected_metric_group_matches,
+(@after_queries>@before_queries) AS query_executed;
+index_name	candidate_count	expected_metric_group_matches	query_executed
+vl2	10	10	1
+include/assert.inc [vl2 returns the group appropriate for its own metric and column]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM metric_binding FORCE INDEX(vcos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0]'),COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS vcos_plan_uses_ann;
+vcos_plan_uses_ann
+1
+include/assert.inc [vcos metric binding query uses ANN]
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes WHERE table_name='test.metric_binding' AND index_name='vcos';
+SELECT COUNT(*),SUM(id<=1024) INTO @n,@correct FROM
+(SELECT id FROM metric_binding FORCE INDEX(vcos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0]'),COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes WHERE table_name='test.metric_binding' AND index_name='vcos';
+SELECT 'vcos' AS index_name,@n AS candidate_count,@correct AS expected_metric_group_matches,
+(@after_queries>@before_queries) AS query_executed;
+index_name	candidate_count	expected_metric_group_matches	query_executed
+vcos	10	10	1
+include/assert.inc [vcos returns the group appropriate for its own metric and column]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM metric_binding FORCE INDEX(wl2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,0,0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS wl2_plan_uses_ann;
+wl2_plan_uses_ann
+1
+include/assert.inc [wl2 metric binding query uses ANN]
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes WHERE table_name='test.metric_binding' AND index_name='wl2';
+SELECT COUNT(*),SUM(id<=1024) INTO @n,@correct FROM
+(SELECT id FROM metric_binding FORCE INDEX(wl2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,0,0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes WHERE table_name='test.metric_binding' AND index_name='wl2';
+SELECT 'wl2' AS index_name,@n AS candidate_count,@correct AS expected_metric_group_matches,
+(@after_queries>@before_queries) AS query_executed;
+index_name	candidate_count	expected_metric_group_matches	query_executed
+wl2	10	10	1
+include/assert.inc [wl2 returns the group appropriate for its own metric and column]
+DROP TABLE metric_binding;

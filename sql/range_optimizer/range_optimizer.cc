@@ -356,6 +356,12 @@ bool setup_range_optimizer_param(THD *thd, MEM_ROOT *return_mem_root,
         trace_idx_details.add("usable", false).add_alnum("cause", "fulltext");
         continue;  // ToDo: ft-keys in non-ft ranges, if possible   SerG
       }
+      if (key_info->flags & HA_VECTOR) {
+        // Vector keys are not orderable as generic key-byte ranges; exclude
+        // them from range optimizer key setup.
+        trace_idx_details.add("usable", false).add_alnum("cause", "vector");
+        continue;
+      }
 
       trace_idx_details.add("usable", true);
 

@@ -1,0 +1,107 @@
+--source include/have_innodb_16k.inc
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+--disable_result_log
+
+CALL mtr.add_suppression('IVF_AUX_TABLE (training|backfill) vector has 8 bytes; expected 12');
+CALL mtr.add_suppression('Failed to scan table and build index');
+CALL mtr.add_suppression('Failed to persist vector index: vi');
+CALL mtr.add_suppression('Failed building vector sub_table key');
+CALL mtr.add_suppression('Failed building sub_table, Vector index: building failed');
+# VECTOR(n) is a maximum in the common column type. A value shorter than n
+# is valid before indexing; IVF_AUX_TABLE must reject it without asserting.
+SET SESSION cte_max_recursion_depth=1100;
+CREATE TABLE t_tab_dim(id INT PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t_tab_dim
+ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1024)
+ SELECT i,TO_VECTOR('[1,2]') FROM n;
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+CREATE VECTOR INDEX vi ON t_tab_dim(v) USING IVF_AUX_TABLE(lists=1);
+--let $assert_text=Invalid training dimensions leave the base data intact
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*)=1024 AND MIN(OCTET_LENGTH(CAST(v AS BINARY)))=8 FROM t_tab_dim] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--let $assert_text=Failed training rolls back the logical index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t_tab_dim' AND index_name='vi'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--let $assert_text=Failed training rolls back the auxiliary table
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_tables WHERE name LIKE 'test/vector_index_%'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+UPDATE t_tab_dim SET v=TO_VECTOR('[1,2,3]');
+INSERT INTO t_tab_dim VALUES(2000,TO_VECTOR('[1,2]'));
+# Exercise the distinct backfill guard: a legitimate sampling strategy can
+# miss an invalid row. This hook only makes that omission deterministic.
+SET SESSION debug='+d,vector_tab_skip_mismatched_training_row';
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+CREATE VECTOR INDEX vi ON t_tab_dim(v) USING IVF_AUX_TABLE(lists=1);
+SET SESSION debug='-d,vector_tab_skip_mismatched_training_row';
+--let $assert_text=Failed backfill rolls back the logical index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t_tab_dim' AND index_name='vi'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--let $assert_text=Failed backfill rolls back the auxiliary table
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_tables WHERE name LIKE 'test/vector_index_%'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+DELETE FROM t_tab_dim WHERE id=2000;
+CREATE VECTOR INDEX vi ON t_tab_dim(v) USING IVF_AUX_TABLE(lists=1);
+# Foreground mutations already validate the new value at the backend boundary.
+--error ER_GET_ERRNO
+INSERT INTO t_tab_dim VALUES(2000,TO_VECTOR('[1,2]'));
+--error ER_GET_ERRNO
+UPDATE t_tab_dim SET v=TO_VECTOR('[1,2]') WHERE id=1;
+--let $assert_text=Rejected DML preserves the base row and population
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*)=1024 AND MIN(OCTET_LENGTH(CAST(v AS BINARY)))=12 AND MAX(id)=1024 FROM t_tab_dim] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+START TRANSACTION;
+UPDATE t_tab_dim SET id=3000 WHERE id=1;
+--error ER_GET_ERRNO
+INSERT INTO t_tab_dim VALUES(2001,TO_VECTOR('[9,9,9]')),
+                           (2002,TO_VECTOR('[1,2]'));
+--let $assert_text=Failed multi-row insert rolls back its good prefix but preserves earlier transaction work
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*)=1024 AND SUM(id=3000)=1 AND SUM(id IN (1,2001,2002))=0 FROM t_tab_dim] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--error ER_GET_ERRNO
+UPDATE t_tab_dim SET v=CASE WHEN id=2 THEN TO_VECTOR('[9,9,9]')
+                          ELSE TO_VECTOR('[1,2]') END
+ WHERE id IN (2,3) ORDER BY id;
+--let $assert_text=Failed multi-row update restores its already modified vector
+SELECT COUNT(*),SUM(CAST(v AS BINARY)=CAST(TO_VECTOR('[1,2,3]') AS BINARY))
+  INTO @target_rows,@matching_vectors FROM t_tab_dim WHERE id IN (2,3);
+let $assert_cond=
+  [SELECT @target_rows] = 2 AND [SELECT @matching_vectors] = 2;
+--source include/assert.inc
+ROLLBACK;
+--let $assert_text=Explicit rollback restores the earlier PK change
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*)=1024 AND MAX(id)=1024 AND MIN(id)=1 FROM t_tab_dim] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--let $check_message= query_get_value(CHECK TABLE t_tab_dim, Msg_text, 1)
+--let $assert_text=Rejected DML preserves the auxiliary index
+--let $assert_cond= "$check_message" = "OK"
+--source include/assert.inc
+DROP TABLE t_tab_dim;
+--enable_result_log
+--enable_query_log
+--echo # IVF_AUX_TABLE rejects mismatched dimensions during sampling, backfill and DML

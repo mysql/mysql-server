@@ -35,6 +35,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "buf0buf.h"
 #include "buf0dblwr.h"
+#include "buf0debug.h"
 #include "buf0flu.h"
 #include "buf0lru.h"
 #include "buf0rea.h"
@@ -62,6 +63,25 @@ inline page_no_t BUF_READ_AHEAD_RANDOM_THRESHOLD(const buf_pool_t *b) {
 read-ahead is not done: this is to prevent flooding the buffer pool with
 i/o-fixed buffer blocks */
 static constexpr uint32_t BUF_READ_AHEAD_PEND_LIMIT = 2;
+
+#ifdef UNIV_DEBUG
+thread_local buf_debug_read_observer *buf_debug_read_observer::current =
+    nullptr;
+buf_debug_read_observer::buf_debug_read_observer(callback fn, void *context)
+    : m_fn(fn), m_context(context), m_previous(current) {
+  ut_a(fn != nullptr);
+  current = this;
+}
+buf_debug_read_observer::~buf_debug_read_observer() {
+  ut_a(current == this);
+  current = m_previous;
+}
+void buf_debug_read_observer::note(const page_id_t &id) {
+  if (current) {
+    current->m_fn(current->m_context, id);
+  }
+}
+#endif
 
 ulint buf_read_page_low(dberr_t *err, bool sync, IORequest::Type type,
                         ulint mode, const page_id_t &page_id,
@@ -99,6 +119,8 @@ ulint buf_read_page_low(dberr_t *err, bool sync, IORequest::Type type,
   if (bpage == nullptr) {
     return (0);
   }
+
+  ut_d(buf_debug_read_observer::note(page_id));
 
   DBUG_PRINT("ib_buf",
              ("read page %u:%u size=%u unzip=%u,%s", (unsigned)page_id.space(),

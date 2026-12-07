@@ -660,6 +660,13 @@ void fseg_free_page(fseg_header_t *seg_header, space_id_t space_id,
     fseg_header_t *seg_header, /*!< in: segment header */
     space_id_t space_id,       /*!< in: space id */
     page_no_t page);           /*!< in: page offset */
+#ifdef UNIV_DEBUG
+/** Validate an exact, sorted set of allocated segment pages. Caller retains
+the segment header's X latch and excludes segment allocation/free. Takes native
+space/inode/descriptor protection in mtr; performs no allocation or writes. */
+bool fseg_validate_page_set(fseg_header_t *header, const page_no_t *pages,
+                            size_t count, mtr_t *mtr);
+#endif
 /** Frees part of a segment. This function can be used to free a segment
  by repeatedly calling this function in different mini-transactions.
  Doing the freeing in a single mini-transaction might result in

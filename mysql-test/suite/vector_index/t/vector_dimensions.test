@@ -1,5 +1,12 @@
 # Copyright 2026 Google LLC
-
+# Retain the original 1000 x 16000 deterministic dataset. Both the original
+# float vectors and their SQ8 postings exceed inline record capacity at 16 KiB.
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+# Keep only deterministic fixture generation quiet; the imported 1000-row
+# vector file is intentionally produced outside the MTR query/result log.
+--disable_query_log
+--disable_result_log
 --let $table_name=t1
 --let $dimensions=16000
 --let $rows=1000
@@ -8,63 +15,188 @@
 --source include/vector_data_generate.inc
 --exec $MYSQL test < "$vector_data_file" 2>&1
 --remove_file $vector_data_file
---echo Initial Data inserted
---disable_result_log
-SELECT i, vector_to_string(j) FROM t1 LIMIT 1;
+--enable_query_log
 --enable_result_log
-
-SELECT * FROM information_schema.innodb_vector_indexes;
-
---echo Create index
-CREATE VECTOR INDEX idx1 ON t1(j) DISTANCE_MEASURE=DOT_PRODUCT;
-SELECT * FROM information_schema.innodb_vector_indexes;
-
-SELECT vector_to_string(j) FROM t1 WHERE i = 1 INTO @temp;
-
---echo Make sure ANN works
-SELECT i FROM t1 WHERE i = 1 ORDER BY APPROX_DISTANCE(j, string_to_vector(@temp), 'distance_measure=dot_product') LIMIT 10;
-
---echo Delete from the table
-DELETE FROM t1 WHERE i = 1;
-
-SELECT i FROM t1 WHERE i = 1 ORDER BY APPROX_DISTANCE(j, string_to_vector(@temp), 'distance_measure=dot_product') LIMIT 10;
-
---echo Various distance measures
-SELECT i, cosine_distance(j, string_to_vector(@temp)) dist FROM t1 ORDER BY dist LIMIT 2;
-SELECT i, dot_product(j, string_to_vector(@temp)) dist FROM t1 ORDER BY dist LIMIT 2;
-SELECT i, l2_squared_distance(j, string_to_vector(@temp)) dist FROM t1 ORDER BY dist LIMIT 2;
-
---echo Insert NULL vector into table
-INSERT INTO t1 (i, j) VALUES (1, NULL);
-SELECT i FROM t1 WHERE j IS NULL;
-
---echo Various distance measures with NULL vector row
-SELECT i, cosine_distance(j, string_to_vector(@temp)) dist FROM t1 ORDER BY dist LIMIT 2;
-SELECT i, dot_product(j, string_to_vector(@temp)) dist FROM t1 ORDER BY dist LIMIT 2;
-SELECT i, l2_squared_distance(j, string_to_vector(@temp)) dist FROM t1 ORDER BY dist LIMIT 2;
-
---echo Alter embedding to be NULL
-UPDATE t1 SET j = NULL WHERE i = 10;
-SELECT i FROM t1 WHERE j IS NULL;
-
---echo Insert non-null value
-INSERT INTO t1 (i, j) VALUES (1001, string_to_vector(@temp));
-
---echo Confirm ANN still works after all the changes we've made
-SELECT COUNT(*) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector(@temp), 'distance_measure=dot_product') LIMIT 1;
-
---echo Drop Index
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_probes=10;
+SET SESSION vector_search_max_neighbors=1000;
+--let $assert_text=The complete high-dimensional fixture was loaded
+SELECT COUNT(*),
+       MIN(OCTET_LENGTH(CAST(j AS BINARY))),
+       MAX(OCTET_LENGTH(CAST(j AS BINARY))) FROM t1
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1000 AND
+  [SELECT @assert_count_2] = 64000 AND
+  [SELECT @assert_count_3] = 64000;
+SELECT COUNT(*) AS loaded_rows,
+       MIN(OCTET_LENGTH(CAST(j AS BINARY))) AS min_vector_bytes,
+       MAX(OCTET_LENGTH(CAST(j AS BINARY))) AS max_vector_bytes FROM t1;
+--source include/assert.inc
+CREATE VECTOR INDEX idx1 ON t1(j) USING IVF_AUX_TABLE(distance=DOT,lists=10);
+--let $assert_text=The loaded partitioner has the expected dimensions and leaves
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name='test.t1' AND index_name='idx1' AND dimension=16000 AND num_leaves=10 AND dist_measure='DOT' AND state='INDEX_READY_TO_USE'] = 1;
+SELECT dimension,num_leaves,dist_measure,state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.t1' AND index_name='idx1';
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+SELECT j INTO @q FROM t1 WHERE i=1;
+# Exercise the string conversion roundtrip without dumping 16000 coordinates.
+--let $assert_text=High-dimensional vector text roundtrip preserves its bytes
+let $assert_cond=
+  [SELECT COALESCE(CAST(STRING_TO_VECTOR(VECTOR_TO_STRING(@q)) AS BINARY)=CAST(@q AS BINARY),0)] = 1;
+SELECT CAST(STRING_TO_VECTOR(VECTOR_TO_STRING(@q)) AS BINARY)=CAST(@q AS BINARY) AS text_roundtrip_matches;
+--source include/assert.inc
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(idx1)
+ WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text=High-dimensional search uses the IVF_AUX_TABLE distance scan
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=The external SQ8 postings produce ten distinct candidates
+SELECT COUNT(*),
+       COUNT(DISTINCT i) FROM (SELECT i FROM t1 FORCE INDEX(idx1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 10 AND
+  [SELECT @assert_count_2] = 10;
+--source include/assert.inc
+# The candidate budget and probes cover the population. This allows assertions
+# on deletion and NULL handling without assuming an SQ8 tie's candidate order.
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(idx1)
+ WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 1000 ROWS ONLY;
+--let $assert_text=Population checks still use the vector index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=All 1000 non-NULL postings are initially visible
+SELECT COUNT(*),
+       COUNT(DISTINCT i) FROM (SELECT i FROM t1 FORCE INDEX(idx1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1000 AND
+  [SELECT @assert_count_2] = 1000;
+--source include/assert.inc
+DELETE FROM t1 WHERE i=1;
+--let $assert_text=Deleted external posting is absent from ANN output
+SELECT COUNT(*),
+       SUM(i=1) FROM (SELECT i FROM t1 FORCE INDEX(idx1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 999 AND
+  [SELECT @assert_count_2] = 0;
+--source include/assert.inc
+# Row 2 differs from q by +1 in each of 16000 dimensions. Common EUCLIDEAN means
+# Euclidean distance, not the removed L2_SQUARED_DISTANCE spelling. DOT
+# is negative dot for ascending ORDER BY. Use tolerance for accumulation.
+--let $assert_text=Exact EUCLIDEAN and dot metrics agree with the fixture's arithmetic
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT ABS(VECTOR_DISTANCE(j,@q,EUCLIDEAN)-SQRT(16000))<0.00001 AND ABS(VECTOR_DISTANCE(j,@q,DOT)+(16000.0*16001*32001/6+16000.0*16001/2))<20000000 FROM t1 WHERE i=2] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=Exact cosine distance of an identical high-dimensional vector is zero within tolerance
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT ABS(VECTOR_DISTANCE(@q,@q,COSINE))] < 0.00001;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+# Restore whole-table exact ranking, independently of quantized ANN selection.
+# Row i has coordinates i..i+15999; q is row 1. After deleting row 1, cosine
+# and EUCLIDEAN rank 2 then 3; negative dot ranks 1000 then 999. Compare IDs rather
+# than platform-sensitive floating-point renderings of the distances.
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+--let $assert_text=High-dimensional exact ranking does not use an ANN index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--enable_result_log
+--echo # Exact top two: cosine, negative dot product, Euclidean EUCLIDEAN
+SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,COSINE),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+--disable_result_log
+INSERT INTO t1(i,j) VALUES(1,NULL);
+--let $assert_text=All three exact metrics propagate SQL NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(j,@q,EUCLIDEAN) IS NULL AND VECTOR_DISTANCE(j,@q,COSINE) IS NULL AND VECTOR_DISTANCE(j,@q,DOT) IS NULL FROM t1 WHERE i=1] = 1;
+SELECT VECTOR_DISTANCE(j,@q,EUCLIDEAN) IS NULL AS euclidean_is_null,
+       VECTOR_DISTANCE(j,@q,COSINE) IS NULL AS cosine_is_null,
+       VECTOR_DISTANCE(j,@q,DOT) IS NULL AS dot_is_null FROM t1 WHERE i=1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--enable_result_log
+--echo # Exact top two with NULL first: cosine, negative dot product, Euclidean EUCLIDEAN
+SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,COSINE),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+SELECT i FROM t1 FORCE INDEX(PRIMARY)
+ ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN),i FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+--disable_result_log
+UPDATE t1 SET j=NULL WHERE i=10;
+--let $assert_text=The two NULL base rows remain accessible
+SELECT COUNT(*),
+       SUM(i) FROM t1 WHERE j IS NULL
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 2 AND
+  [SELECT @assert_count_2] = 11;
+SELECT COUNT(*) AS null_vector_rows,SUM(i) AS null_vector_id_sum FROM t1 WHERE j IS NULL;
+--source include/assert.inc
+INSERT INTO t1(i,j) VALUES(1001,@q);
+--let $assert_text=ANN excludes NULL postings and includes the newly inserted external vector
+SELECT COUNT(*),
+       COUNT(DISTINCT i),
+       SUM(i IN (1,10)),
+       SUM(i=1001) FROM (SELECT i FROM t1 FORCE INDEX(idx1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,DOT),i FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2,@assert_count_3,@assert_count_4;
+let $assert_cond=
+  [SELECT @assert_count_1] = 999 AND
+  [SELECT @assert_count_2] = 999 AND
+  [SELECT @assert_count_3] = 0 AND
+  [SELECT @assert_count_4] = 1;
+--source include/assert.inc
 DROP INDEX idx1 ON t1;
-SELECT * FROM information_schema.innodb_vector_indexes;
-
---error ER_VECTOR_NOT_SUPPORTED_DIMENSIONS
-CREATE TABLE t2(i INT PRIMARY KEY, j VECTOR(0) USING VARBINARY);
-
---error 1064
-CREATE TABLE t2(i INT PRIMARY KEY, j VECTOR(-1) USING VARBINARY);
-
+--let $assert_text=Dropping the high-dimensional index removes its runtime entry
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name='test.t1'] = 0;
+SELECT COUNT(*) AS remaining_vector_index_rows FROM information_schema.innodb_vector_indexes WHERE table_name='test.t1';
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+# The common VECTOR(n) type permits a
+# zero-width column without an index. The old Google-only minimum is gone.
+CREATE TABLE t2(i INT PRIMARY KEY, j VECTOR(0));
+DROP TABLE t2;
+--error ER_PARSE_ERROR
+CREATE TABLE t2(i INT PRIMARY KEY, j VECTOR(-1));
 --error ER_EXCEEDS_VECTOR_MAX_DIMENSIONS
-CREATE TABLE t2(i INT PRIMARY KEY, j VECTOR(16384) USING VARBINARY);
-
-#Cleanup
+CREATE TABLE t2(i INT PRIMARY KEY, j VECTOR(16384));
 DROP TABLE t1;
+--enable_result_log
+--enable_query_log
+--echo # 16000-dimensional ANN, external postings, exact metrics and NULL/DML behavior verified

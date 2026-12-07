@@ -131,6 +131,7 @@ SET(TESTS
   mem_root_array
   mem_root_deque
   mutex_lock
+  mysqldump_vector
   my_alloc
   my_bitmap
   my_char_traits
@@ -192,6 +193,7 @@ LIST(TRANSFORM TESTS APPEND "-t.cc" OUTPUT_VARIABLE ALL_SMALL_TESTS)
 
 # Add tests (link them with gunit/gmock libraries and the server libraries)
 SET(SERVER_TESTS
+  vector_distance
   authentication_policy
   bgc_ticket_manager
   character_set_deprecation

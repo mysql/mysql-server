@@ -1,0 +1,58 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+# A rejected vector access path must not evaluate an otherwise unused query
+# expression. Real evaluation errors must still be reported.
+
+--disable_result_log
+CREATE TABLE candidate_vectors(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO candidate_vectors WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX tab_index ON candidate_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET SESSION vector_search_probes=4,
+  vector_search_max_expansion_postings=0;
+--let $index_name=tab_index
+eval EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM candidate_vectors FORCE INDEX($index_name) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+--let $assert_text=Valid compatible query retains the vector plan
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+DELETE FROM candidate_vectors;
+
+--let $population=0
+while ($population < 2) {
+  if ($population) {
+    INSERT INTO candidate_vectors VALUES(1,TO_VECTOR('[1,2,3]'));
+  }
+  --let $index_name=tab_index
+  eval SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX($index_name) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+  --let $assert_text=Metric mismatch preserves empty exact evaluation
+  --let $assert_cond= [SELECT @n=0] = 1
+  --source include/assert.inc
+  eval SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX($index_name) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) DESC FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+  --let $assert_text=Descending order preserves empty exact evaluation
+  --let $assert_cond= [SELECT @n=0] = 1
+  --source include/assert.inc
+  eval SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX($index_name) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) OFFSET 1 ROWS FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+  --let $assert_text=OFFSET preserves empty exact evaluation
+  --let $assert_cond= [SELECT @n=0] = 1
+  --source include/assert.inc
+  SET SESSION transaction_isolation='READ-UNCOMMITTED';
+  eval SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX($index_name) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+  --let $assert_text=Unsupported scan isolation preserves empty exact evaluation
+  --let $assert_cond= [SELECT @n=0] = 1
+  --source include/assert.inc
+  SET SESSION transaction_isolation='REPEATABLE-READ';
+  if ($population) {
+    --error ER_TO_VECTOR_CONVERSION
+    eval SELECT id FROM candidate_vectors FORCE INDEX($index_name) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+    --error ER_TO_VECTOR_CONVERSION
+    eval SELECT id FROM candidate_vectors FORCE INDEX($index_name) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) DESC FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+    --error ER_TO_VECTOR_CONVERSION
+    eval SELECT id FROM candidate_vectors FORCE INDEX($index_name) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+  }
+  --inc $population
+}
+DROP TABLE candidate_vectors;
+--enable_result_log
+--enable_query_log
+--echo Rejected vector candidates preserve scalar evaluation and real errors.

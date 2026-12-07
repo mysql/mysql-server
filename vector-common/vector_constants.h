@@ -25,15 +25,33 @@
 
 #include <stdint.h>
 
+enum class Vector_distance_metric {
+  INVALID_METRIC,
+  EUCLIDEAN,
+  EUCLIDEAN_SQUARED,
+  MANHATTAN,
+  COSINE,
+  DOT,
+  HAMMING
+};
+
 namespace vector_constants {
 // maximum dimensions in a vector column
 constexpr unsigned int max_dimensions = 16383;
 }  // namespace vector_constants
 
-static inline uint32_t get_dimensions(const uint32_t length,
-                                      const uint32_t precision) {
-  if (length == 0 || (length % precision > 0)) {
-    return UINT32_MAX;
+/**
+  Return number of dimensions of a vector, given size of vector and size of elt
+
+  @param length    size of vector in number of bytes
+  @param precision size of element of vector
+
+  @returns > 0: Number of dimensions
+           = 0: Invalid vector, zero-sized or not an integral no. of elements
+*/
+inline uint32_t dimensions(const uint32_t length, const uint32_t precision) {
+  if (length == 0 || (length % precision != 0)) {
+    return 0;
   }
   return length / precision;
 }

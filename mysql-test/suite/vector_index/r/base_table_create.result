@@ -1,7 +1,7 @@
 use test;
-CREATE VECTOR INDEX vec_index ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product NUM_LEAVES=10;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8,lists=10);
 CREATE TABLE t2 LIKE t1;
-ERROR HY000: Creation of vector index is not supported during CREATE TABLE statement
+ERROR 42000: This version of MySQL doesn't yet support 'untrained IVF_AUX_TABLE creation; populate the table before CREATE INDEX'
 CREATE TABLE t2 AS SELECT * FROM t1;
 SHOW CREATE TABLE t2;
 Table	Create Table

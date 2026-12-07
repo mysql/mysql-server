@@ -1,168 +1,512 @@
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,skip_dd_table_access_check';
 call mtr.add_suppression("vector_index operation unsuccessful: base table size 0 is smaller than 1000");
 call mtr.add_suppression("Failed to train vector index: not enough data points");
-SET SESSION debug='+d,skip_dd_table_access_check';
-CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-SELECT i, vector_to_string(j) from t1 LIMIT 4;
-i	vector_to_string(j)
-1	[1.00000e+00,2.00000e+00,3.00000e+00]
-2	[2.00000e+00,3.00000e+00,4.00000e+00]
-3	[3.00000e+00,4.00000e+00,5.00000e+00]
-4	[4.00000e+00,5.00000e+00,6.00000e+00]
-SELECT i, vector_to_string(j) from t1 FORCE INDEX(t1_j) LIMIT 4;
-i	vector_to_string(j)
-1	[1.00000e+00,2.00000e+00,3.00000e+00]
-2	[2.00000e+00,3.00000e+00,4.00000e+00]
-3	[3.00000e+00,4.00000e+00,5.00000e+00]
-4	[4.00000e+00,5.00000e+00,6.00000e+00]
-SELECT name, type, algorithm, options FROM mysql.indexes WHERE NAME LIKE '%t1%';
-name	type	algorithm	options
-t1_j	MULTIPLE	SE_SPECIFIC	flags=0;gcp_distance_measure=L2_SQUARED;gcp_idx_algorithm=TREE;gcp_num_partitions=10;gcp_quantizer=SQ8;gcp_version=1;
-SELECT name, type FROM information_schema.innodb_indexes WHERE NAME LIKE '%t1%';
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3));
+INSERT INTO t1(j) WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
 name	type
 t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=L2_SQUARED;gcp_idx_algorithm=TREE;gcp_num_partitions=10;gcp_quantizer=SQ8;gcp_version=1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10,encoding=SQ8,distance=EUCLIDEAN);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j ON t1(j) DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=UNSPECIFIED;gcp_version=1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=DOT);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+DOT	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=SQ8;gcp_version=1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+DOT	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j ON t1(j) DISTANCE_MEASURE=COSINE;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=COSINE;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=UNSPECIFIED;gcp_version=1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=COSINE);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+COSINE	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j ON t1(j) DISTANCE_MEASURE=DOT_PRODUCT;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=UNSPECIFIED;gcp_version=1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j ON t1(j);
-ERROR HY000: Operation Create Index failed with error, Reason: Distance measure must be specified for VECTOR keys.
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) DISTANCE_MEASURE=dot_product quantizer=sq8;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=SQ8;gcp_version=1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=dot,encoding=sq8);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+DOT	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=AH DISTANCE_MEASURE=dot_product;
-ERROR HY000: Unknown vector index option value AH for option quantizer
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=ah DISTANCE_MEASURE=dot_product;
-ERROR HY000: Unknown vector index option value ah for option quantizer
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=BRUTE_FORCE DISTANCE_MEASURE=dot_product;
-ERROR HY000: Unknown vector index option value BRUTE_FORCE for option quantizer
-CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=dummy DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-ERROR HY000: Unknown vector index option value dummy for option quantizer
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=dummy NUM_LEAVES=10;
-ERROR HY000: Unknown vector index option value dummy for option distance_measure
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) NUM_LEAVES=-1 DISTANCE_MEASURE=dot_product;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '-1 DISTANCE_MEASURE=dot_product' at line 1
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) NUM_LEAVES=0 DISTANCE_MEASURE=dot_product;
-ERROR HY000: Number of leaves specified for the vector index should be greater than 0
-CREATE VECTOR INDEX t1_j USING BTREE ON t1(j) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Feature not supported with vector columns, Only TREE algorithm is supported for VECTOR keys.
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance="euclidean",encoding="sq8",lists=0);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=AH);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=ah);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=BRUTE_FORCE);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=dummy,distance=EUCLIDEAN,lists=10);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=dummy,lists=10);
+ERROR HY000: Incorrect usage of vector index option and unknown distance
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=-1);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '-1)' at line 1
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=2147483648);
+ERROR HY000: Incorrect usage of USING IVF_AUX_TABLE and lists exceeds INT_MAX
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists="10");
+ERROR HY000: Incorrect usage of vector index option and lists requires an integer
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=123);
+ERROR HY000: Incorrect usage of vector index option and distance requires a name
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10,LISTS=11);
+ERROR HY000: Incorrect usage of vector index option and duplicate lists
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(algorithm=ivf);
+ERROR HY000: Incorrect usage of vector index option and unknown option name
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(unknown_option=1);
+ERROR HY000: Incorrect usage of vector index option and unknown option name
+CREATE VECTOR INDEX t1_j ON t1(j) USING unknown_backend(lists=10);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'unknown_backend(lists=10)' at line 1
+CREATE VECTOR INDEX t1_j ON t1(i) USING IVF_AUX_TABLE(lists=10);
+ERROR 42000: The used storage engine can't index column 'i'
+CREATE VECTOR INDEX t1_j ON t1(j,i) USING IVF_AUX_TABLE(lists=10);
+ERROR 42000: Too many key parts specified; max 1 parts allowed
+CREATE VECTOR INDEX t1_j ON t1(j(2)) USING IVF_AUX_TABLE(lists=10);
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE VECTOR INDEX t1_j ON t1(j DESC) USING IVF_AUX_TABLE(lists=10);
+ERROR HY000: Incorrect usage of vector index and explicit index order
+include/assert.inc [Rejected definitions leave no logical vector index]
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 ERROR 42000: Duplicate key name 't1_j'
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=L2_SQUARED;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=SQ8;gcp_version=1;
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
 DROP INDEX t1_j ON t1;
-CREATE VECTOR INDEX t1_i ON t1(i) USING TREE DISTANCE_MEASURE=dot_product;
-ERROR HY000: Column 'i' cannot be part of Vector index. Please use a vector column instead.
-CREATE VECTOR INDEX t1_i ON t1(i) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Column 'i' cannot be part of Vector index. Please use a vector column instead.
-CREATE INDEX t1_j USING TREE ON t1(j);
-ERROR HY000: Feature not supported with vector columns, TREE algorithm is only supported for VECTOR keys.
-CREATE INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10' at line 1
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10,encoding=SQ8,distance=EUCLIDEAN);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=DOT);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+DOT	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+DOT	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=COSINE);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+COSINE	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=dot,encoding=sq8);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+DOT	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance="euclidean",encoding="sq8",lists=0);
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+include/assert.inc [Ordinary table access with a vector index retains all rows]
+include/assert.inc [FORCE INDEX without ANN remains a valid ordinary query]
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=AH);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=ah);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=BRUTE_FORCE);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=dummy,distance=EUCLIDEAN,lists=10);
+ERROR HY000: Incorrect usage of vector index option and unknown encoding
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=dummy,lists=10);
+ERROR HY000: Incorrect usage of vector index option and unknown distance
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=-1);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '-1)' at line 1
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=2147483648);
+ERROR HY000: Incorrect usage of USING IVF_AUX_TABLE and lists exceeds INT_MAX
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists="10");
+ERROR HY000: Incorrect usage of vector index option and lists requires an integer
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=123);
+ERROR HY000: Incorrect usage of vector index option and distance requires a name
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10,LISTS=11);
+ERROR HY000: Incorrect usage of vector index option and duplicate lists
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(algorithm=ivf);
+ERROR HY000: Incorrect usage of vector index option and unknown option name
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(unknown_option=1);
+ERROR HY000: Incorrect usage of vector index option and unknown option name
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING unknown_backend(lists=10);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'unknown_backend(lists=10)' at line 1
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(i) USING IVF_AUX_TABLE(lists=10);
+ERROR 42000: The used storage engine can't index column 'i'
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j,i) USING IVF_AUX_TABLE(lists=10);
+ERROR 42000: Too many key parts specified; max 1 parts allowed
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j(2)) USING IVF_AUX_TABLE(lists=10);
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j DESC) USING IVF_AUX_TABLE(lists=10);
+ERROR HY000: Incorrect usage of vector index and explicit index order
+include/assert.inc [Rejected definitions leave no logical vector index]
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: Duplicate key name 't1_j'
+SELECT GET_DD_PROPERTY_KEY_VALUE(options,'distance') AS distance,
+GET_DD_PROPERTY_KEY_VALUE(options,'encoding') AS encoding,
+GET_DD_PROPERTY_KEY_VALUE(options,'lists') AS lists,
+GET_DD_PROPERTY_KEY_VALUE(options,'distance') IS NOT NULL
+AND GET_DD_PROPERTY_KEY_VALUE(options,'encoding')='SQ8'
+         AND GET_DD_PROPERTY_KEY_VALUE(options,'lists')>0 AS logical_options_valid
+FROM mysql.indexes WHERE name='t1_j';
+distance	encoding	lists	logical_options_valid
+EUCLIDEAN	SQ8	10	1
+include/assert.inc [IVF_AUX_TABLE DD options describe the effective model without private copies]
+SELECT name,type FROM information_schema.innodb_indexes WHERE name='t1_j';
+name	type
+t1_j	1024
+include/assert.inc [Logical index uses DICT_VECTOR with a nonunique DD descriptor]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j';
+index_name	state
+t1_j	INDEX_READY_TO_USE
+include/assert.inc [Published IVF_AUX_TABLE index is ready]
+ALTER TABLE t1 DROP INDEX t1_j;
+CREATE VECTOR INDEX t1_j USING IVF_AUX_TABLE(lists=10) ON t1(j);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'USING IVF_AUX_TABLE(lists=10) ON t1(j)' at line 1
+CREATE VECTOR INDEX t1_j ON t1(j);
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
 CREATE INDEX t1_j ON t1(j) QUANTIZER=SQ8;
 ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'QUANTIZER=SQ8' at line 1
-CREATE INDEX t1_j ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'DISTANCE_MEASURE=l2_squared' at line 1
-CREATE INDEX t1_j ON t1(j) NUM_LEAVES=10;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'NUM_LEAVES=10' at line 1
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=L2_SQUARED;gcp_idx_algorithm=TREE;gcp_num_partitions=10;gcp_quantizer=SQ8;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=UNSPECIFIED;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=SQ8;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) DISTANCE_MEASURE=COSINE;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=COSINE;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=UNSPECIFIED;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) DISTANCE_MEASURE=DOT_PRODUCT;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=UNSPECIFIED;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j);
-ERROR HY000: Operation Create Index failed with error, Reason: Distance measure must be specified for VECTOR keys.
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE DISTANCE_MEASURE=dot_product quantizer=sq8;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=DOT_PRODUCT;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=SQ8;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=AH DISTANCE_MEASURE=dot_product;
-ERROR HY000: Unknown vector index option value AH for option quantizer
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=ah DISTANCE_MEASURE=dot_product;
-ERROR HY000: Unknown vector index option value ah for option quantizer
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=BRUTE_FORCE DISTANCE_MEASURE=dot_product;
-ERROR HY000: Unknown vector index option value BRUTE_FORCE for option quantizer
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=dummy DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-ERROR HY000: Unknown vector index option value dummy for option quantizer
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE DISTANCE_MEASURE=dummy NUM_LEAVES=10;
-ERROR HY000: Unknown vector index option value dummy for option distance_measure
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE NUM_LEAVES=-1 DISTANCE_MEASURE=dot_product;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '-1 DISTANCE_MEASURE=dot_product' at line 1
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE NUM_LEAVES=0 DISTANCE_MEASURE=dot_product;
-ERROR HY000: Number of leaves specified for the vector index should be greater than 0
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING BTREE DISTANCE_MEASURE=dot_product;
-ERROR HY000: Feature not supported with vector columns, Only TREE algorithm is supported for VECTOR keys.
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-ERROR 42000: Duplicate key name 't1_j'
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-OPTIONS
-flags=0;gcp_distance_measure=L2_SQUARED;gcp_idx_algorithm=TREE;gcp_num_partitions=0;gcp_quantizer=SQ8;gcp_version=1;
-ALTER TABLE t1 DROP INDEX t1_j;
-ALTER TABLE t1 ADD VECTOR INDEX t1_i(i) USING TREE DISTANCE_MEASURE=dot_product;
-ERROR HY000: Column 'i' cannot be part of Vector index. Please use a vector column instead.
-ALTER TABLE t1 ADD VECTOR INDEX t1_i(i) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Column 'i' cannot be part of Vector index. Please use a vector column instead.
-ALTER TABLE t1 ADD INDEX t1_j(j) USING TREE;
-ERROR HY000: Feature not supported with vector columns, TREE algorithm is only supported for VECTOR keys.
-ALTER TABLE t1 ADD INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10' at line 1
-ALTER TABLE t1 ADD INDEX t1_j(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared' at line 1
 ALTER TABLE t1 ADD INDEX t1_j(j) DISTANCE_MEASURE=l2_squared;
 ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'DISTANCE_MEASURE=l2_squared' at line 1
-ALTER TABLE t1 ADD INDEX t1_j(j) NUM_LEAVES=10 DISTANCE_MEASURE=l2_squared;
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'NUM_LEAVES=10 DISTANCE_MEASURE=l2_squared' at line 1
+CREATE INDEX t1_j ON t1(j);
+ERROR HY000: Non-scalar (e.g., vector) column 'j' cannot be used as key.
+ALTER TABLE t1 ADD INDEX t1_j(j);
+ERROR HY000: Non-scalar (e.g., vector) column 'j' cannot be used as key.
 DROP TABLE t1;
-CREATE TABLE t1 (i INT NOT NULL AUTO_INCREMENT PRIMARY KEY, j VECTOR(3) USING VARBINARY, VECTOR KEY t1_j (j));
-ERROR HY000: Creation of vector index is not supported during CREATE TABLE statement
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY);
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-ERROR HY000: CREATE VECTOR INDEX failed with error from storage engine: Vector index: Not enough data to train. The number of non-NULL embedding rows must be at least 1000 or the value of num_leaves (if specified), whichever is greater.
+CREATE TABLE t1(i INT PRIMARY KEY, j VECTOR(3),
+VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10));
+ERROR 42000: This version of MySQL doesn't yet support 'untrained IVF_AUX_TABLE creation; populate the table before CREATE INDEX'
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3));
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+ERROR HY000: CREATE VECTOR INDEX failed with error from storage engine: Vector index: Not enough data to train. The number of non-NULL embedding rows must be at least 1000 or the value of lists (if specified), whichever is greater.
 DROP TABLE t1;
+include/assert.inc [Final cleanup leaves no named index or runtime registration]
+CREATE TABLE t1(i INT PRIMARY KEY, raw VARCHAR(64),
+j VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL);
+INSERT INTO t1 VALUES(1,'[1,2,3]',DEFAULT);
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: 'Vector index on virtual generated column' is not supported for generated columns.
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: 'Vector index on virtual generated column' is not supported for generated columns.
+CREATE TABLE t_virtual_inline(i INT PRIMARY KEY, raw VARCHAR(64),
+j VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL,
+VECTOR INDEX vi(j) USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: 'Vector index on virtual generated column' is not supported for generated columns.
+SET @recreated_distance=(SELECT VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FROM t1 WHERE i=1);
+include/assert.inc [Rejected auxiliary vector keys preserve generated values]
+include/assert.inc [Rejected virtual keys publish neither index nor runtime registration]
+DROP TABLE t1;
+SET SESSION debug=@saved_debug;
+# Common IVF_AUX_TABLE CREATE/ALTER grammar, normalized DD, rejection and cleanup verified

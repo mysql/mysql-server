@@ -1,0 +1,3 @@
+--maximum-vector-search-probes=1
+--maximum-vector-search-max-neighbors=10
+--maximum-vector-search-max-expansion-postings=2

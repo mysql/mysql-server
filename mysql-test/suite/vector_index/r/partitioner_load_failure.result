@@ -1,0 +1,15 @@
+CALL mtr.add_suppression("Failed to reload vector index");
+CALL mtr.add_suppression("Vector index marked corrupted");
+CREATE TABLE load_failure(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO load_failure WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM seq;
+CREATE VECTOR INDEX vi ON load_failure(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+# restart
+include/assert.inc [An interrupted reload releases its memory reservation]
+include/assert.inc [A rejected partitioner releases its memory reservation]
+include/assert.inc [Failed partitioner reconstruction marks the index unusable]
+include/assert.inc [Base rows remain readable without the broken index]
+include/assert.inc [Dropping the failed index does not release the reservation twice]
+Rejected partitioner load is handled without publishing a ready runtime.

@@ -1,0 +1,79 @@
+# Common vector control: scope, range, inheritance and statement hints.
+SET @saved_global=@@global.vector_search_probes, @saved_session=@@session.vector_search_probes, @saved_mode=@@sql_mode;
+SET SESSION sql_mode='STRICT_ALL_TABLES';
+SET GLOBAL vector_search_probes=DEFAULT;
+SET SESSION vector_search_probes=DEFAULT;
+--let $assert_text=Default matches the declared control default
+let $assert_cond=
+  [SELECT @@global.vector_search_probes] = 0 AND
+  [SELECT @@session.vector_search_probes] = 0;
+--source include/assert.inc
+SET SESSION vector_search_probes=0;
+--let $assert_text=Boundary or interior value is accepted exactly
+let $assert_cond=
+  [SELECT @@session.vector_search_probes] = 0 AND
+  [SELECT @@local.vector_search_probes] = 0;
+--source include/assert.inc
+SET SESSION vector_search_probes=17;
+--let $assert_text=Boundary or interior value is accepted exactly
+let $assert_cond=
+  [SELECT @@session.vector_search_probes] = 17 AND
+  [SELECT @@local.vector_search_probes] = 17;
+--source include/assert.inc
+SET SESSION vector_search_probes=4294967295;
+--let $assert_text=Boundary or interior value is accepted exactly
+let $assert_cond=
+  [SELECT @@session.vector_search_probes] = 4294967295 AND
+  [SELECT @@local.vector_search_probes] = 4294967295;
+--source include/assert.inc
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_probes=-1;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_probes=4294967296;
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_probes='invalid';
+--let $assert_text=Rejected assignments preserve the prior value
+--let $assert_cond= [SELECT @@session.vector_search_probes] = 4294967295
+--source include/assert.inc
+SET GLOBAL vector_search_probes=23;
+--let $assert_text=Global update leaves the existing session unchanged
+let $assert_cond=
+  [SELECT @@session.vector_search_probes] = 4294967295 AND
+  [SELECT @@global.vector_search_probes] = 23;
+--source include/assert.inc
+connect (fresh,localhost,root,,test);
+--let $assert_text=New session inherits the global value
+--let $assert_cond= [SELECT @@session.vector_search_probes] = 23
+--source include/assert.inc
+disconnect fresh;
+connection default;
+SELECT /*+ SET_VAR(vector_search_probes=7) */ @@session.vector_search_probes INTO @hint_value;
+--let $assert_text=Statement hint takes effect and is then restored
+let $assert_cond=
+  [SELECT @hint_value] = 7 AND
+  [SELECT @@session.vector_search_probes] = 4294967295;
+--source include/assert.inc
+--echo # Performance schema exposes the current value
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_probes';
+--let $assert_text=Performance schema exposes the current value
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "23";
+--source include/assert.inc
+--echo # Performance schema exposes the current value
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='vector_search_probes';
+--let $assert_text=Performance schema exposes the current value
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "4294967295";
+--source include/assert.inc
+SET GLOBAL vector_search_probes=@saved_global;
+SET SESSION vector_search_probes=@saved_session;
+SET SESSION sql_mode=@saved_mode;
+--echo vector_search_probes_basic checks passed.

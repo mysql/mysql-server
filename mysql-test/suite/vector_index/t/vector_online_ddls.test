@@ -1,18 +1,23 @@
 # Copyright 2026 Google LLC
 
 # Test vector indexes behavior with online DDLs
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=10;
+--let $ddl_expected_ids=8,35,152,201,269,284,559,628,651,798
+--let $ddl_expected_insert_ids=8,35,152,201,284,559,628,651,798,1005
 
 # Initial data
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted
 
 # Add Spacial Data
 ALTER TABLE t1 ADD COLUMN g POINT SRID 0 DEFAULT (Point(10,20));
 ALTER TABLE t1 MODIFY COLUMN g POINT NOT NULL SRID 0 DEFAULT (Point(10,20));
 
 # Create vector index
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 SELECT index_name FROM information_schema.innodb_vector_indexes;
 
 
@@ -21,18 +26,18 @@ SELECT index_name FROM information_schema.innodb_vector_indexes;
 # --------------------------------------
 
 ## Adding a column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 ADD COLUMN k INT DEFAULT 1, ALGORITHM=COPY;
 
 ALTER TABLE t1 ADD COLUMN k INT DEFAULT 1, ADD COLUMN m INT DEFAULT NULL, ADD COLUMN t VARCHAR(10) DEFAULT 'ㅎ', ALGORITHM=INSTANT;
 --source suite/vector_index/include/vector_check_ann.inc
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 ADD COLUMN m1 INT DEFAULT NULL, ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Renaming a column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 CHANGE k k1 INT, ALGORITHM=COPY;
 
 ALTER TABLE t1 CHANGE k k1 INT, ALGORITHM=INSTANT;
@@ -42,18 +47,18 @@ ALTER TABLE t1 CHANGE k1 k INT, ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Reordering columns
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 MODIFY COLUMN k INT FIRST, ALGORITHM=COPY;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 MODIFY COLUMN k INT FIRST, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
---error ER_VECTOR_FEATURE_UNSUPPORTED  # ALTER TABLE CHANGE/MODIFY not supported on vector columns
+--error ER_WRONG_KEY_COLUMN  # A surviving vector index cannot index INT.
 ALTER TABLE t1 MODIFY COLUMN j INT FIRST;
 
 ## Changing the column data type
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 CHANGE k k BIGINT;
 
 ## Extending VARCHAR column size
@@ -66,13 +71,13 @@ ALTER TABLE t1 CHANGE k k BIGINT;
 ALTER TABLE t1 CHANGE COLUMN t t VARCHAR(63), ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 CHANGE COLUMN t t VARCHAR(64), ALGORITHM=COPY;
 
 ## Dropping and Setting the column default value
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 ALTER COLUMN k DROP DEFAULT, ALGORITHM=COPY;
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 ALTER COLUMN k SET DEFAULT 2, ALGORITHM=COPY;
 
 ALTER TABLE t1 ALTER COLUMN k DROP DEFAULT, ALGORITHM=INSTANT;
@@ -84,30 +89,32 @@ ALTER TABLE t1 ALTER COLUMN m SET DEFAULT 2, ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Changing the auto-increment value
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 AUTO_INCREMENT=1002, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 AUTO_INCREMENT=1002, ALGORITHM=COPY, LOCK=SHARED;
 
 ALTER TABLE t1 AUTO_INCREMENT=1002, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Making a column NULL
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 MODIFY COLUMN k INT NULL, ALGORITHM=COPY;
 
 ALTER TABLE t1 MODIFY COLUMN k INT NULL, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Making a column NOT NULL
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 MODIFY COLUMN k INT NOT NULL, ALGORITHM=COPY;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 MODIFY COLUMN k INT NOT NULL, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Modifying the definition of an ENUM or SET column
 ALTER TABLE t1 ADD COLUMN e ENUM('a', 'b', 'c');
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 MODIFY COLUMN e ENUM('a', 'b', 'c', 'd'), ALGORITHM=COPY;
 
 ALTER TABLE t1 MODIFY COLUMN e ENUM('a', 'b', 'c', 'd'), ALGORITHM=INSTANT;
@@ -117,13 +124,13 @@ ALTER TABLE t1 MODIFY COLUMN e ENUM('a', 'b', 'c', 'd', 'e'), ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Dropping a column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 DROP COLUMN k, ALGORITHM=COPY;
 
 ALTER TABLE t1 DROP COLUMN e, ALGORITHM=INSTANT;
 --source suite/vector_index/include/vector_check_ann.inc
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 DROP COLUMN k, ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
@@ -145,15 +152,17 @@ ALTER TABLE t1 ADD INDEX j_idx (j), ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Renaming an index
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 RENAME INDEX m_idx TO m_idx2, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 RENAME INDEX m_idx TO m_idx2, ALGORITHM=COPY, LOCK=SHARED;
 
 ALTER TABLE t1 RENAME INDEX m_idx TO m_idx2, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 
 ## Changing the index type
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 DROP INDEX m_idx2, ADD INDEX m_idx2(i, m) USING BTREE, ALGORITHM=COPY;
 
 ALTER TABLE t1 DROP INDEX m_idx2, ADD INDEX m_idx2(m) USING BTREE, ALGORITHM=INPLACE;
@@ -164,12 +173,12 @@ DROP INDEX m_idx2 ON t1;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Adding a FULLTEXT index
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 CREATE FULLTEXT INDEX t_idx ON t1(t);
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Adding a SPATIAL index
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 ADD SPATIAL INDEX(g), ALGORITHM=COPY, LOCK=SHARED;
 
 ALTER TABLE t1 ADD SPATIAL INDEX(g), ALGORITHM=INPLACE, LOCK=SHARED;
@@ -182,15 +191,17 @@ ALTER TABLE t1 ADD SPATIAL INDEX(g), ALGORITHM=INPLACE, LOCK=SHARED;
 ## Dropping a primary key and adding another
 UPDATE t1 SET m = i;
 ALTER TABLE t1 ADD UNIQUE KEY idx (i);
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 DROP PRIMARY KEY, ADD PRIMARY KEY (m), ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 DROP PRIMARY KEY, ADD PRIMARY KEY (m), ALGORITHM=COPY, LOCK=SHARED;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 DROP PRIMARY KEY, ADD PRIMARY KEY (m), ALGORITHM=INPLACE, LOCK=SHARED;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Dropping a primary key
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # Vector column without primary key is not supported
+--error ER_NOT_SUPPORTED_YET  # Vector column without primary key is not supported
 ALTER TABLE t1 DROP PRIMARY KEY, ALGORITHM=COPY;
 
 
@@ -199,27 +210,29 @@ ALTER TABLE t1 DROP PRIMARY KEY, ALGORITHM=COPY;
 # --------------------------------------
 
 ## Adding a STORED column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 ADD COLUMN (n INT GENERATED ALWAYS AS (m + 1) STORED), ALGORITHM = COPY;
 
 ### Create a table with generated column
 CREATE TABLE t2 (i INT PRIMARY key);
 INSERT INTO t2 SELECT i FROM t1;
 ALTER TABLE t2 ADD COLUMN (n INT GENERATED ALWAYS AS (i + 1) STORED);
-ALTER TABLE t2 ADD COLUMN j VECTOR(3) USING VARBINARY;
+ALTER TABLE t2 ADD COLUMN j VECTOR(3);
 UPDATE t2 JOIN t1 ON t2.i = t1.i SET t2.j = t1.j;
-CREATE VECTOR INDEX vec_index2 ON test.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index2 ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --let $table_name=t2
 
 ## Modifying STORED column order
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t2 MODIFY COLUMN n INT GENERATED ALWAYS AS (i + 1) STORED FIRST, ALGORITHM=COPY;
 
 ## Dropping a STORED column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t2 DROP COLUMN n, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t2 DROP COLUMN n, ALGORITHM=COPY, LOCK=SHARED;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t2 DROP COLUMN n, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
@@ -230,15 +243,15 @@ ALTER TABLE t2 ADD COLUMN (o INT GENERATED ALWAYS AS (i + 1) VIRTUAL), ALGORITHM
 ALTER TABLE t2 ADD COLUMN (p INT GENERATED ALWAYS AS (i + 1) VIRTUAL), ALGORITHM=INPLACE;
 --source suite/vector_index/include/vector_check_ann.inc
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t2 ADD COLUMN (q INT GENERATED ALWAYS AS (i + 1) VIRTUAL), ALGORITHM=COPY;
 
 ## Modifying VIRTUAL column order
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t2 MODIFY COLUMN o INT GENERATED ALWAYS AS (i + 1) VIRTUAL FIRST, ALGORITHM=COPY;
 
 ## Dropping a VIRTUAL column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t2 DROP COLUMN o, ALGORITHM=COPY;
 
 ALTER TABLE t2 DROP COLUMN p, ALGORITHM=INSTANT;
@@ -253,7 +266,7 @@ ALTER TABLE t2 DROP COLUMN o, ALGORITHM=INPLACE;
 # --------------------------------------
 
 ## Adding a foreign key constraint
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 ADD CONSTRAINT fk_name FOREIGN KEY (i) REFERENCES t2(i), ALGORITHM=COPY;
 
 SET foreign_key_checks=OFF;
@@ -262,7 +275,7 @@ ALTER TABLE t1 ADD CONSTRAINT fk_name FOREIGN KEY (i) REFERENCES t2(i), ALGORITH
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Dropping a foreign key constraint
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 DROP FOREIGN KEY fk_name, ALGORITHM=COPY;
 
 ALTER TABLE t1 DROP FOREIGN KEY fk_name, ALGORITHM=INPLACE;
@@ -274,62 +287,78 @@ ALTER TABLE t1 DROP FOREIGN KEY fk_name, ALGORITHM=INPLACE;
 # --------------------------------------
 
 ## Changing the ROW_FORMAT
---error ER_VECTOR_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 ROW_FORMAT = COMPRESSED, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 ROW_FORMAT = COMPRESSED, ALGORITHM=COPY, LOCK=SHARED;
 
---error ER_VECTOR_FEATURE_UNSUPPORTED  # Vector column with KEY_BLOCK_SIZE changes not supported
+--error ER_NOT_SUPPORTED_YET  # Vector column with KEY_BLOCK_SIZE changes not supported
 ALTER TABLE t1 ROW_FORMAT = COMPRESSED, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Changing the KEY_BLOCK_SIZE
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 KEY_BLOCK_SIZE = 2, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 KEY_BLOCK_SIZE = 2, ALGORITHM=COPY, LOCK=SHARED;
 --source suite/vector_index/include/vector_check_ann.inc
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 KEY_BLOCK_SIZE = 2, ALGORITHM=INPLACE, LOCK=SHARED;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Setting persistent table statistics
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 STATS_PERSISTENT=0, STATS_SAMPLE_PAGES=20, STATS_AUTO_RECALC=1, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 STATS_PERSISTENT=0, STATS_SAMPLE_PAGES=20, STATS_AUTO_RECALC=1, ALGORITHM=COPY, LOCK=SHARED;
 
 ALTER TABLE t1 STATS_PERSISTENT=0, STATS_SAMPLE_PAGES=20, STATS_AUTO_RECALC=1, ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Specifying a character set
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 CHARACTER SET = 'sjis', ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 CHARACTER SET = 'sjis', ALGORITHM=COPY, LOCK=SHARED;
 
 ALTER TABLE t1 CHARACTER SET = 'sjis', ALGORITHM=INPLACE, LOCK=NONE;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Converting a character set
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 CONVERT TO CHARACTER SET 'binary', ALGORITHM=COPY;
 
 ## Optimizing a table
 OPTIMIZE TABLE t1;
+--let $optimize_error=query_get_value(SHOW WARNINGS,Code,1)
+--let $assert_text=OPTIMIZE reports its unsupported rebuild
+--let $assert_cond=$optimize_error=1235
+--source include/assert.inc
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Rebuilding with the FORCE option
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 FORCE, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 FORCE, ALGORITHM=COPY, LOCK=SHARED;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 FORCE, ALGORITHM=INPLACE, LOCK=SHARED;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Performing a null rebuild
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON  # COPY requires a lock.
 ALTER TABLE t1 ENGINE=InnoDB, ALGORITHM=COPY, LOCK=NONE;
+--error ER_NOT_SUPPORTED_YET  # With a valid lock request the backend rejects COPY.
+ALTER TABLE t1 ENGINE=InnoDB, ALGORITHM=COPY, LOCK=SHARED;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (needs rebuild) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (needs rebuild) is not supported yet.
 ALTER TABLE t1 ENGINE=InnoDB, ALGORITHM=INPLACE, LOCK=SHARED;
 --source suite/vector_index/include/vector_check_ann.inc
 
 ## Renaming a table
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED  # ALTER TABLE (copy algorithm) is not supported yet.
+--error ER_NOT_SUPPORTED_YET  # ALTER TABLE (copy algorithm) is not supported yet.
 ALTER TABLE t1 RENAME TO t3, ALGORITHM=COPY;
 
 ALTER TABLE t1 RENAME TO t3, ALGORITHM=INSTANT;
@@ -347,7 +376,7 @@ ALTER TABLE t3 RENAME TO t1, ALGORITHM=INPLACE;
 
 ## Moving to general tablespace is not supported
 CREATE TABLESPACE test;
---error ER_VECTOR_FEATURE_UNSUPPORTED  # Vector column not allowed to be in general tablespace
+--error ER_NOT_SUPPORTED_YET  # Vector column not allowed to be in general tablespace
 ALTER TABLE t1 TABLESPACE = test;
 
 # Drop vector column
@@ -359,3 +388,17 @@ SELECT index_name FROM information_schema.innodb_vector_indexes;
 DROP TABLE t1;
 DROP TABLE t2;
 DROP TABLESPACE test;
+
+SET foreign_key_checks=DEFAULT;
+--let $assert_text=All online-DDL fixture vector metadata was removed
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name LIKE "test.%"] = 0;
+--source include/assert.inc
+--let $assert_text=All online-DDL fixture auxiliary tables were removed
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_tables WHERE name LIKE "test/vector_index_%"] = 0;
+--source include/assert.inc
+SET SESSION vector_search_parallel=DEFAULT,vector_search_probes=DEFAULT;
+--let $ddl_expected_ids=
+--let $ddl_expected_insert_ids=
+--enable_result_log
+--enable_query_log
+--echo # Online DDL restrictions, surviving ANN/DML and auxiliary cleanup verified

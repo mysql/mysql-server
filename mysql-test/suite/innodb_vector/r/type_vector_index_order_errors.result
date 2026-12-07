@@ -1,0 +1,10 @@
+CREATE TABLE bad_order (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v ASC) USING IVF_AUX_TABLE(lists=4));
+ERROR HY000: Incorrect usage of vector index and explicit index order
+CREATE TABLE bad_order (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v DESC) USING IVF_AUX_TABLE(lists=4));
+ERROR HY000: Incorrect usage of vector index and explicit index order
+CREATE TABLE t (id INT PRIMARY KEY, v VECTOR(3));
+CREATE VECTOR INDEX vi ON t(v DESC) USING IVF_AUX_TABLE(lists=4);
+ERROR HY000: Incorrect usage of vector index and explicit index order
+ALTER TABLE t ADD VECTOR INDEX vi(v ASC) USING IVF_AUX_TABLE(lists=4);
+ERROR HY000: Incorrect usage of vector index and explicit index order
+DROP TABLE t;

@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -90,7 +91,7 @@ class ParallelForClosure : public std::function<void()> {
 
     if (kIsDynamicBatch) {
       batch_size_ =
-          SeqT::Stride() * std::max(1ul, desired_threads / 4 / n_threads);
+          SeqT::Stride() * std::max(size_t{1}, desired_threads / 4 / n_threads);
     }
 
     reference_count_.store(n_threads + 1, std::memory_order_relaxed);

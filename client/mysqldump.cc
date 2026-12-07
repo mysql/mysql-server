@@ -41,6 +41,7 @@
 
 #include "client/include/client_priv.h"
 #include "client/multi_option.h"
+#include "client/mysqldump_vector.h"
 #include "compression.h"
 #include "m_string.h"
 #include "map_helpers.h"
@@ -3272,6 +3273,16 @@ static inline bool is_innodb_stats_tables_included(int argc, char **argv) {
   return false;
 }
 
+/** Training-dependent index definitions cannot precede --tab data import. */
+static void reject_tab_ivf(const char *table,
+                           const std::vector<std::string> &indexes) {
+  if (path && !indexes.empty())
+    die(EX_USAGE,
+        "--tab is not supported for table %s with training-dependent vector "
+        "indexes; use a SQL dump to create them after loading data",
+        table);
+}
+
 /*
   get_table_structure -- retrieves database structure, prints out corresponding
   CREATE statement and fills out insert_pat if the table is the type we will
@@ -3292,9 +3303,10 @@ static inline bool is_innodb_stats_tables_included(int argc, char **argv) {
     MAX_FIELDS or more columns.
 */
 
-static uint get_table_structure(const char *table, char *db, char *table_type,
-                                char *ignore_flag, bool real_columns[],
-                                std::string *column_list) {
+static uint get_table_structure(
+    const char *table, char *db, char *table_type, char *ignore_flag,
+    bool real_columns[], std::string *column_list,
+    std::vector<std::string> *deferred_indexes = nullptr) {
   bool init = false, write_data, complete_insert, skip_ddl;
   uint64_t num_fields;
   const char *result_table, *opt_quoted_table;
@@ -3356,6 +3368,24 @@ static uint get_table_structure(const char *table, char *db, char *table_type,
 
   result_table = quote_name(table, table_buff, true);
   opt_quoted_table = quote_name(table, table_buff2, false);
+
+  if (path && opt_no_create_info && !is_view) {
+    // --no-create-info must not bypass the unsupported --tab workflow.
+    snprintf(query_buff, sizeof(query_buff), "SHOW CREATE TABLE %s",
+             result_table);
+    if (mysql_query_with_error_report(mysql, &result, query_buff)) return 0;
+    row = mysql_fetch_row(result);
+    std::string ignored_create;
+    std::vector<std::string> indexes;
+    if (row == nullptr ||
+        !mysqldump::defer_ivf_indexes(row[1], &ignored_create, &indexes))
+      die(EX_CONSCHECK, "Cannot inspect vector index definitions for %s",
+          result_table);
+    mysql_free_result(result);
+    reject_tab_ivf(result_table, indexes);
+    snprintf(query_buff, sizeof(query_buff), "SET SQL_QUOTE_SHOW_CREATE=%d",
+             (opt_quoted || opt_keywords));
+  }
 
   if (!opt_xml && !mysql_query_with_error_report(mysql, nullptr, query_buff)) {
     /* using SHOW CREATE statement */
@@ -3517,6 +3547,20 @@ static uint get_table_structure(const char *table, char *db, char *table_type,
 
       row = mysql_fetch_row(result);
 
+      std::string create_table;
+      std::vector<std::string> extracted_indexes;
+      if (!mysqldump::defer_ivf_indexes(row[1], &create_table,
+                                        &extracted_indexes))
+        die(EX_CONSCHECK, "Cannot separate vector index definitions for %s",
+            result_table);
+      if (!extracted_indexes.empty()) {
+        reject_tab_ivf(result_table, extracted_indexes);
+        if (deferred_indexes == nullptr)
+          die(EX_CONSCHECK, "Cannot defer vector indexes for table %s",
+              result_table);
+        *deferred_indexes = std::move(extracted_indexes);
+      }
+
       is_log_table = general_log_or_slow_log_tables(db, table);
       is_replication_metadata_table = replication_metadata_tables(db, table);
       if (is_log_table || is_replication_metadata_table)
@@ -3530,7 +3574,9 @@ static uint get_table_structure(const char *table, char *db, char *table_type,
               (is_log_table || is_replication_metadata_table)
                   ? "CREATE TABLE IF NOT EXISTS "
                   : "",
-              row[1]);
+              deferred_indexes != nullptr && !deferred_indexes->empty()
+                  ? create_table.c_str()
+                  : row[1]);
 
       check_io(sql_file);
       mysql_free_result(result);
@@ -4303,6 +4349,36 @@ static char *alloc_query_str(size_t size) {
   return query;
 }
 
+/** Emit training-dependent indexes only after restoring their base rows.
+    A schema-only or filtered dump may have too little training data; let the
+    server report that failure rather than silently omit the index. */
+static void dump_deferred_indexes(const char *table,
+                                  const std::vector<std::string> &indexes) {
+  if (indexes.empty()) return;
+  // SHOW CREATE supplies UTF-8 definitions, but table comes from the dump
+  // connection's character set. Both must use UTF-8 in the deferred ALTER.
+  char utf8_table[NAME_LEN * 4 + 1];
+  uint errors;
+  const size_t length =
+      my_convert(utf8_table, sizeof(utf8_table) - 1, &my_charset_utf8mb4_bin,
+                 table, strlen(table), charset_info, &errors);
+  if (errors != 0)
+    die(EX_CONSCHECK, "Cannot convert table name to UTF-8: %s", table);
+  utf8_table[length] = '\0';
+  char table_buff[sizeof(utf8_table) * 2 + 1];
+  const char *quoted_table = quote_name(utf8_table, table_buff, true);
+  fputs(
+      "/*!40101 SET @saved_cs_client = @@character_set_client */;\n"
+      "/*!50503 SET character_set_client = utf8mb4 */;\n",
+      md_result_file);
+  for (const auto &definition : indexes)
+    fprintf(md_result_file, "ALTER TABLE %s ADD %s;\n", quoted_table,
+            definition.c_str());
+  fputs("/*!40101 SET character_set_client = @saved_cs_client */;\n",
+        md_result_file);
+  check_io(md_result_file);
+}
+
 /*
 
  SYNOPSIS
@@ -4344,8 +4420,10 @@ static void dump_table(char *table, char *db) {
     --no-data flag below. Otherwise, the create table info won't be printed.
   */
   std::string column_list;
-  num_fields = get_table_structure(table, db, table_type, &ignore_flag,
-                                   real_columns, &column_list);
+  std::vector<std::string> deferred_indexes;
+  num_fields =
+      get_table_structure(table, db, table_type, &ignore_flag, real_columns,
+                          &column_list, &deferred_indexes);
 
   /*
     The "table" could be a view.  If so, we don't do anything here.
@@ -4361,6 +4439,7 @@ static void dump_table(char *table, char *db) {
   if (opt_no_data) {
     verbose_msg("-- Skipping dump data for table '%s', --no-data was used\n",
                 table);
+    dump_deferred_indexes(table, deferred_indexes);
     return;
   }
 
@@ -4786,6 +4865,7 @@ static void dump_table(char *table, char *db) {
     }
     res_guard.reset();
   }
+  dump_deferred_indexes(table, deferred_indexes);
   dynstr_free(&query_string);
   if (extended_insert) dynstr_free(&extended_row);
   return;

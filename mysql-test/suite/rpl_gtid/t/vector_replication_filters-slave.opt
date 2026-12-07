@@ -1,1 +1,1 @@
---cloudsql_vector=ON
+--innodb_vector_tab_test_mode=ON

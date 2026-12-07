@@ -1,0 +1,108 @@
+--source include/have_debug.inc
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET SESSION cte_max_recursion_depth=1100;
+SET @p=TO_VECTOR(CONCAT('[',REPEAT('0.25,',1023),'0.25]'));
+SET @n=TO_VECTOR(CONCAT('[',REPEAT('-0.25,',1023),'-0.25]'));
+SET @anchor=TO_VECTOR(CONCAT('[',REPEAT('-0.75,',1023),'-0.75]'));
+CREATE TABLE inputs(id INT PRIMARY KEY, x INT, v VECTOR(1024), pad1 VARBINARY(3000),
+  pad2 VARBINARY(3000), KEY(x))
+  ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO inputs
+  WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1024)
+  SELECT i,i,IF(MOD(i,10)=0,@anchor,@p),REPEAT('a',3000),REPEAT('b',3000)
+  FROM seq;
+# Repeated anchors keep the later -0.25 mutation inside the training range.
+CREATE VECTOR INDEX tab_vi ON inputs(v) USING IVF_AUX_TABLE(lists=1,encoding=sq8);
+SET vector_search_probes=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM inputs FORCE INDEX(tab_vi)
+  WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@n,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= External-vector checks use the IVF_AUX_TABLE distance scan
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+SET @saved_debug=@@SESSION.debug;
+# Maintaining the index does not require the old external vector body.
+SET SESSION debug='+d,vector_forbid_maintenance_lob_read,vector_no_ordering_undo';
+START TRANSACTION;
+SET SESSION debug='+d,vector_forbid_full_row_capture';
+UPDATE inputs SET v=@n WHERE id=1;
+SAVEPOINT s;
+UPDATE inputs SET v=NULL WHERE id=1;
+UPDATE inputs SET v=@n WHERE id=1;
+SET SESSION debug='-d,vector_forbid_full_row_capture';
+DELETE FROM inputs WHERE id=1;
+ROLLBACK TO s;
+SET @found=NULL;
+SELECT id INTO @found FROM inputs FORCE INDEX(tab_vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@n,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= Auxiliary rollback restores the old posting
+--let $assert_cond= [SELECT @found] = 1
+--source include/assert.inc
+ROLLBACK;
+# Multi-row reuse must retain only the current row's key and NULL state.
+SET SESSION debug='+d,vector_forbid_full_row_capture';
+START TRANSACTION;
+UPDATE inputs SET v=NULL WHERE id BETWEEN 3 AND 6;
+UPDATE inputs SET v=@n WHERE id BETWEEN 3 AND 6;
+ROLLBACK;
+# Retry after a completed auxiliary mutation uses the original callback inputs.
+SET SESSION debug='+d,vector_row_update_lock_wait';
+START TRANSACTION;
+UPDATE inputs SET v=@n WHERE id=7;
+--let $assert_text= Vector callback retry consumed the injected lock wait
+--let $assert_cond= "[SELECT @@session.debug]" NOT LIKE "%vector_row_update_lock_wait%"
+--source include/assert.inc
+ROLLBACK;
+SET SESSION debug='-d,vector_forbid_full_row_capture';
+# Updating an ordinary secondary key must not log the unchanged vector.
+START TRANSACTION;
+UPDATE inputs SET x=x+1 WHERE id=2;
+ROLLBACK;
+--let $assert_text= Ordinary secondary-index undo remains intact
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT x=2 FROM inputs WHERE id=2] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+SET SESSION debug=@saved_debug;
+# PK-only updates must not fetch either vector body.
+SET SESSION debug='+d,vector_forbid_maintenance_lob_read,vector_no_ordering_undo';
+SET SESSION debug='+d,vector_forbid_full_row_capture';
+UPDATE inputs SET v=NULL WHERE id=1;
+SET SESSION debug='+d,vector_row_update_lock_wait';
+UPDATE inputs SET v=@n WHERE id=1;
+--let $assert_text= IVF_AUX_TABLE retries from the original NULL before-image
+--let $assert_cond= "[SELECT @@session.debug]" NOT LIKE "%vector_row_update_lock_wait%"
+--source include/assert.inc
+SET SESSION debug='-d,vector_forbid_full_row_capture';
+START TRANSACTION;
+UPDATE inputs SET id=2000 WHERE id=1;
+SELECT id INTO @found FROM inputs FORCE INDEX(tab_vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@n,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= IVF_AUX_TABLE moves the key without fetching the external vector
+--let $assert_cond= [SELECT @found] = 2000
+--source include/assert.inc
+ROLLBACK;
+SET SESSION debug=@saved_debug;
+--let $do_not_echo_parameters= 1
+--source include/restart_mysqld.inc
+--disable_query_log
+SET @saved_debug=@@SESSION.debug;
+SET SESSION debug='+d,vector_forbid_maintenance_lob_read,vector_no_ordering_undo';
+START TRANSACTION;
+UPDATE inputs SET id=2000 WHERE id=1;
+DELETE FROM inputs WHERE id=2000;
+ROLLBACK;
+SET SESSION debug=@saved_debug;
+--let $assert_text= Reopening retains maintenance without vector ordering undo
+SELECT COUNT(*),SUM(id) INTO @input_rows,@input_id_sum FROM inputs;
+let $assert_cond=
+  [SELECT @input_rows] = 1024 AND [SELECT @input_id_sum] = 524800;
+--source include/assert.inc
+DROP TABLE inputs;
+--echo # Old references, conditional new values, undo and reopen are consistent
+--enable_query_log

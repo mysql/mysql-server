@@ -1,0 +1,73 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+# MSE-1099: VECTOR INDEX ... (columns) USING algorithm (options).
+
+--disable_result_log
+
+--error ER_NOT_SUPPORTED_YET
+CREATE TABLE syntax_inline(id INT PRIMARY KEY,v VECTOR(3),
+  VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+CREATE TABLE syntax_separate(id INT PRIMARY KEY,v VECTOR(3));
+INSERT INTO syntax_separate(id,v) WITH RECURSIVE seq(n) AS
+ (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+ SELECT n,TO_VECTOR('[10,10,10]') FROM seq;
+CREATE VECTOR INDEX vi ON syntax_separate(v) USING IVF_AUX_TABLE(lists=1);
+CREATE TABLE syntax_alter(id INT PRIMARY KEY,v VECTOR(3));
+INSERT INTO syntax_alter(id,v) WITH RECURSIVE seq(n) AS
+ (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+ SELECT n,TO_VECTOR('[10,10,10]') FROM seq;
+ALTER TABLE syntax_alter ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1);
+DROP INDEX vi ON syntax_separate;
+ALTER TABLE syntax_alter DROP INDEX vi;
+
+# Earlier PoC aliases are not part of the supported syntax, in either position.
+--error ER_PARSE_ERROR
+CREATE TABLE old_syntax(id INT PRIMARY KEY,v VECTOR(3),KEY vi(v) USING VECTOR(lists=1));
+--error ER_PARSE_ERROR
+CREATE TABLE old_syntax(id INT PRIMARY KEY,v VECTOR(3),KEY vi USING VECTOR(lists=1) (v));
+--error ER_PARSE_ERROR
+CREATE TABLE old_syntax(id INT PRIMARY KEY,v VECTOR(3),KEY vi(v) TYPE VECTOR(lists=1));
+--error ER_PARSE_ERROR
+CREATE TABLE old_syntax(id INT PRIMARY KEY,v VECTOR(3),KEY vi TYPE VECTOR(lists=1) (v));
+--error ER_PARSE_ERROR
+CREATE INDEX vi ON syntax_separate(v) USING VECTOR(lists=1);
+--error ER_PARSE_ERROR
+CREATE INDEX vi USING VECTOR(lists=1) ON syntax_separate(v);
+--error ER_PARSE_ERROR
+CREATE INDEX vi ON syntax_separate(v) TYPE VECTOR(lists=1);
+--error ER_PARSE_ERROR
+CREATE INDEX vi TYPE VECTOR(lists=1) ON syntax_separate(v);
+--error ER_PARSE_ERROR
+ALTER TABLE syntax_alter ADD KEY vi(v) USING VECTOR(lists=1);
+--error ER_PARSE_ERROR
+ALTER TABLE syntax_alter ADD KEY vi TYPE VECTOR(lists=1) (v);
+
+# A trailing alias must not erase the first backend/options before validation.
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi ON syntax_separate(v)
+  USING IVF_AUX_TABLE(distance=COSINE,lists=4) USING VECTOR(lists=1);
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi ON syntax_separate(v)
+  USING nonexistent_backend(unsupported=1) TYPE VECTOR(lists=1);
+--error ER_PARSE_ERROR
+CREATE TABLE old_syntax(id INT PRIMARY KEY,v VECTOR(3),
+  VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) USING VECTOR(lists=2));
+--error ER_PARSE_ERROR
+ALTER TABLE syntax_alter ADD VECTOR INDEX vi(v)
+  USING IVF_AUX_TABLE(lists=1) TYPE VECTOR(lists=2);
+
+# USING belongs after the column list, not before it.
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi USING IVF_AUX_TABLE(lists=1) ON syntax_separate(v);
+--error ER_PARSE_ERROR
+CREATE TABLE old_syntax(id INT PRIMARY KEY,v VECTOR(3),
+  VECTOR INDEX vi USING IVF_AUX_TABLE(lists=1) (v));
+--error ER_PARSE_ERROR
+ALTER TABLE syntax_alter ADD VECTOR INDEX vi USING IVF_AUX_TABLE(lists=1) (v);
+
+# Ordinary index types still accept their original syntax.
+CREATE INDEX ordinary USING BTREE ON syntax_separate(id);
+ALTER TABLE syntax_alter ADD KEY ordinary TYPE BTREE (id);
+DROP TABLE syntax_separate,syntax_alter;
+--enable_result_log
+--enable_query_log
+--echo # Dedicated vector-index syntax accepted; PoC aliases and misplaced USING rejected

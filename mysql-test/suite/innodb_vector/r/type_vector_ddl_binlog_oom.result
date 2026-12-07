@@ -1,0 +1,28 @@
+SET @saved_debug=@@session.debug;
+SET @saved_binlog_format=@@session.binlog_format;
+Warnings:
+Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
+SET @saved_gipk=@@session.sql_generate_invisible_primary_key;
+SET SESSION binlog_format=ROW;
+Warnings:
+Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
+CREATE TEMPORARY TABLE tmp_source (id INT PRIMARY KEY) ENGINE=InnoDB;
+SET SESSION debug='+d,sim_acq_fail_in_store_ci';
+CREATE TABLE oom_like LIKE tmp_source;
+ERROR HY000: Got unknown error: 42
+SET SESSION debug=@saved_debug;
+SELECT @binlog_unchanged AS no_binlog_event;
+no_binlog_event
+1
+SELECT COUNT(*) AS remaining_tables FROM information_schema.tables
+WHERE table_schema=DATABASE() AND table_name='oom_like';
+remaining_tables
+0
+CREATE TABLE oom_like LIKE tmp_source;
+DROP TABLE oom_like;
+DROP TEMPORARY TABLE tmp_source;
+SET SESSION sql_generate_invisible_primary_key=@saved_gipk;
+SET SESSION binlog_format=@saved_binlog_format;
+Warnings:
+Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
+# CREATE serialization failures roll back without binary-log events

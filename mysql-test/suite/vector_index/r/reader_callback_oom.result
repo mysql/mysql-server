@@ -1,0 +1,96 @@
+SET @reader_saved_global_debug=@@GLOBAL.debug;
+SET @reader_saved_session_debug=@@SESSION.debug;
+SET SESSION innodb_parallel_read_threads=4;
+SET SESSION vector_search_probes=4;
+SET SESSION vector_search_max_neighbors=100;
+SET SESSION vector_search_max_expansion_postings=0;
+CREATE TABLE reader_callbacks (id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+SET SESSION cte_max_recursion_depth=5000;
+INSERT INTO reader_callbacks WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON reader_callbacks(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET @q=TO_VECTOR('[10,10,1]');
+SET SESSION vector_search_parallel=1;
+SET GLOBAL debug='+d,vector_tab_fail_distance_buffer';
+SET SESSION debug='+d,vector_tab_fail_distance_buffer';
+SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET GLOBAL debug=@reader_saved_global_debug;
+SET SESSION debug=@reader_saved_session_debug;
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+SET GLOBAL debug='+d,vector_tab_fail_candidate_key';
+SET SESSION debug='+d,vector_tab_fail_candidate_key';
+SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET GLOBAL debug=@reader_saved_global_debug;
+SET SESSION debug=@reader_saved_session_debug;
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+SET GLOBAL debug='+d,vector_tab_fail_collector';
+SET SESSION debug='+d,vector_tab_fail_collector';
+SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET GLOBAL debug=@reader_saved_global_debug;
+SET SESSION debug=@reader_saved_session_debug;
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+SET SESSION vector_search_parallel=0;
+SET GLOBAL debug='+d,vector_tab_fail_distance_buffer';
+SET SESSION debug='+d,vector_tab_fail_distance_buffer';
+SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET GLOBAL debug=@reader_saved_global_debug;
+SET SESSION debug=@reader_saved_session_debug;
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+SET GLOBAL debug='+d,vector_tab_fail_candidate_key';
+SET SESSION debug='+d,vector_tab_fail_candidate_key';
+SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET GLOBAL debug=@reader_saved_global_debug;
+SET SESSION debug=@reader_saved_session_debug;
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+SET GLOBAL debug='+d,vector_tab_fail_collector';
+SET SESSION debug='+d,vector_tab_fail_collector';
+SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET GLOBAL debug=@reader_saved_global_debug;
+SET SESSION debug=@reader_saved_session_debug;
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_callbacks FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+DROP TABLE reader_callbacks;
+Callback allocation failures return errors in serial and parallel scans

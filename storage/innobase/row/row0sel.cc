@@ -2325,6 +2325,8 @@ void row_sel_convert_mysql_key_to_innobase(dtuple_t *tuple, byte *buf,
       }
     }
 
+    const ulint mysql_type = dtype_get_mysql_type(dfield_get_type(dfield));
+
     /* Calculate data length and data field total length */
     if (DATA_LARGE_MTYPE(type) || DATA_GEOMETRY_MTYPE(type)) {
       /* For R-tree index, data length should be the
@@ -2332,6 +2334,12 @@ void row_sel_convert_mysql_key_to_innobase(dtuple_t *tuple, byte *buf,
       if (dict_index_is_spatial(index)) {
         ut_ad(DATA_GEOMETRY_MTYPE(type));
         data_len = key_len;
+        data_field_len = data_offset + data_len;
+      } else if (mysql_type == MYSQL_TYPE_VECTOR) {
+        /* VECTOR distance scans pass raw vector payload bytes as key material,
+        without the 2-byte MySQL key-prefix header used by BLOB/TEXT prefixes.
+        Consume the remaining payload for this key part directly. */
+        data_len = static_cast<ulint>(key_end - key_ptr) - data_offset;
         data_field_len = data_offset + data_len;
       } else {
         /* The key field is a column prefix of a BLOB
@@ -4433,10 +4441,17 @@ It also has optimization such as pre-caching the rows, using AHI, etc.
                                 Note: if this is != 0, then prebuilt must has a
                                 pcur with stored position! In opening of a
                                 cursor 'direction' should be 0.
+@param[out] visible_trx_id Optional DB_TRX_ID of the visible version returned in
+buf; valid only on DB_SUCCESS. Supported only for an initial (direction=0),
+full unique clustered-key lookup (ROW_SEL_EXACT), with LOCK_NONE and an active
+READ COMMITTED/REPEATABLE READ view. No intrinsic table, HANDLER, InnoDB API,
+ICP or dummy-template reads. When requested, the lookup bypasses row buffers
+and prefetching, and captures the ID before releasing the record's protection.
+It is not metadata for a general scan or for row_search_no_mvcc().
 @return DB_SUCCESS or error code */
 dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
                         row_prebuilt_t *prebuilt, ulint match_mode,
-                        const ulint direction) {
+                        const ulint direction, trx_id_t *visible_trx_id) {
   DBUG_TRACE;
 
   dict_index_t *index = prebuilt->index;
@@ -4492,6 +4507,21 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
   ut_a(prebuilt->magic_n2 == ROW_PREBUILT_ALLOCATED);
   ut_a(!trx->has_search_latch);
 
+  if (visible_trx_id != nullptr) {
+    ut_ad(direction == 0 && match_mode == ROW_SEL_EXACT);
+    ut_ad(index->is_clustered());
+    ut_ad(dtuple_get_n_fields(search_tuple) == dict_index_get_n_unique(index));
+    ut_ad(!prebuilt->table->is_intrinsic());
+    ut_ad(prebuilt->select_lock_type == LOCK_NONE);
+    ut_ad(trx->isolation_level == TRX_ISO_READ_COMMITTED ||
+          trx->isolation_level == TRX_ISO_REPEATABLE_READ);
+    ut_ad(trx_sys->mvcc->is_view_open(trx->read_view));
+    ut_ad(!prebuilt->used_in_HANDLER && !prebuilt->innodb_api);
+    ut_ad(!prebuilt->idx_cond);
+    ut_ad(prebuilt->template_type == ROW_MYSQL_WHOLE_ROW ||
+          prebuilt->template_type == ROW_MYSQL_REC_FIELDS);
+  }
+
   /* We don't support FTS queries from the HANDLER interfaces, because
   we implemented FTS as reversed inverted index with auxiliary tables.
   So anything related to traditional index query would not apply to
@@ -4534,7 +4564,10 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
   /* PHASE 1: Try to pop the row from the record buffer or from
   the prefetch cache */
 
-  const auto record_buffer = row_sel_get_record_buffer(prebuilt);
+  // The optional ID belongs to the single row returned to this caller, not
+  // to a subsequently prefetched row. Do not consume or fill row buffers.
+  const auto record_buffer =
+      visible_trx_id == nullptr ? row_sel_get_record_buffer(prebuilt) : nullptr;
 
   if (UNIV_UNLIKELY(direction == 0)) {
     trx->op_info = "starting index read";
@@ -4726,6 +4759,9 @@ dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
           }
 
         shortcut_match:
+          if (visible_trx_id != nullptr) {
+            *visible_trx_id = row_get_rec_trx_id(rec, index, offsets);
+          }
           mtr_commit(&mtr);
 
           /* NOTE that we do NOT store the cursor
@@ -5606,10 +5642,11 @@ rec_loop:
   by a page latch that was acquired when pcur was positioned.
   The latch will not be released until mtr_commit(&mtr). */
 
-  if (record_buffer != nullptr ||
-      ((match_mode == ROW_SEL_EXACT ||
-        prebuilt->n_rows_fetched >= MYSQL_FETCH_CACHE_THRESHOLD) &&
-       prebuilt->can_prefetch_records())) {
+  if (visible_trx_id == nullptr &&
+      (record_buffer != nullptr ||
+       ((match_mode == ROW_SEL_EXACT ||
+         prebuilt->n_rows_fetched >= MYSQL_FETCH_CACHE_THRESHOLD) &&
+        prebuilt->can_prefetch_records()))) {
     /* Inside an update, for example, we do not cache rows,
     since we may use the cursor position to do the actual
     update, that is why we require ...lock_type == LOCK_NONE.
@@ -5758,6 +5795,13 @@ rec_loop:
                                        result_rec == rec ? index : clust_index,
                                        offsets);
     }
+  }
+
+  if (visible_trx_id != nullptr) {
+    ut_ad(unique_search && index == clust_index && result_rec == rec);
+    // rec may point into the undo reconstruction heap rather than the page.
+    // Capture the version copied to buf, not the current physical pcur record.
+    *visible_trx_id = row_get_rec_trx_id(result_rec, clust_index, offsets);
   }
 
   /* From this point on, 'offsets' are invalid. */

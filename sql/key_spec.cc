@@ -27,10 +27,12 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 #include "my_dbug.h"
 #include "my_inttypes.h"
 #include "my_sys.h"
+#include "mysql/strings/int2str.h"
 #include "mysql/strings/m_ctype.h"
 #include "mysql_com.h"
 #include "mysqld_error.h"
@@ -38,16 +40,182 @@
 #include "sql/dd/cache/dictionary_client.h"  // dd::cache::Dictionary_client
 #include "sql/dd/dd.h"                       // dd::get_dictionary
 #include "sql/dd/dictionary.h"               // dd::Dictionary::check_dd...
-#include "sql/dd/types/index.h"              // dd::Index
-#include "sql/dd/types/index_element.h"      // dd::Index_element
-#include "sql/dd/types/table.h"              // dd::Table
-#include "sql/derror.h"                      // ER_THD
-#include "sql/item.h"                        // Item_field
-#include "sql/item_func.h"                   // Item_field
-#include "sql/sql_class.h"                   // THD
-#include "sql/sql_parse.h"                   // check_string_char_length
+#include "sql/dd/properties.h"
+#include "sql/dd/types/index.h"          // dd::Index
+#include "sql/dd/types/index_element.h"  // dd::Index_element
+#include "sql/dd/types/table.h"          // dd::Table
+#include "sql/derror.h"                  // ER_THD
+#include "sql/item.h"                    // Item_field
+#include "sql/item_func.h"               // Item_field
+#include "sql/sql_class.h"               // THD
+#include "sql/sql_parse.h"               // check_string_char_length
 #include "sql/table.h"
 #include "sql_lex.h"  // LEX
+
+bool Vector_index_options::set_option(LEX_CSTRING name,
+                                      std::optional<uint64_t> number,
+                                      LEX_CSTRING text) {
+  // SQL option names and enum values are ASCII. Compare with explicit lengths:
+  // an embedded NUL must not turn an invalid string into a recognized value.
+  const auto equals = [](LEX_CSTRING value, std::string_view expected) {
+    if (value.length != expected.size()) return false;
+    for (size_t i = 0; i < value.length; ++i) {
+      char c = value.str[i];
+      if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+      char e = expected[i];
+      if (e >= 'A' && e <= 'Z') e += 'a' - 'A';
+      if (c != e) return false;
+    }
+    return true;
+  };
+  const auto error = [](const char *detail) {
+    my_error(ER_WRONG_USAGE, MYF(0), "vector index option", detail);
+    return true;
+  };
+  const auto space = [](char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' ||
+           c == '\v';
+  };
+  while (text.length && space(text.str[0])) {
+    ++text.str;
+    --text.length;
+  }
+  while (text.length && space(text.str[text.length - 1])) --text.length;
+  if (equals(name, "lists")) {
+    if (lists.has_value()) return error("duplicate lists");
+    if (!number.has_value()) return error("lists requires an integer");
+    lists = *number;
+  } else if (equals(name, "distance")) {
+    if (distance.has_value()) return error("duplicate distance");
+    if (number.has_value()) return error("distance requires a name");
+    for (const auto &[value, canonical] : vector_index_distance_names) {
+      if (equals(text, canonical)) {
+        distance = value;
+        return false;
+      }
+    }
+    return error("unknown distance");
+  } else if (equals(name, "encoding")) {
+    if (encoding.has_value()) return error("duplicate encoding");
+    if (number.has_value()) return error("encoding requires a name");
+    for (const auto &entry : vector_index_encoding_names) {
+      if (equals(text, entry.canonical)) {
+        encoding = entry.value;
+        return false;
+      }
+    }
+    return error("unknown encoding");
+  } else {
+    return error("unknown option name");
+  }
+  return false;
+}
+
+namespace {
+bool invalid_vector_options() {
+  my_error(ER_INVALID_DD_OBJECT, MYF(0), "indexes",
+           "Invalid vector-index options");
+  return true;
+}
+}  // namespace
+
+bool Vector_index_options::store(dd::Properties *properties) const {
+  const char *distance_name = nullptr;
+  if (distance.has_value()) {
+    distance_name = vector_index_distance_name(*distance);
+    if (distance_name == nullptr) return invalid_vector_options();
+  }
+  const char *encoding_name = nullptr;
+  if (encoding.has_value()) {
+    const auto *name = vector_index_encoding_name(*encoding);
+    if (name == nullptr) return invalid_vector_options();
+    encoding_name = name->canonical;
+  }
+  if ((distance_name &&
+       properties->set("distance", dd::String_type(distance_name))) ||
+      (encoding_name &&
+       properties->set("encoding", dd::String_type(encoding_name))) ||
+      (lists.has_value() && properties->set("lists", *lists)))
+    return invalid_vector_options();
+  if (!distance.has_value()) properties->remove("distance");
+  if (!encoding.has_value()) properties->remove("encoding");
+  if (!lists.has_value()) properties->remove("lists");
+  return false;
+}
+
+bool Vector_index_options::load(const dd::Properties &properties) {
+  Vector_index_options decoded;
+  for (const auto &[name, value] : properties) {
+    if (name == "distance") {
+      for (const auto &[distance, canonical] : vector_index_distance_names) {
+        if (value == canonical) decoded.distance = distance;
+      }
+      if (!decoded.distance.has_value()) return invalid_vector_options();
+    } else if (name == "encoding") {
+      for (const auto &entry : vector_index_encoding_names) {
+        if (value == entry.canonical) decoded.encoding = entry.value;
+      }
+      if (!decoded.encoding.has_value()) return invalid_vector_options();
+    } else if (name == "lists") {
+      uint64_t number;
+      if (value.empty() ||
+          value.find_first_not_of("0123456789") != value.npos ||
+          dd::Properties::from_str(value, &number))
+        return invalid_vector_options();
+      decoded.lists = number;
+    } else if (name != "flags" && name != "block_size" &&
+               name != "parser_name" && name != "gipk") {
+      return invalid_vector_options();
+    }
+  }
+  *this = decoded;
+  return false;
+}
+
+bool Vector_index_options::append_sql(String *output,
+                                      ha_key_alg algorithm) const {
+  DBUG_EXECUTE_IF("vector_definition_show_oom", { return true; });
+  const char *algorithm_name = nullptr;
+  switch (algorithm) {
+    case HA_KEY_ALG_IVF_AUX_TABLE:
+      algorithm_name = "IVF_AUX_TABLE";
+      break;
+    default:
+      assert(false);
+      return true;
+  }
+  if (!distance.has_value()) {
+    assert(false);
+    return true;
+  }
+  const char *distance_name = vector_index_distance_name(*distance);
+  if (distance_name == nullptr) {
+    assert(false);
+    return true;
+  }
+  const auto *encoding_name =
+      encoding.has_value() ? vector_index_encoding_name(*encoding) : nullptr;
+  if (encoding.has_value() && encoding_name == nullptr) return true;
+  if (output->append(STRING_WITH_LEN(" USING ")) ||
+      output->append(algorithm_name, strlen(algorithm_name)) ||
+      output->append(STRING_WITH_LEN(" (distance=")) ||
+      output->append(distance_name, strlen(distance_name)))
+    return true;
+  if (lists.has_value()) {
+    char buffer[32];
+    const char *end = longlong10_to_str(*lists, buffer, 10);
+    if (output->append(STRING_WITH_LEN(", lists=")) ||
+        output->append(buffer, end - buffer))
+      return true;
+  }
+  if (encoding.has_value()) {
+    const char *name = encoding_name->sql;
+    if (output->append(STRING_WITH_LEN(", encoding=")) ||
+        output->append(name, strlen(name)))
+      return true;
+  }
+  return output->append(')');
+}
 
 KEY_CREATE_INFO default_key_create_info;
 

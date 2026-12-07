@@ -1,0 +1,169 @@
+CALL mtr.add_suppression('\\[MY-010225\\].*Found 1 prepared XA transactions');
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE multi_tab(id INT PRIMARY KEY, x INT NOT NULL,
+v VECTOR(2), w VECTOR(5), bad VECTOR(2), y INT NOT NULL DEFAULT 0, KEY x_key(x)) ENGINE=InnoDB;
+INSERT INTO multi_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,i,TO_VECTOR(CONCAT('[',1+MOD(i,11),',',1+MOD(i,17),']')),
+TO_VECTOR(CONCAT('[',1+MOD(i,13),',',1+MOD(i,19),',',1+MOD(i,23),',',1+MOD(i,29),',',1+MOD(i,31),']')),NULL,0
+FROM seq;
+CREATE VECTOR INDEX tab_v_l2 ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=sq8);
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=sq8);
+CREATE VECTOR INDEX tab_w_l2 ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6,encoding=sq8);
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE PROCEDURE check_multi_tab()
+BEGIN
+# This oracle compares every fixture row; LIMIT cannot override the heap cap.
+SET SESSION vector_search_max_neighbors=5000;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt oracle bypassed ANN';
+END IF;
+END|
+CREATE TABLE xa_before AS SELECT id,x,CAST(v AS BINARY) AS v,CAST(w AS BINARY) AS w,y FROM multi_tab;
+XA START 'multi_commit';
+UPDATE multi_tab SET v=TO_VECTOR('[-7,-8]') WHERE id=101;
+UPDATE multi_tab SET w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE id=102;
+UPDATE multi_tab SET id=3103 WHERE id=103;
+UPDATE multi_tab SET v=NULL,w=NULL WHERE id=104;
+DELETE FROM multi_tab WHERE id=105;
+INSERT INTO multi_tab VALUES(4106,0,TO_VECTOR('[7,8]'),TO_VECTOR('[1,2,3,4,5]'),NULL,0);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2047	2047	1	1
+XA END 'multi_commit';
+XA PREPARE 'multi_commit';
+include/assert.inc [Prepared or rolled-back XA leaves the committed base image visible]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+# restart
+SET SESSION group_concat_max_len=262144;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+XA RECOVER CONVERT XID;
+formatID	gtrid_length	bqual_length	data
+1	12	0	0x6D756C74695F636F6D6D6974
+include/assert.inc [Prepared or rolled-back XA leaves the committed base image visible]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+XA COMMIT 'multi_commit';
+SELECT SUM(id=3103), SUM(id IN (103,105)), SUM(id=4106), SUM(id=104 AND v IS NULL AND w IS NULL) FROM multi_tab
+INTO @assert_count_1,@assert_count_2,@assert_count_3,@assert_count_4;
+include/assert.inc [Committed XA publishes PK, NULL, insert and delete together]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2047	2047	1	1
+UPDATE multi_tab SET id=103 WHERE id=3103;
+INSERT INTO multi_tab SELECT 105,x,TO_VECTOR('[1,2]'),TO_VECTOR('[1,2,3,4,5]'),NULL,y FROM xa_before WHERE id=105;
+DELETE FROM multi_tab WHERE id=4106;
+UPDATE multi_tab SET v=TO_VECTOR('[1,2]') WHERE id=101;
+UPDATE multi_tab SET w=TO_VECTOR('[1,2,3,4,5]') WHERE id=102;
+UPDATE multi_tab SET v=TO_VECTOR('[1,2]'),w=TO_VECTOR('[1,2,3,4,5]') WHERE id=104;
+TRUNCATE TABLE xa_before;
+INSERT INTO xa_before SELECT id,x,CAST(v AS BINARY),CAST(w AS BINARY),y FROM multi_tab;
+XA START 'multi_rollback';
+UPDATE multi_tab SET v=TO_VECTOR('[-7,-8]') WHERE id=101;
+UPDATE multi_tab SET w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE id=102;
+UPDATE multi_tab SET id=3103 WHERE id=103;
+UPDATE multi_tab SET v=NULL,w=NULL WHERE id=104;
+DELETE FROM multi_tab WHERE id=105;
+INSERT INTO multi_tab VALUES(4106,0,TO_VECTOR('[7,8]'),TO_VECTOR('[1,2,3,4,5]'),NULL,0);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2047	2047	1	1
+XA END 'multi_rollback';
+XA PREPARE 'multi_rollback';
+include/assert.inc [Prepared or rolled-back XA leaves the committed base image visible]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+# restart
+SET SESSION group_concat_max_len=262144;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+XA RECOVER CONVERT XID;
+formatID	gtrid_length	bqual_length	data
+1	14	0	0x6D756C74695F726F6C6C6261636B
+include/assert.inc [Prepared or rolled-back XA leaves the committed base image visible]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+XA ROLLBACK 'multi_rollback';
+include/assert.inc [Prepared or rolled-back XA leaves the committed base image visible]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab,xa_before;

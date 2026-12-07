@@ -223,6 +223,10 @@ struct System_variables {
   ulonglong long_query_time;
   bool end_markers_in_json;
   bool windowing_use_high_precision;
+  uint vector_search_probes;
+  ulonglong vector_search_max_expansion_postings;
+  uint vector_search_max_neighbors;
+  bool vector_search_parallel;
   /* A bitmap for switching optimizations on/off */
   ulonglong optimizer_switch;
   ulonglong optimizer_trace;           ///< bitmap to tune optimizer tracing
@@ -512,15 +516,6 @@ struct System_variables {
 #ifndef NDEBUG
   char *debug_set_operations_secondary_overflow_at;
 #endif
-
-  /** Enable/Disable multi-threaded ANN search */
-  bool cloudsql_vector_parallel_search;
-
-  /** Enable/Disable iterative filtering for ANN search */
-  bool cloudsql_vector_iterative_filtering;
-
-  /** Maximum number of neighbors to stream for iterative filtering */
-  uint cloudsql_vector_iterative_filtering_max_neighbors;
 
   /**
     Restrict foreign keys on non-unique or partial keys.

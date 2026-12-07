@@ -1824,6 +1824,11 @@ class Item : public Parse_tree_node {
       return MYSQL_TYPE_VARCHAR;
   }
 
+  /// Get number of dimensions from item with vector type
+  uint32_t vector_dims() const {
+    assert(data_type() == MYSQL_TYPE_VECTOR);
+    return max_length / Field_vector::precision;
+  }
   /// Get the typelib information for an item of type set or enum
   virtual TYPELIB *get_typelib() const { return nullptr; }
 

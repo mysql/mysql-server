@@ -4,8 +4,7 @@
 /** @file include/kmeans0types.h
  Wrapper class to package KMeans related types */
 
-#ifndef _INCLUDE_KMEANS0TYPES_H_
-#define _INCLUDE_KMEANS0TYPES_H_
+#pragma once
 
 #include <algorithm>
 #include <limits>
@@ -21,8 +20,8 @@
 
 namespace ib_vector {
 namespace thread {
-  struct Options {};
-}
+struct Options {};
+}  // namespace thread
 
 class ThreadPool {
  public:
@@ -30,7 +29,7 @@ class ThreadPool {
     std::string name_prefix;
     thread::Options thread_options;
   };
-  ThreadPool(int num_threads, Options opts) {
+  ThreadPool(int num_threads, Options) {
     impl_ = kmeans_wrapper::CreateThreadPool(num_threads);
   }
   std::unique_ptr<kmeans_wrapper::ThreadPoolWrapper> impl_;
@@ -44,9 +43,10 @@ using PartitionIdT = int32_t;
 using Partitions = std::vector<PartitionIdT>;
 template <typename DistT, typename KeyT>
 // Note: We maintain this localized implementation rather than importing
-// KMeans's native `REPLACE_WITH_RESEARCH_KMEANS::FastTopNeighbors` template directly.
-// Importing the KMeans priority queue would require `#include`ing its headers,
-// violating the PIMPL boundary and leaking Abseil/TF dependencies into InnoDB.
+// KMeans's native `REPLACE_WITH_RESEARCH_KMEANS::FastTopNeighbors` template
+// directly. Importing the KMeans priority queue would require `#include`ing its
+// headers, violating the PIMPL boundary and leaking Abseil/TF dependencies into
+// InnoDB.
 struct FastTopNeighbors {
   size_t max_neighbors_{10};
 
@@ -64,9 +64,16 @@ struct FastTopNeighbors {
       if (!parent_) return false;
       if (parent_->heap_.size() < parent_->max_neighbors_) {
         parent_->heap_.push_back({key, dist});
-        std::push_heap(
-            parent_->heap_.begin(), parent_->heap_.end(),
-            [](const Element &a, const Element &b) { return a.dist < b.dist; });
+        // Until capacity is reached, epsilon() is infinity and no candidate
+        // needs the root as a cutoff. Build the heap once, just before the
+        // first replacement can need it. FinishSorted() also handles an
+        // underfilled collector, so that case never needs a heap at all.
+        if (parent_->heap_.size() == parent_->max_neighbors_) {
+          std::make_heap(parent_->heap_.begin(), parent_->heap_.end(),
+                         [](const Element &a, const Element &b) {
+                           return a.dist < b.dist;
+                         });
+        }
       } else if (!parent_->heap_.empty() &&
                  dist < parent_->heap_.front().dist) {
         std::pop_heap(
@@ -114,9 +121,6 @@ struct FastTopNeighbors {
     return {keys, dists};
   }
 };
-struct KMeansQueryData : public QueryData {
-  Partitions cached_parts;
-};
 struct Partitioner {
   std::unique_ptr<kmeans_wrapper::PartitionerWrapper> impl_;
   Partitioner() = default;
@@ -153,9 +157,7 @@ struct TreeBruteForceSecondLevelWrapper : public Partitioner {
 };
 struct Dataset {
   std::unique_ptr<kmeans_wrapper::DatasetWrapper> impl_;
-  Dataset() {
-    impl_ = kmeans_wrapper::CreateDataset();
-  }
+  Dataset() { impl_ = kmeans_wrapper::CreateDataset(); }
   struct Status {
     bool ok() const { return true; }
   };
@@ -163,7 +165,7 @@ struct Dataset {
     if (impl_) impl_->NormalizeUnitL2();
     return Status{};
   }
-  absl::Status Append(kmeans_wrapper::DatapointWrapper* dp) {
+  absl::Status Append(kmeans_wrapper::DatapointWrapper *dp) {
     if (impl_) {
       impl_->Append(dp);
     }
@@ -177,12 +179,13 @@ struct Dataset {
 };
 
 using VectorDatapoint = std::unique_ptr<kmeans_wrapper::DatapointWrapper>;
-using VectorDatapointPtr = kmeans_wrapper::DatapointWrapper*;
+using VectorDatapointPtr = kmeans_wrapper::DatapointWrapper *;
 
 inline std::vector<float> ComputeMaxQuantizationMultipliers(
     const Dataset &dataset) {
   if (dataset.get_impl()) {
-    return kmeans_wrapper::ComputeMaxQuantizationMultipliers(dataset.get_impl());
+    return kmeans_wrapper::ComputeMaxQuantizationMultipliers(
+        dataset.get_impl());
   }
   return {};
 }
@@ -196,12 +199,10 @@ template <typename T, typename C>
 inline absl::Status MaybeAddTopLevelPartitioner(T &p, const C &c) {
   std::vector<uint8_t> cfg_buf(c.ByteSizeLong());
   c.SerializeToArray(cfg_buf.data(), cfg_buf.size());
-  if (!kmeans_wrapper::MaybeAddTopLevelPartitioner(p->get_impl(), cfg_buf.data(),
-                                                 cfg_buf.size())) {
+  if (!kmeans_wrapper::MaybeAddTopLevelPartitioner(
+          p->get_impl(), cfg_buf.data(), cfg_buf.size())) {
     return absl::InternalError("Failed to add top level partitioner");
   }
   return absl::OkStatus();
 }
 } /* namespace ib_vector */
-
-#endif /* _INCLUDE_KMEANS0TYPES_H_ */

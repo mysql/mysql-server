@@ -438,6 +438,8 @@ const char *ut_strerr(dberr_t num) {
           "of stored column");
     case DB_COMPUTE_VALUE_FAILED:
       return ("Compute generated column failed");
+    case DB_VECTOR_INDEX_ERROR:
+      return ("Vector index posting maintenance failed");
     case DB_V1_DBLWR_INIT_FAILED:
       return (
           "Failed to initialize the doublewrite extents "
@@ -494,9 +496,12 @@ const char *ut_strerr(dberr_t num) {
     case DB_VEC_INDEX_CONFIG_ERROR:
       return "Vector index: config error";
     case DB_VEC_INDEX_NOT_ENOUGH_DATA:
-      return "Vector index: Not enough data to train. The number of non-NULL embedding rows must be at least 1000 or the value of num_leaves (if specified), whichever is greater.";
+      return "Vector index: Not enough data to train. The number of non-NULL "
+             "embedding rows must be at least 1000 or the value of lists (if "
+             "specified), whichever is greater.";
     case DB_VEC_INDEX_OUT_OF_MEMORY:
-      return "Vector index: Out of memory. Consider increasing cloudsql_vector_max_mem_size";
+      return "Vector index: Out of memory. Consider increasing "
+             "innodb_vector_tab_max_mem_size";
     case DB_VEC_INDEX_TRAIN_FAILED:
       return "Vector index: training failed";
     case DB_VEC_INDEX_BUILD_FAILED:

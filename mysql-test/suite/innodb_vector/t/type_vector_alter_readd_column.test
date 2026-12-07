@@ -1,0 +1,32 @@
+# Whole-column vector definitions must not turn into prefix definitions during
+# reconstruction. IVF_AUX_TABLE cannot rebuild a table containing a vector index;
+# it must reject the operation without publishing a changed definition.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE readd_vector(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO readd_vector WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM n;
+CREATE VECTOR INDEX vi ON readd_vector(v) USING IVF_AUX_TABLE(lists=1);
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE readd_vector DROP COLUMN v, ADD COLUMN v VECTOR(4) NOT NULL,
+ ALGORITHM=COPY;
+SHOW CREATE TABLE readd_vector;
+SELECT COUNT(*) AS original_rows FROM readd_vector;
+--let $assert_text=Rejected rebuild preserves the original whole-column index
+--let $vector_assert_value= `SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='readd_vector' AND index_name='vi' AND column_name='v' AND sub_part IS NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+DROP TABLE readd_vector;
+
+# Ordinary prefix indexes must retain their prefix, rather than inheriting
+# the vector-only whole-column rule.
+CREATE TABLE readd_prefix (id INT PRIMARY KEY, s VARCHAR(8), KEY k(s(3)));
+ALTER TABLE readd_prefix DROP COLUMN s, ADD COLUMN s VARCHAR(12), ALGORITHM=COPY;
+SELECT index_name,column_name,sub_part FROM information_schema.statistics
+ WHERE table_schema=DATABASE() AND table_name='readd_prefix' ORDER BY index_name,seq_in_index;
+--let $assert_text=Re-adding an ordinary indexed column preserves its explicit prefix
+--let $assert_cond= `SELECT sub_part=3 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='readd_prefix' AND index_name='k'`
+--source include/assert.inc
+DROP TABLE readd_prefix;
+--let $include_silent=0
+--echo # Rejected vector rebuild preserves its key; ordinary prefixes are preserved

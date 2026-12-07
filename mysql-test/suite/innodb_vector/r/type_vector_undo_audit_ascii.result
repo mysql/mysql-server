@@ -1,0 +1,14 @@
+CREATE TABLE ua(id VARCHAR(12) CHARACTER SET ascii NOT NULL, v VECTOR(3),u INT,s INT,
+PRIMARY KEY(id(4)),KEY si(s));
+INSERT INTO ua WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT CONCAT(LPAD(i,4,'0'),'old'),STRING_TO_VECTOR(IF(i<=500,'[-100,0,0]','[100,0,0]')),7,8 FROM n;
+CREATE VECTOR INDEX vi ON ua(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+START TRANSACTION;
+SET SESSION debug='+d,undo_record_audit,ua_pk_case';
+UPDATE ua SET id='0001new' WHERE id='0001old';
+SET SESSION debug='-d,undo_record_audit,ua_pk_case';
+ROLLBACK;
+include/assert.inc [Prefix PK suffix update rolls back to original bytes]
+DROP TABLE ua;
+ASCII prefix PK undo audit and rollback check passed.

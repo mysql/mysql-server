@@ -1,0 +1,38 @@
+CREATE TABLE diagnostic_scope (id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO diagnostic_scope WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+SELECT n, TO_VECTOR(CONCAT('[',n,',1,2]')) FROM seq;
+CREATE VECTOR INDEX vi_tab ON diagnostic_scope(v) USING IVF_AUX_TABLE(lists=4);
+include/assert.inc [The DD inventory includes the IVF_AUX_TABLE index]
+SELECT COUNT(*) AS registry_rows FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME='test.diagnostic_scope';
+registry_rows
+1
+include/assert.inc [The registry inventory contains exactly the TAB index]
+CREATE USER vector_diag_reader@localhost;
+GRANT SELECT ON test.diagnostic_scope TO vector_diag_reader@localhost;
+SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES;
+ERROR 42000: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation
+SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES_MEMORY;
+ERROR 42000: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation
+SELECT COUNT(*) FROM information_schema.INNODB_ALL_VECTOR_INDEXES;
+ERROR 42000: Access denied; you need (at least one of) the PROCESS privilege(s) for this operation
+GRANT PROCESS ON *.* TO vector_diag_reader@localhost;
+SELECT COUNT(*) AS registry_rows FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME='test.diagnostic_scope';
+registry_rows
+1
+include/assert.inc [PROCESS grants access to the same TAB registry snapshot]
+DROP USER vector_diag_reader@localhost;
+FLUSH TABLES diagnostic_scope;
+SELECT COUNT(*) FROM diagnostic_scope;
+COUNT(*)
+1000
+SELECT COUNT(*) AS persisted_tab_descriptors FROM information_schema.INNODB_ALL_VECTOR_INDEXES a JOIN information_schema.INNODB_TABLES t ON a.TABLE_ID=t.TABLE_ID WHERE t.NAME='test/diagnostic_scope';
+persisted_tab_descriptors
+1
+include/assert.inc [Reopening keeps the persisted TAB descriptor visible]
+DROP TABLE diagnostic_scope;
+SELECT COUNT(*) AS remaining_registry_rows FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME='test.diagnostic_scope';
+remaining_registry_rows
+0
+include/assert.inc [Drop removes the TAB registry entry]
+TAB diagnostic snapshots preserve scope, privilege checks and lifecycle.

@@ -1,0 +1,66 @@
+--echo # WL#17392 review: vector functions across rows and prepared execution
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DIM(CONCAT(_binary'', _binary''));
+CREATE TABLE vector_review (id INT PRIMARY KEY, v VECTOR(3), b VARBINARY(12));
+INSERT INTO vector_review VALUES
+  (1, TO_VECTOR('[1,2,3]'), TO_VECTOR('[1,2,3]')),
+  (2, NULL, NULL),
+  (3, TO_VECTOR('[4,5,6]'), TO_VECTOR('[4,5,6]'));
+SELECT id, VECTOR_CONCAT(v, v) IS NULL AS is_null,
+       VECTOR_DIM(VECTOR_CONCAT(v, v)) AS dims,
+       VECTOR_DISTANCE(VECTOR_CONCAT(v), v) AS distance
+FROM vector_review ORDER BY id;
+SELECT id, VECTOR_DISTANCE(VECTOR_TRIM(v, 2, 1),
+                          VECTOR_TRIM(v, 2, 1)) AS distance
+FROM vector_review ORDER BY id;
+--error ER_WRONG_ARGUMENTS
+SELECT VECTOR_TRIM(b, 2, 1) FROM vector_review;
+SELECT VECTOR_DISTANCE(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 2, 1),
+                       TO_VECTOR('[2,3]')) AS boundary_distance;
+--error ER_WRONG_ARGUMENTS
+SELECT VECTOR_TRIM(TO_VECTOR('[1,2,3]'), NULL);
+--error ER_WRONG_ARGUMENTS
+SELECT VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 1, NULL);
+--error ER_WRONG_ARGUMENTS
+SELECT VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 1, TO_VECTOR('[1]'));
+PREPARE p FROM 'SELECT VECTOR_DISTANCE(VECTOR_TRIM(?, 2, 1), TO_VECTOR(''[2,3]'')) AS distance';
+SET @v = TO_VECTOR('[1,2,3]');
+EXECUTE p USING @v;
+SET @v = NULL;
+EXECUTE p USING @v;
+SET @v = TO_VECTOR('[1,2,3]');
+EXECUTE p USING @v;
+DEALLOCATE PREPARE p;
+SET @saved_connection_cs = @@character_set_connection;
+SET @saved_connection_collation = @@collation_connection;
+SET character_set_connection = ucs2;
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[1,2,3]'), 'EUCLIDEAN') AS distance;
+SET character_set_connection = @saved_connection_cs;
+SET collation_connection = @saved_connection_collation;
+DROP TABLE vector_review;
+
+--echo # Standard FETCH NEXT and OFFSET apply to SELECT, not SHOW or HANDLER
+CREATE TABLE limit_review (id INT PRIMARY KEY);
+INSERT INTO limit_review VALUES (1), (2), (3), (4), (5);
+SELECT id FROM limit_review ORDER BY id FETCH NEXT 2 ROWS ONLY;
+SELECT id FROM limit_review ORDER BY id OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY;
+SELECT id FROM limit_review ORDER BY id OFFSET 3 ROWS;
+(SELECT id FROM limit_review ORDER BY id OFFSET 1 ROW) OFFSET 1 ROW;
+PREPARE p FROM 'SELECT id FROM limit_review ORDER BY id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY';
+SET @o=1, @n=2;
+EXECUTE p USING @o, @n;
+SET @o=3, @n=1;
+EXECUTE p USING @o, @n;
+DEALLOCATE PREPARE p;
+--error ER_PARSE_ERROR
+SHOW WARNINGS FETCH NEXT 1 ROW ONLY;
+--error ER_PARSE_ERROR
+SHOW ERRORS OFFSET 1 ROW;
+HANDLER limit_review OPEN;
+HANDLER limit_review READ FIRST LIMIT 2;
+--error ER_PARSE_ERROR
+HANDLER limit_review READ NEXT FETCH NEXT 1 ROW ONLY;
+--error ER_PARSE_ERROR
+HANDLER limit_review READ NEXT OFFSET 1 ROW;
+HANDLER limit_review CLOSE;
+DROP TABLE limit_review;

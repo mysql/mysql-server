@@ -1,0 +1,119 @@
+SET cte_max_recursion_depth=3100;
+SET vector_search_probes=1,vector_search_max_neighbors=10,
+vector_search_max_expansion_postings=0,vector_search_parallel=OFF;
+SET @q=TO_VECTOR('[0,0,0]');
+CREATE TABLE expansion_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO expansion_docs WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<3000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON expansion_docs(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=3);
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SELECT COUNT(*) INTO @kept_rows FROM expansion_docs;
+DELETE FROM expansion_docs WHERE id BETWEEN 11 AND 1499 OR id BETWEEN 1501 AND 2500;
+SELECT COUNT(*) INTO @old_population FROM expansion_docs;
+include/assert.inc [The keeper still sees all old rows after deletion]
+SET vector_search_probes=1,vector_search_max_expansion_postings=0;
+SET @center=TO_VECTOR('[1500,0,0]');
+SELECT COUNT(*),COALESCE(SUM(id=1500),0) INTO @cluster_count,@middle_count FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@center,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The sparse middle list contains only its one visible row]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM expansion_docs FORCE INDEX(vi)
+WHERE id>2500 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+include/assert.inc [Expansion regression exercises ANN]
+SET vector_search_parallel=(2=1);
+SET vector_search_probes=1,vector_search_max_neighbors=10;
+SET vector_search_max_expansion_postings=0;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Zero allowance forbids expansion even when a full heap has not discarded anything]
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@center,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Unfiltered zero-allowance scan stops at its sparse initial list]
+SET vector_search_max_expansion_postings=1;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@center,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Unfiltered scan completes another group to fill LIMIT]
+SET vector_search_max_expansion_postings=2;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Invisible middle-list postings consume expansion work before the third list]
+SET vector_search_max_expansion_postings=100000;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Exactly H eligible postings in the initial list permits expansion]
+SET @middle=TO_VECTOR('[1750,0,0]');
+SET vector_search_max_expansion_postings=1;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@middle,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [An expansion group completes even after crossing its allowance]
+INSERT INTO expansion_docs VALUES(3001,TO_VECTOR('[0,0,0]'));
+SET vector_search_max_expansion_postings=100000;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id BETWEEN 2501 AND 3000
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [H plus one eligible postings forbids expansion]
+DELETE FROM expansion_docs WHERE id=3001;
+SET vector_search_probes=3,vector_search_max_expansion_postings=0;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000000 ROWS ONLY) hits;
+include/assert.inc [Large LIMIT cannot exceed per-group candidate cap]
+SET vector_search_parallel=(1=1);
+SET vector_search_probes=1,vector_search_max_neighbors=10;
+SET vector_search_max_expansion_postings=0;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Zero allowance forbids expansion even when a full heap has not discarded anything]
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@center,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Unfiltered zero-allowance scan stops at its sparse initial list]
+SET vector_search_max_expansion_postings=1;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@center,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Unfiltered scan completes another group to fill LIMIT]
+SET vector_search_max_expansion_postings=2;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Invisible middle-list postings consume expansion work before the third list]
+SET vector_search_max_expansion_postings=100000;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Exactly H eligible postings in the initial list permits expansion]
+SET @middle=TO_VECTOR('[1750,0,0]');
+SET vector_search_max_expansion_postings=1;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@middle,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [An expansion group completes even after crossing its allowance]
+INSERT INTO expansion_docs VALUES(3001,TO_VECTOR('[0,0,0]'));
+SET vector_search_max_expansion_postings=100000;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi) WHERE id BETWEEN 2501 AND 3000
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [H plus one eligible postings forbids expansion]
+DELETE FROM expansion_docs WHERE id=3001;
+SET vector_search_probes=3,vector_search_max_expansion_postings=0;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM expansion_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000000 ROWS ONLY) hits;
+include/assert.inc [Large LIMIT cannot exceed per-group candidate cap]
+ROLLBACK;
+DROP TABLE expansion_docs;
+SET cte_max_recursion_depth=DEFAULT,vector_search_probes=DEFAULT,
+vector_search_max_neighbors=DEFAULT,vector_search_max_expansion_postings=DEFAULT,
+vector_search_parallel=DEFAULT;
+# IVF_AUX_TABLE expansion work and candidate limits passed

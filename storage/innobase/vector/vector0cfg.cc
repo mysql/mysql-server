@@ -1,12 +1,11 @@
 // Copyright (c) 2026, Oracle and/or its affiliates.
 // Copyright 2026 Google LLC
 
-/** @file kmeans/vector0cfg.cc
+/** @file vector/vector0cfg.cc
  Wrapper class to package vector related configurations/flags */
 
-#include <pthread.h>
 #include <vector0cfg.h>
-#include <vector0types.h>
+#include "vector0tab_types.h"
 
 #include <memory>
 #include <string>
@@ -15,8 +14,8 @@
 
 #include "my_rapidjson_size_t.h"
 #include "rapidjson/document.h"
-#include "rapidjson/writer.h"
 #include "rapidjson/stringbuffer.h"
+#include "rapidjson/writer.h"
 
 namespace ib_vector {
 
@@ -24,8 +23,8 @@ std::string VectorCfg::OptionLedger::to_verbose_string() const {
   ut_a(!m_edits.empty());
   std::string output = m_edits.rbegin()->second->name() + ": ";
   for (auto itr = m_edits.begin(); itr != m_edits.end(); itr++) {
-    output += itr->second->value() +
-              "(" + m_priority_table[itr->first].str + ")";
+    output +=
+        itr->second->value() + "(" + m_priority_table[itr->first].str + ")";
     if (std::next(itr) != m_edits.end()) {
       output += " -> ";
     }
@@ -33,10 +32,10 @@ std::string VectorCfg::OptionLedger::to_verbose_string() const {
   return output;
 }
 
-void VectorCfg::OptionLedger::to_json_object(rapidjson::Document& doc) const {
+void VectorCfg::OptionLedger::to_json_object(rapidjson::Document &doc) const {
   ut_a(!m_edits.empty());
 
-  rapidjson::Document::AllocatorType& allocator = doc.GetAllocator();
+  rapidjson::Document::AllocatorType &allocator = doc.GetAllocator();
 
   // create the object first
   rapidjson::Value node(rapidjson::kObjectType);
@@ -55,7 +54,6 @@ void VectorCfg::OptionLedger::to_json_object(rapidjson::Document& doc) const {
 VectorCfg::VectorCfg() {
   // Factory defaults are only applicable for build-time options.
   set(Options::INDEX_TYPE, IndexType::TREE_SQ, DEFAULT_SETTING);
-  set(Options::NUM_NEIGHBORS, 10, DEFAULT_SETTING);
   set(Options::TREE_LEVELS, 1, DEFAULT_SETTING);
   set(Options::CLUSTERS_PER_BLOCK, 16, DEFAULT_SETTING);
   set(Options::MIN_CLUSTER_SIZE, (float)10.0, DEFAULT_SETTING);
@@ -64,7 +62,7 @@ VectorCfg::VectorCfg() {
   set(Options::DIST_MEASURE, DistMeasure::L2_SQUARED, DEFAULT_SETTING);
 }
 
-VectorCfg::VectorCfg(const char* str) {
+VectorCfg::VectorCfg(const char *str) {
   rapidjson::Document doc;
   ut_a(!doc.Parse(str).HasParseError());
 
@@ -89,10 +87,8 @@ VectorCfg::VectorCfg(const char* str) {
   }
 }
 
-VectorCfg& VectorCfg::set(Options option,
-                          std::any value,
-                          VectorCfgPriority priority)
-{
+VectorCfg &VectorCfg::set(Options option, std::any value,
+                          VectorCfgPriority priority) {
   auto item = create_option(option, value);
   if (m_options.find(option) == m_options.end()) {
     m_options[option] = OptionLedger(option);
@@ -112,11 +108,24 @@ std::string VectorCfg::to_string() const {
   return output;
 }
 
-std::string VectorCfg::to_json_string() const {
+std::string VectorCfg::to_json_string(bool physical_only) const {
   rapidjson::Document doc;
   doc.SetObject();
 
   for (auto itr = m_options.begin(); itr != m_options.end(); itr++) {
+    if (physical_only) {
+      switch (itr->first) {
+        case Options::INDEX_TYPE:
+        case Options::DIST_MEASURE:
+        case Options::NUM_PARTITIONS:
+        case Options::VECTOR_DIMENSION:
+        case Options::NUM_QUERY_PARTITIONS:
+        case Options::NUM_SEARCH_TLP:
+          continue;
+        default:
+          break;
+      }
+    }
     itr->second.to_json_object(doc);
   }
 
@@ -128,8 +137,8 @@ std::string VectorCfg::to_json_string() const {
   return buffer.GetString();
 }
 
-std::shared_ptr<OptionItem> VectorCfg::create_option(
-    Options opt, std::any val) {
+std::shared_ptr<OptionItem> VectorCfg::create_option(Options opt,
+                                                     std::any val) {
   /* shared option pointer, what a name */
   using SOP = std::shared_ptr<OptionItem>;
   switch (opt) {
@@ -141,8 +150,6 @@ std::shared_ptr<OptionItem> VectorCfg::create_option(
       return SOP(new Option<Options::TREE_LEVELS>(val));
     case Options::NUM_PARTITIONS:
       return SOP(new Option<Options::NUM_PARTITIONS>(val));
-    case Options::NUM_NEIGHBORS:
-      return SOP(new Option<Options::NUM_NEIGHBORS>(val));
     case Options::SAMPLE_SIZE:
       return SOP(new Option<Options::SAMPLE_SIZE>(val));
     case Options::CLUSTERS_PER_BLOCK:
@@ -169,7 +176,7 @@ std::shared_ptr<OptionItem> VectorCfg::create_option(
 }
 
 std::shared_ptr<OptionItem> VectorCfg::create_option(
-    const std::string& opt_str, const std::string& val_str) {
+    const std::string &opt_str, const std::string &val_str) {
   auto opt = OptionItem::str_to_option(opt_str);
 
   using SOP = std::shared_ptr<OptionItem>;
@@ -182,8 +189,6 @@ std::shared_ptr<OptionItem> VectorCfg::create_option(
       return SOP(new Option<Options::TREE_LEVELS>(val_str));
     case Options::NUM_PARTITIONS:
       return SOP(new Option<Options::NUM_PARTITIONS>(val_str));
-    case Options::NUM_NEIGHBORS:
-      return SOP(new Option<Options::NUM_NEIGHBORS>(val_str));
     case Options::SAMPLE_SIZE:
       return SOP(new Option<Options::SAMPLE_SIZE>(val_str));
     case Options::CLUSTERS_PER_BLOCK:
@@ -210,4 +215,3 @@ std::shared_ptr<OptionItem> VectorCfg::create_option(
 }
 
 } /* namespace ib_vector */
-

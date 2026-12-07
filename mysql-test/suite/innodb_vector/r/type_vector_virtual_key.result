@@ -1,0 +1,12 @@
+CREATE TABLE t_virtual_vector(id INT PRIMARY KEY, raw VARCHAR(64),
+v VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL);
+INSERT INTO t_virtual_vector VALUES (1,'[1,2,3]',DEFAULT);
+CREATE VECTOR INDEX vi ON t_virtual_vector(v) USING IVF_AUX_TABLE(lists=1);
+ALTER TABLE t_virtual_vector ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1);
+CREATE TABLE t_virtual_inline(id INT PRIMARY KEY, raw VARCHAR(64),
+v VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL,
+VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+include/assert.inc [Rejected vector keys preserve generated values]
+include/assert.inc [Rejected vector keys publish no index]
+DROP TABLE t_virtual_vector;
+# Vector index on a virtual generated column rejected

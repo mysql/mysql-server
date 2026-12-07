@@ -1,0 +1,34 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+# Copyright 2026 Google LLC
+# Adapted to the common vector API controls.
+--echo # Test mode is a global boolean
+--let $assert_text=Test mode is a global boolean
+let $assert_cond=
+  [SELECT @@innodb_vector_tab_test_mode] =
+    [SELECT @@global.innodb_vector_tab_test_mode] AND
+  [SELECT @@global.innodb_vector_tab_test_mode] IN (0,1);
+--source include/assert.inc
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SET local innodb_vector_tab_test_mode=ON;
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SET session innodb_vector_tab_test_mode=ON;
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SET global innodb_vector_tab_test_mode=ON;
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SELECT @@local.innodb_vector_tab_test_mode;
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SELECT @@session.innodb_vector_tab_test_mode;
+--error ER_BAD_FIELD_ERROR
+SELECT innodb_vector_tab_test_mode;
+--echo # Performance schema exposes the read-only test switch
+SELECT COUNT(*), MIN(VARIABLE_VALUE),
+       IF(@@global.innodb_vector_tab_test_mode,'ON','OFF')
+INTO @sysvar_assert_count, @sysvar_assert_value, @sysvar_assert_expected
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_test_mode';
+--let $assert_text=Performance schema exposes the read-only test switch
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "[SELECT @sysvar_assert_expected]";
+--source include/assert.inc
+--echo innodb_vector_tab_test_mode_basic checks passed.

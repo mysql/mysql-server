@@ -2,6 +2,7 @@ SELECT NAME FROM performance_schema.setup_instruments
 WHERE find_in_set('controlled_by_default', PROPERTIES)
 ORDER BY NAME;
 NAME
+memory/innodb/vector_own_keys
 memory/sql/bison_stack
 memory/sql/Blob_mem_storage::storage
 memory/sql/Filesort_buffer::sort_keys
@@ -27,6 +28,7 @@ SELECT NAME, PROPERTIES, FLAGS FROM performance_schema.setup_instruments
 WHERE find_in_set('controlled_by_default', PROPERTIES)
 ORDER BY NAME;
 NAME	PROPERTIES	FLAGS
+memory/innodb/vector_own_keys	controlled_by_default	controlled
 memory/sql/bison_stack	controlled_by_default	controlled
 memory/sql/Blob_mem_storage::storage	controlled_by_default	controlled
 memory/sql/Filesort_buffer::sort_keys	controlled_by_default	controlled

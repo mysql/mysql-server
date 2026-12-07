@@ -1,0 +1,213 @@
+SET @optimizer_before=@@optimizer_switch;
+SET explain_json_format_version=2;
+SET vector_search_probes=1,
+vector_search_parallel=OFF,vector_search_max_expansion_postings=1000000;
+CREATE TABLE ann_opt(id INT PRIMARY KEY,keep_row INT NOT NULL,
+v VECTOR(3) NOT NULL, KEY ordinary(keep_row,id));
+INSERT INTO ann_opt WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+SELECT n,MOD(n,2),TO_VECTOR(CONCAT('[',IF(n<=10,n,100),',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON ann_opt(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=SQ8);
+SET @q=TO_VECTOR('[0,0,0]');
+ANALYZE TABLE ann_opt;
+Table	Op	Msg_type	Msg_text
+test.ann_opt	analyze	status	OK
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt WHERE id IN(1,2) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT id FROM ann_opt FORCE INDEX(vi)
+WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS uses_ann_iterator;
+uses_ann_iterator
+1
+include/assert.inc [Both optimizer combinations must actually choose ANN]
+SET @sort_path=REPLACE(JSON_UNQUOTE(JSON_SEARCH(@plan,'one','sort')),
+'.access_type','');
+SELECT JSON_EXTRACT(@plan,CONCAT(@sort_path,'.inputs[0].access_type'))='limit'
+       AS sort_wraps_survivor_limit,
+JSON_EXTRACT(@plan,CONCAT(@sort_path,'.inputs[0].inputs[0].access_type'))='filter'
+       AS survivor_limit_wraps_filter;
+sort_wraps_survivor_limit	survivor_limit_wraps_filter
+1	1
+include/assert.inc [Real-distance sort must wrap the survivor LIMIT, which wraps WHERE]
+# ANN applies WHERE before counting survivors and sorts real distances
+SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_opt FORCE INDEX(vi)
+WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id	d
+1	1
+3	3
+5	5
+# Index exclusion retains the ordinary filtered result
+SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_opt IGNORE INDEX(vi)
+WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id	d
+1	1
+3	3
+5	5
+# Replacing ordinary ref access preserves its WHERE predicate
+SELECT id FROM ann_opt FORCE INDEX FOR ORDER BY(vi)
+WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id
+1
+3
+5
+PREPARE ann_stmt FROM
+'SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,?,EUCLIDEAN) FETCH APPROXIMATE FIRST ? ROWS ONLY';
+SET @k=3;
+# Prepared ANN rebinds its query vector
+EXECUTE ann_stmt USING @q,@k;
+id
+1
+3
+5
+SET @other_q=TO_VECTOR('[10,0,0]');
+EXECUTE ann_stmt USING @other_q,@k;
+id
+9
+7
+5
+DEALLOCATE PREPARE ann_stmt;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id,VECTOR_DISTANCE(@q,v,EUCLIDEAN) AS d FROM ann_opt FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+# Unfiltered ANN also uses the shared survivor collector
+SELECT id FROM ann_opt FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(@q,v,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id
+1
+2
+3
+EXPLAIN ANALYZE SELECT id FROM ann_opt FORCE INDEX(vi)
+WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 0 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) DESC FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) OFFSET 1 ROWS FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN);
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT DISTINCT keep_row,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_opt FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,COSINE) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,v,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt IGNORE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+START TRANSACTION;
+UPDATE ann_opt SET v=TO_VECTOR('[0.5,0,0]') WHERE id=1;
+# Own updates still return three distinct survivors
+SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id
+1
+3
+5
+ROLLBACK;
+SET explain_json_format_version=2;
+SET vector_search_probes=1,
+vector_search_parallel=OFF,vector_search_max_expansion_postings=1000000;
+SET @q=TO_VECTOR('[0,0,0]');
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+UPDATE ann_opt SET v=TO_VECTOR('[8,0,0]') WHERE id=1;
+UPDATE ann_opt SET id=1001 WHERE id=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+# Own PK update rejects the obsolete snapshot posting
+SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id
+3
+5
+7
+ROLLBACK;
+UPDATE ann_opt SET v=TO_VECTOR('[1,0,0]') WHERE id=1;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+UPDATE ann_opt SET v=TO_VECTOR('[8,0,0]') WHERE id=1;
+DELETE FROM ann_opt WHERE id=1;
+# Own DELETE also rejects the obsolete snapshot posting
+SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+id
+3
+5
+7
+ROLLBACK;
+UPDATE ann_opt SET v=TO_VECTOR('[1,0,0]') WHERE id=1;
+DROP INDEX vi ON ann_opt;
+ALTER TABLE ann_opt MODIFY v VECTOR(3) NULL;
+CREATE VECTOR INDEX vi ON ann_opt(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=SQ8);
+INSERT INTO ann_opt VALUES(1001,1,NULL);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_opt FORCE INDEX(vi) WHERE keep_row=1 AND v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+SELECT @optimizer_before=@@optimizer_switch AS optimizer_switch_unchanged;
+optimizer_switch_unchanged
+1
+include/assert.inc [The scenario must not change the selected optimizer]
+DROP TABLE ann_opt;
+SET @plan=NULL,@sort_path=NULL,@q=NULL,@other_q=NULL,@metric=NULL,@k=NULL,@optimizer_before=NULL;
+SET explain_json_format_version=DEFAULT;
+SET vector_search_probes=DEFAULT,
+vector_search_parallel=DEFAULT,vector_search_max_expansion_postings=DEFAULT;

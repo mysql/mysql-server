@@ -1,0 +1,53 @@
+SET @saved_cte=@@cte_max_recursion_depth,@saved_explain=@@explain_json_format_version;
+SET cte_max_recursion_depth=10001,explain_json_format_version=2;
+SET vector_search_probes=100,vector_search_parallel=OFF,
+vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=20000;
+CREATE TABLE ann_population(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_population WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+SELECT n,TO_VECTOR(CONCAT('[',MOD(n,97)/96,',',MOD(n,101)/100,',',MOD(n,103)/102,']')) FROM seq;
+CREATE VECTOR INDEX vi ON ann_population(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100,encoding=SQ8);
+SET @q=TO_VECTOR('[0.1,0.2,0.3]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_population FORCE INDEX(vi) WHERE MOD(id,4)=0 AND MOD(id,3)=0 AND id<500 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*) INTO @rows FROM (SELECT id FROM ann_population FORCE INDEX(vi) WHERE MOD(id,4)=0 AND MOD(id,3)=0 AND id<500 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The initial 10000-row index supplies ten qualifying survivors]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The population test actually executes IVF_AUX_TABLE before deletion]
+DELETE FROM ann_population WHERE MOD(id,10)<>0;
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @rows,@unique_rows,@sum FROM (SELECT id FROM ann_population FORCE INDEX(vi) WHERE MOD(id,4)=0 AND MOD(id,3)=0 AND id<500 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Deleting ninety percent still returns all eight qualifying keys]
+DELETE FROM ann_population WHERE MOD(id,20)<>0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_population FORCE INDEX(vi) WHERE MOD(id,4)=0 AND MOD(id,3)=0 AND id<500 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @rows,@unique_rows,@sum FROM (SELECT id FROM ann_population FORCE INDEX(vi) WHERE MOD(id,4)=0 AND MOD(id,3)=0 AND id<500 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Fewer than LIMIT qualifying rows terminate naturally after further deletion]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [Population shrink has not replaced ANN with ordinary access]
+DELETE FROM ann_population WHERE MOD(id,1000)<>0 OR id=10000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_population FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @rows,@unique_rows,@sum FROM (SELECT id FROM ann_population FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Real sparse lists return all nine live keys once and then EOF]
+DELETE FROM ann_population;
+SELECT COUNT(*) INTO @rows FROM (SELECT id FROM ann_population FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [An index whose live population is empty terminates with zero rows]
+DROP TABLE ann_population;
+SET cte_max_recursion_depth=@saved_cte,explain_json_format_version=@saved_explain;
+SET vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT;
+# ANN population shrink: real deletes, sparse lists and natural EOF verified

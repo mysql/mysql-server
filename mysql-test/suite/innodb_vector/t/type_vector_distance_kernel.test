@@ -1,0 +1,61 @@
+# Exercise SQL semantics around the CPU-independent arithmetic kernels.
+
+
+SET @one=REPEAT(UNHEX('0000803F'),768),@zero=REPEAT(UNHEX('00000000'),768),
+    @negative=REPEAT(UNHEX('000080BF'),768);
+--let $assert_text=Existing metrics and aliases keep their SQL meaning
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT VECTOR_DISTANCE(@one,@zero,EUCLIDEAN)=SQRT(768) AND VECTOR_DISTANCE(@one,@zero,EUCLIDEAN)=SQRT(768) AND VECTOR_DISTANCE(@one,@one,DOT)=-768 AND VECTOR_DISTANCE(@one,@one,COSINE)=0 AND VECTOR_DISTANCE(@one,@negative,COSINE)=2 AND VECTOR_DISTANCE(@one,@zero,COSINE) IS NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+SET @metric=CONVERT('EUCLIDEAN' USING utf16);
+--error ER_PARSE_ERROR
+PREPARE distance_stmt FROM 'SELECT VECTOR_DISTANCE(?,?,?) INTO @score';
+SET @tail=REPEAT(UNHEX('0000803F'),17),@z17=REPEAT(UNHEX('00000000'),17),
+    @nan17=CONCAT(UNHEX('0000C07F'),REPEAT(UNHEX('0000803F'),16)),
+    @inf17=CONCAT(UNHEX('0000807F'),REPEAT(UNHEX('0000803F'),16));
+--let $assert_text=The block and tail agree and zero norm still takes precedence
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT VECTOR_DISTANCE(@tail,@z17,EUCLIDEAN)=SQRT(17) AND VECTOR_DISTANCE(@nan17,@z17,COSINE) IS NULL AND VECTOR_DISTANCE(@z17,@inf17,COSINE) IS NULL AND VECTOR_DISTANCE(NULL,@tail,EUCLIDEAN) IS NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--disable_result_log
+--error ER_DATA_OUT_OF_RANGE
+SELECT VECTOR_DISTANCE(@nan17,@tail,COSINE);
+--error ER_DATA_OUT_OF_RANGE
+SELECT VECTOR_DISTANCE(@inf17,@tail,EUCLIDEAN);
+--error ER_DATA_OUT_OF_RANGE
+SELECT VECTOR_DISTANCE(@nan17,@tail,DOT);
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DISTANCE(UNHEX('0102'),@tail,EUCLIDEAN);
+--error ER_PARSE_ERROR
+SELECT VECTOR_DISTANCE(@one,@zero,'not-a-metric');
+--enable_result_log
+SET @tiny=REPEAT(UNHEX('01000000'),17),@huge=REPEAT(UNHEX('FFFF7F7F'),17),
+    @minus_huge=REPEAT(UNHEX('FFFF7FFF'),17);
+--let $assert_text=Finite float32 extremes do not underflow to zero or overflow double
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT VECTOR_DISTANCE(@tiny,@z17,EUCLIDEAN)>0 AND VECTOR_DISTANCE(@huge,@minus_huge,EUCLIDEAN) BETWEEN 1e39 AND 1e40] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+# Binary arguments historically allow more elements than a VECTOR column.
+# The kernel integration must not import a new SQL length restriction.
+--let $assert_text=Raw binary vectors retain the existing length behavior
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT VECTOR_DISTANCE(REPEAT(UNHEX('0000803F'),16384),REPEAT(UNHEX('00000000'),16384),EUCLIDEAN)=128] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+CREATE TABLE distance_metrics(id INT PRIMARY KEY);
+INSERT INTO distance_metrics VALUES(1),(2);
+--error ER_PARSE_ERROR
+SELECT SUM(VECTOR_DISTANCE(@one,@zero,IF(id=1,EUCLIDEAN,DOT)))
+INTO @score FROM distance_metrics;
+DROP TABLE distance_metrics;
+SET @one=NULL,@zero=NULL,@negative=NULL,@metric=NULL,@score=NULL,@tail=NULL,
+    @z17=NULL,@nan17=NULL,@inf17=NULL,@tiny=NULL,@huge=NULL,@minus_huge=NULL;
+--enable_query_log
+--echo # CPU-independent distance kernels preserve SQL argument and error semantics

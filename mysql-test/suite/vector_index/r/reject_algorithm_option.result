@@ -1,0 +1,3 @@
+include/assert.inc [Rejected inline definition leaves no table behind]
+include/assert.inc [USING alone still identifies the backend and creates the index]
+Algorithm is selected only by USING.

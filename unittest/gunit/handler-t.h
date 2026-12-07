@@ -44,6 +44,7 @@ class Mock_HANDLER : public Base_mock_HANDLER {
               (override));
   MOCK_METHOD(Cost_estimate, index_scan_cost,
               (unsigned index, double ranges, double rows), (override));
+  MOCK_METHOD(bool, vector_index_scan_is_supported, (uint index), (override));
 
   Mock_HANDLER(handlerton *ht_arg, TABLE_SHARE *share_arg)
       : Base_mock_HANDLER(ht_arg, share_arg) {

@@ -1,0 +1,35 @@
+SET @saved_global=@@global.innodb_vector_tab_max_mem_size;
+SELECT @@session.innodb_vector_tab_max_mem_size;
+ERROR HY000: Variable 'innodb_vector_tab_max_mem_size' is a GLOBAL variable
+SET SESSION innodb_vector_tab_max_mem_size=134217728;
+ERROR HY000: Variable 'innodb_vector_tab_max_mem_size' is a GLOBAL variable and should be set with SET GLOBAL
+SET GLOBAL innodb_vector_tab_max_mem_size=268435456;
+include/assert.inc [Memory budget updates dynamically]
+# Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+include/assert.inc [Memory budget exposed by performance schema]
+# Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+include/assert.inc [Memory budget exposed by performance schema]
+SET GLOBAL innodb_vector_tab_max_mem_size=134217728;
+include/assert.inc [Memory budget updates dynamically]
+# Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+include/assert.inc [Memory budget exposed by performance schema]
+# Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+include/assert.inc [Memory budget exposed by performance schema]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_global;
+innodb_vector_tab_max_mem_size_basic checks passed.

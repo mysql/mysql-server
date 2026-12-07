@@ -1,0 +1,274 @@
+SET explain_json_format_version=2;
+SET vector_search_parallel=OFF,vector_search_probes=1,
+vector_search_max_neighbors=1000,vector_search_max_expansion_postings=0;
+SET @q=TO_VECTOR('[0,0,0]');
+CREATE TABLE ase_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ase_docs WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+SELECT n,TO_VECTOR(CONCAT('[',IF(n<=3,1,n),',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON ase_docs(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=SQ8);
+CREATE TABLE ase_tags(id INT PRIMARY KEY,doc_id INT NOT NULL,
+label VARCHAR(20) NOT NULL,KEY(doc_id));
+INSERT INTO ase_tags VALUES
+(1,1,'z'),(2,1,'a'),(3,2,'y'),(4,2,'b'),(5,3,'x'),(6,3,'c');
+CREATE FUNCTION ase_negative(i INT) RETURNS INT DETERMINISTIC NO SQL
+RETURN -i|
+CREATE FUNCTION ase_sequence(i INT) RETURNS INT NOT DETERMINISTIC NO SQL
+BEGIN
+SET @ase_calls=COALESCE(@ase_calls,0)+1;
+RETURN -@ase_calls;
+END|
+# Distance alone: no extra expression-preservation stage
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ase_docs FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 3 rows;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL
+AS uses_ann,
+NOT @sort_preserves_values AS avoids_expression_materialization;
+uses_ann	avoids_expression_materialization
+1	1
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ase_docs FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 3 rows;
+d
+1
+1
+1
+# Base-table field tiebreaker, also projected through an alias
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,id AS s FROM ase_docs FORCE INDEX(vi) ORDER BY d,s DESC FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL
+AS uses_ann,
+NOT @sort_preserves_values AS avoids_expression_materialization;
+uses_ann	avoids_expression_materialization
+1	1
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,id AS s FROM ase_docs FORCE INDEX(vi) ORDER BY d,s DESC FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	3
+1	2
+1	1
+# Cheap deterministic function is not a stored program or nondeterministic
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ABS(id-4) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL
+AS uses_ann,
+NOT @sort_preserves_values AS avoids_expression_materialization;
+uses_ann	avoids_expression_materialization
+1	1
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ABS(id-4) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	1
+1	2
+1	3
+# Joined field and fanout: direct sort preserves every inner row
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,t.id,t.label FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,t.label FETCH APPROXIMATE FIRST 6 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL
+AS uses_ann,
+NOT @sort_preserves_values AS avoids_expression_materialization;
+uses_ann	avoids_expression_materialization
+1	1
+SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,t.id,t.label FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,t.label FETCH APPROXIMATE FIRST 6 ROWS;
+distance	id	label
+1	2	a
+1	4	b
+1	6	c
+1	5	x
+1	3	y
+1	1	z
+# Cheap expression involving both tables also permits direct sorting
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,d.id+t.id AS s,t.label FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s,t.label FETCH APPROXIMATE FIRST 6 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL
+AS uses_ann,
+NOT @sort_preserves_values AS avoids_expression_materialization;
+uses_ann	avoids_expression_materialization
+1	1
+SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,d.id+t.id AS s,t.label FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s,t.label FETCH APPROXIMATE FIRST 6 ROWS;
+distance	s	label
+1	2	z
+1	3	a
+1	5	y
+1	6	b
+1	8	x
+1	9	c
+# Stored program: preserve its value even when declared deterministic
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_negative(id) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_negative(id) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	-3
+1	-2
+1	-1
+# Ordinary scan preserves a nondeterministic stored-function value
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s FROM ase_docs IGNORE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 0 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SET @ase_calls=0;
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s FROM ase_docs IGNORE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+# Seeded RAND is nondeterministic without being a stored program
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ROUND(RAND(17),6) AS s FROM ase_docs IGNORE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 0 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ROUND(RAND(17),6) AS s FROM ase_docs IGNORE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	0.191666
+1	0.408333
+1	0.883333
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ROUND(RAND(17),6) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ROUND(RAND(17),6) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	0.191666
+1	0.408333
+1	0.883333
+# ANN must display the same values it used as sort keys
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SET @ase_calls=0;
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+# Joined nondeterministic tiebreaker is evaluated per surviving SQL row
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,ase_sequence(t.id) AS s FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s FETCH APPROXIMATE FIRST 6 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SET @ase_calls=0;
+SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,ase_sequence(t.id) AS s FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s FETCH APPROXIMATE FIRST 6 ROWS;
+distance	s
+1	-6
+1	-5
+1	-4
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+6
+# Prepared execution must preserve values afresh on each invocation
+PREPARE ase_stmt FROM
+'SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s
+  FROM ase_docs FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS';
+SET @ase_calls=0;
+EXECUTE ase_stmt;
+d	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+SET @ase_calls=0;
+EXECUTE ase_stmt;
+d	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+DEALLOCATE PREPARE ase_stmt;
+# Preservation must evaluate only K survivors, not the whole candidate pool
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=20 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SET @ase_calls=0;
+SELECT VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d,ase_sequence(id) AS s FROM ase_docs FORCE INDEX(vi) WHERE id<=20 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS;
+d	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+# Joined fanout is limited before preserving expression values
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,ase_sequence(t.id) AS s FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SET @ase_calls=0;
+SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,ase_sequence(t.id) AS s FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s FETCH APPROXIMATE FIRST 3 ROWS;
+distance	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+# Preserved joined values also survive row-ID filesort
+EXPLAIN FORMAT=JSON INTO @sort_plan SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,ase_sequence(t.id) AS s FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s FETCH APPROXIMATE FIRST 3 ROWS;
+SET @sort_preserves_values=
+JSON_SEARCH(@sort_plan,'one','stream') IS NOT NULL OR
+JSON_SEARCH(@sort_plan,'one','materialize') IS NOT NULL;
+SELECT @sort_preserves_values AS preserves_expression_values, (JSON_SEARCH(@sort_plan,'one','index_distance_scan') IS NOT NULL) = 1 AS uses_expected_access;
+preserves_expression_values	uses_expected_access
+1	1
+SET @ase_calls=0;
+SELECT VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) AS distance,ase_sequence(t.id) AS s FROM ase_docs d FORCE INDEX(vi) STRAIGHT_JOIN ase_tags t ON t.doc_id=d.id WHERE d.id<=3 ORDER BY distance,s FETCH APPROXIMATE FIRST 3 ROWS;
+distance	s
+1	-3
+1	-2
+1	-1
+SELECT @ase_calls AS calls;
+calls
+3
+DROP FUNCTION ase_sequence;
+DROP FUNCTION ase_negative;
+DROP TABLE ase_tags,ase_docs;
+SET explain_json_format_version=DEFAULT;
+SET vector_search_parallel=DEFAULT,vector_search_probes=DEFAULT,
+vector_search_max_neighbors=DEFAULT,vector_search_max_expansion_postings=DEFAULT;

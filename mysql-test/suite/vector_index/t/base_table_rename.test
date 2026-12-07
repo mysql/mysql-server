@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 # Testing base table rename works with and without vector index
 
 use test;
@@ -13,12 +15,12 @@ RENAME TABLE t1 to t2;
 --let $table_name=t2
 --source suite/vector_index/include/assert_table_id_unchanged.inc
 
-CREATE VECTOR INDEX vec_index ON t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product NUM_LEAVES=10;
+CREATE VECTOR INDEX vec_index ON t2(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8,lists=10);
 SELECT table_name FROM information_schema.innodb_vector_indexes where table_name = 'test.t2';
 
 # Show we can work with table and index
 INSERT INTO t2 VALUES (10000, string_to_vector('[0.5,0.5,0.5]'));
-SELECT i FROM t2 ORDER BY APPROX_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), 'distance_measure=dot_product') LIMIT 1;
+SELECT i FROM t2 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 
 RENAME TABLE t2 to t1;
 --let $table_name=t1
@@ -28,7 +30,7 @@ SELECT table_name FROM information_schema.innodb_vector_indexes where table_name
 
 # Show we can work with table and index
 UPDATE t1 SET i = 11000 WHERE i = 10000;
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), 'distance_measure=dot_product') LIMIT 1;
+SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 
 # Test index name change
 SELECT index_name FROM information_schema.innodb_vector_indexes WHERE table_name = 'test.t1';
@@ -36,6 +38,8 @@ ALTER TABLE t1 RENAME INDEX vec_index TO vec_index_changed;
 SELECT index_name FROM information_schema.innodb_vector_indexes WHERE table_name = 'test.t1';
 
 # Show we can work drop the index
+SELECT i FROM t1 FORCE INDEX(vec_index_changed) WHERE j IS NOT NULL
+ ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 DROP INDEX vec_index_changed ON t1;
 
 --echo # cleanup

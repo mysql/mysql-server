@@ -1,0 +1,77 @@
+SET @saved_explain_version=@@explain_json_format_version;
+SET explain_json_format_version=2;
+SET vector_search_parallel=OFF,vector_search_probes=10,
+vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=1000;
+SET @q=STRING_TO_VECTOR('[0,1,2]');
+CREATE TABLE ann_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_docs WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX vi ON ann_docs(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE TABLE ann_peer(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_peer SELECT * FROM ann_docs;
+CREATE TABLE ann_fanout(n INT PRIMARY KEY);
+INSERT INTO ann_fanout VALUES(0),(1);
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,f.n FROM ann_docs d FORCE INDEX(vi),ann_fanout f WHERE d.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,f.n FROM ann_docs d FORCE INDEX(vi),ann_fanout f WHERE d.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,f.n FROM ann_docs d FORCE INDEX(vi),ann_fanout f WHERE f.n>=0 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,f.n FROM ann_docs d FORCE INDEX(vi),ann_fanout f WHERE f.n>=0 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id WHERE d.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id WHERE d.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id WHERE p.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id WHERE p.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id AND d.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id AND d.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id AND p.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,p.id AS peer_id FROM ann_docs d FORCE INDEX(vi) JOIN ann_peer p ON p.id=d.id AND p.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,p.id AS peer_id FROM ann_peer p JOIN ann_docs d FORCE INDEX(vi) ON p.id=d.id AND p.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),VECTOR_DISTANCE(p.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Original join shape must use a streaming ANN plan]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM (SELECT d.id,p.id AS peer_id FROM ann_peer p JOIN ann_docs d FORCE INDEX(vi) ON p.id=d.id AND p.id BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),VECTOR_DISTANCE(p.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The joined ANN query fills LIMIT and preserves legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The joined query actually executed IVF_AUX_TABLE]
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @rows,@keys FROM
+(SELECT d.id,f.n FROM ann_docs d FORCE INDEX(vi) JOIN ann_fanout f ON TRUE
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 9 ROWS ONLY) hits;
+include/assert.inc [LIMIT may stop after the first of two joined matches]
+DELETE FROM ann_fanout;
+SELECT COUNT(*) INTO @rows FROM
+(SELECT d.id FROM ann_docs d FORCE INDEX(vi) JOIN ann_fanout f ON TRUE
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [An empty inner relation produces no output]
+DROP TABLE ann_fanout,ann_peer,ann_docs;
+SET vector_search_parallel=DEFAULT,vector_search_probes=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT;
+SET explain_json_format_version=@saved_explain_version;
+# ANN cross joins, unconstrained inner joins, two-table sort and fanout verified

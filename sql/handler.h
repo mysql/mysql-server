@@ -100,6 +100,7 @@ class MDL_ticket;
 
 namespace dd {
 class Properties;
+class Index;
 }  // namespace dd
 struct AccessPath;
 struct JoinHypergraph;
@@ -115,11 +116,6 @@ struct handlerton;
 
 typedef struct xid_t XID;
 typedef struct st_xarecover_txn XA_recover_txn;
-struct VectorSearchOptions {
-  int num_leaves_to_search;
-  int num_neighbors;
-  int64_t stream_id = 0;
-};
 struct MDL_key;
 
 namespace dd {
@@ -2930,6 +2926,14 @@ struct handlerton {
   fill_is_table_t fill_is_table;
   dict_init_t dict_init;
   ddse_dict_init_t ddse_dict_init;
+
+  /** Validate already decoded vector options while constructing TABLE_SHARE.
+  Common Server code owns the logical DD codec. The engine checks supported
+  options, required values and physical metadata before the KEY is published.
+  No handler or key parts exist yet, so validation must not access rows or
+  retain these temporary arguments. Return true after reporting an error. */
+  bool (*validate_vector_index_metadata)(const dd::Index &,
+                                         const KEY *){nullptr};
   dict_register_dd_table_id_t dict_register_dd_table_id;
   dict_cache_reset_t dict_cache_reset;
   dict_cache_reset_tables_and_tablespaces_t
@@ -3724,9 +3728,6 @@ class Alter_inplace_info {
 
   // Set or remove column's MASKING POLICY name
   static const HA_ALTER_FLAGS ALTER_COLUMN_MASKING = 1ULL << 50;
-
-  // Add Vector Index
-  static const HA_ALTER_FLAGS ADD_VECTOR_INDEX = 1ULL << 51;
 
   /**
     Create options (like MAX_ROWS) for the new version of table.
@@ -4758,12 +4759,6 @@ class Ft_hints {
     get_partition_handler()
 */
 
-/** Forward declaration for Vector Indexes. */
-class VectorSearchResults;
-namespace ib_vector {
-class VectorCfg;
-}
-
 class handler {
   friend class Partition_handler;
 
@@ -5137,7 +5132,10 @@ class handler {
   int ha_check_foreign_constraints(THD *thd, size_t n_threads);
   int ha_repair(THD *thd, HA_CHECK_OPT *check_opt);
   void ha_start_bulk_insert(ha_rows rows);
-  int ha_end_bulk_insert();
+  /** End bulk insertion, including cleanup after a failed insert or COPY.
+  Only a successful COPY supplies its mutable destination definition, allowing
+  finish_copy_build() to complete the build before DDL publication. */
+  int ha_end_bulk_insert(dd::Table *copy_table_def = nullptr);
   int ha_bulk_update_row(const uchar *old_data, uchar *new_data,
                          uint *dup_key_found);
   int ha_delete_all_rows();
@@ -5160,14 +5158,6 @@ class handler {
 
   int ha_unload_table(const char *db_name, const char *table_name,
                       bool error_if_not_loaded);
-
-  int ha_cloudsql_vector_ann_search(std::vector<float> &&query,
-                                    VectorSearchOptions search_options,
-                                    VectorSearchResults *results);
-
-  int ha_cloudsql_vector_ann_cleanup(int64_t stream_id);
-
-  bool ha_cloudsql_ann_index_usable();
 
   /**
     Initializes a parallel scan. It creates a parallel_scan_ctx that has to
@@ -5581,6 +5571,25 @@ class handler {
 
   virtual Cost_estimate read_cost(uint index, double ranges, double rows);
 
+  /** Distance-scan estimates in the same cost units as read_cost(). Total
+    cost includes startup; output rows precede SQL filters, joins and LIMIT. */
+  struct Distance_scan_cost {
+    double startup_cost;
+    double total_cost;
+    double output_rows;
+  };
+
+  /** Estimate one distance scan without executing it or loading its data.
+    The default deliberately preserves the existing one-range/full-row cost.
+    Engines may route this to the selected index implementation. A finite
+    limit is a query demand hint, not permission to ignore later filters.
+    HA_POS_ERROR means no LIMIT. */
+  virtual Distance_scan_cost distance_scan_cost(uint index,
+                                                ha_rows limit [[maybe_unused]],
+                                                double rows) {
+    return {0.0, read_cost(index, 1.0, rows).total_cost(), rows};
+  }
+
   /**
     Cost estimate for doing a number of non-sequentially accesses
     against the storage engine. Such accesses can be either number
@@ -5866,6 +5875,43 @@ class handler {
   }
 
   /**
+    Validate and normalize a vector-index algorithm's generic options.
+
+    Called by the SQL DDL layer after generic vector-index checks have
+    completed and the target storage engine is known.  Implementations set a
+    diagnostic and return true on error. The default rejects the definition;
+    advertising support alone must not silently accept unvalidated options.
+  */
+  virtual bool validate_vector_index_options(THD *thd [[maybe_unused]],
+                                             const KEY_CREATE_INFO &create_info
+                                             [[maybe_unused]],
+                                             KEY *key_info
+                                             [[maybe_unused]]) const;
+
+  /** Whether this statement can use a particular vector index. Engines must
+    check both the read mode and index-creation visibility for an existing view;
+    otherwise the optimizer keeps ordinary scan and sort alternatives.
+    Execution must still pin/recheck its view before collecting candidates. */
+  virtual bool vector_index_scan_is_supported(uint keynr [[maybe_unused]]) {
+    return false;
+  }
+
+  /** Capture controls for a bounded ANN scan.
+
+    @param nrows Positive finite number of rows requested by the caller.
+    @param might_ask_for_more Whether the caller might need more than nrows
+    candidates to obtain the requested number of rows.
+
+    The handler must not return the same visible base row more than once during
+    one scan execution, even if its vector index proposes several postings for
+    that row. SQL filtering and joins happen after this boundary; legitimate
+    joined output rows from one base-row visit must remain intact.
+  */
+  virtual void configure_vector_scan(ha_rows nrows [[maybe_unused]],
+                                     bool might_ask_for_more [[maybe_unused]]) {
+  }
+
+  /**
     Check if SE supports specific key algorithm.
 
     @note This method is never used for FULLTEXT or SPATIAL keys.
@@ -6014,29 +6060,6 @@ class handler {
   virtual int rnd_next(uchar *buf) = 0;
   /// @see index_read_map().
   virtual int rnd_pos(uchar *buf, uchar *pos) = 0;
-
-  virtual int cloudsql_vector_ann_search([[maybe_unused]] std::vector<float> &&query,
-                                         [[maybe_unused]] VectorSearchOptions search_options,
-                                         [[maybe_unused]] VectorSearchResults *results) {
-    return HA_ERR_WRONG_COMMAND;
-  }
-
-  /**
-    Cleanup the ANN query cache of a stream ANN search call series
-    @param stream_id The stream id of the ANN search call series
-    @param st_handle The sub table handle used by the ANN search call series
-    @return 0 on success, non-zero on failure.
-    @remarks If called from outside of cloudsql_vector_ann_search, make sure
-             st_handle is set to nullptr because the caller does not have such
-             knowledge. It can also be called by cloudsql_vector_ann_search in
-             case the search is not using stream mode. In that case the
-             stream_id must be set to 0.
-   */
-  virtual int cloudsql_vector_ann_cleanup([[maybe_unused]] int64_t stream_id, [[maybe_unused]] void* st_handle) {
-    return HA_ERR_WRONG_COMMAND;
-  }
-
-  virtual bool cloudsql_ann_index_usable() { return false; }
 
   virtual int ft_read(uchar *) { return HA_ERR_WRONG_COMMAND; }
 
@@ -7124,6 +7147,15 @@ class handler {
   }
   virtual void start_bulk_insert(ha_rows) {}
   virtual int end_bulk_insert() { return 0; }
+
+  /** Complete an ALTER TABLE COPY build and describe its effective metadata.
+  Called only after all source rows were copied and end_bulk_insert() succeeded.
+  Cleanup needed even when copying fails belongs in end_bulk_insert(), not here.
+  The definition is borrowed for this call and may not yet exist in the
+  persistent dictionary. Modify it in memory only; Server owns its persistence
+  and the enclosing DDL transaction. A failure aborts that DDL transaction.
+  @return 0 on success, otherwise a handler error code. */
+  virtual int finish_copy_build(dd::Table *) { return 0; }
 
   /**
     Does this handler want to get a Record_buffer for multi-row reads

@@ -45,9 +45,8 @@
 #include "sql/enum_query_type.h"
 #include "sql/field.h"
 #include "sql/item.h"
-#include "sql/item_cmpfunc.h"  // Item_bool_func
-#include "sql/item_func.h"     // Item_func
-#include "sql/iterators/cloudsql_vector_iterators.h"
+#include "sql/item_cmpfunc.h"    // Item_bool_func
+#include "sql/item_func.h"       // Item_func
 #include "sql/parse_location.h"  // POS
 #include "sql/sql_const.h"
 #include "sql_string.h"
@@ -1280,11 +1279,49 @@ class Item_func_compress final : public Item_str_func {
   String *val_str(String *str) override;
 };
 
-class Item_func_to_vector final : public Item_str_func {
+class Item_vector_func : public Item_str_func {
+  typedef Item_str_func super;
+
+ public:
+  Item_vector_func() : Item_str_func() { set_data_type_vector(0); }
+  explicit Item_vector_func(const POS &pos) : Item_str_func(pos) {
+    set_data_type_vector(0);
+  }
+
+  Item_vector_func(Item *a) : Item_str_func(a) { set_data_type_vector(0); }
+  Item_vector_func(const POS &pos, Item *a) : Item_str_func(pos, a) {
+    set_data_type_vector(0);
+  }
+
+  Item_vector_func(Item *a, Item *b) : Item_str_func(a, b) {
+    set_data_type_vector(0);
+  }
+
+  Item_vector_func(const POS &pos, Item *a, Item *b)
+      : Item_str_func(pos, a, b) {
+    set_data_type_vector(0);
+  }
+
+  Item_vector_func(Item *a, Item *b, Item *c) : Item_str_func(a, b, c) {
+    set_data_type_vector(0);
+  }
+
+  Item_vector_func(const POS &pos, Item *a, Item *b, Item *c)
+      : Item_str_func(pos, a, b, c) {
+    set_data_type_vector(0);
+  }
+
+  Item_vector_func(const POS &pos, PT_item_list *opt_list)
+      : Item_str_func(pos, opt_list) {
+    set_data_type_vector(0);
+  }
+};
+
+class Item_func_to_vector final : public Item_vector_func {
   String buffer;
 
  public:
-  Item_func_to_vector(const POS &pos, Item *a) : Item_str_func(pos, a) {}
+  Item_func_to_vector(const POS &pos, Item *a) : Item_vector_func(pos, a) {}
   bool resolve_type(THD *thd) override;
   const char *func_name() const override { return "to_vector"; }
   String *val_str(String *str) override;
@@ -1303,6 +1340,37 @@ class Item_func_from_vector final : public Item_str_ascii_func {
   bool resolve_type(THD *thd) override;
   const char *func_name() const override { return "from_vector"; }
   String *val_str_ascii(String *str) override;
+};
+
+class Item_func_vector_trim final : public Item_vector_func {
+ public:
+  Item_func_vector_trim(const POS &pos, Item *a, Item *b, Item *c)
+      : Item_vector_func(pos, a, b, c) {}
+  Item_func_vector_trim(const POS &pos, Item *a, Item *b)
+      : Item_vector_func(pos, a, b) {}
+  bool resolve_type(THD *thd) override;
+  const char *func_name() const override { return "vector_trim"; }
+  String *val_str(String *str) override;
+
+ private:
+  /// Offset for trimming
+  uint32_t m_offset;
+  /// Trimming
+  uint32_t m_trim;
+  // For evaluation of result
+  String tmp_value;
+};
+
+class Item_func_vector_concat final : public Item_vector_func {
+ public:
+  Item_func_vector_concat(const POS &pos, PT_item_list *opt_list)
+      : Item_vector_func(pos, opt_list) {}
+  bool resolve_type(THD *thd) override;
+  const char *func_name() const override { return "vector_concat"; }
+  String *val_str(String *str) override;
+
+ private:
+  String tmp_value{"", 0, collation.collation};  // Initialize to empty
 };
 
 class Item_func_uncompress final : public Item_str_func {

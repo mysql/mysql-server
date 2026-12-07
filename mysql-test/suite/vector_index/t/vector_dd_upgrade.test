@@ -1,0 +1,66 @@
+# Exercise a real supported 9.7 LTS datadir upgrade before creating vector DD.
+# Reuse the archive from innodb.instant_ddl_upgrade_update rather than add a
+# binary seed. Its t2_dynamic has PRIMARY(id), longtext, and an instant-added
+# nullable c2. It contains no historical user FK: the FK below is created only
+# after upgrade and is a coexistence/reopen check, not an FK migration test.
+--source include/not_valgrind.inc
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--disable_query_log
+--disable_result_log
+--let $include_silent=1
+--let $do_not_echo_parameters=1
+--let $upgrade_root=$MYSQL_TMP_DIR/vector_dd_upgrade
+--mkdir $upgrade_root
+--let $upgrade_archive=$MYSQLTEST_VARDIR/std_data/instant_ddl/instant_ddl_upgrade_update_9_7_1.zip
+--file_exists $upgrade_archive
+--source include/shutdown_mysqld.inc
+--exec unzip -qo $upgrade_archive -d $upgrade_root
+--let $upgrade_datadir=$upgrade_root/data
+--let $restart_parameters=restart: --datadir=$upgrade_datadir --innodb-page-size=16k --lower_case_table_names=1
+# The restart helpers restore query/result logging. Retain the restart
+# markers, DDL, expected FK errors and ANN checks in the result file; only
+# the initial capability probes and archive setup are intentionally quiet.
+--source include/start_mysqld.inc
+
+# Do not infer the original patch release from the archive's historical name.
+# Require a completed real upgrade from the supported 9.7 LTS line instead.
+--let $assert_text=The archived 9.7 datadir actually completed a server upgrade
+--let $assert_file=$MYSQLTEST_VARDIR/log/mysqld.1.err
+--let $assert_select=Server upgrade from '907[0-9]+' to '[0-9]+' completed
+--let $assert_count_condition=>= 1
+--source include/assert_grep.inc
+
+CREATE TABLE upgraded_vectors (
+  id INT PRIMARY KEY,
+  parent_id INT NOT NULL,
+  v VECTOR(3) NOT NULL,
+  KEY by_parent(parent_id),
+  CONSTRAINT upgraded_vectors_fk FOREIGN KEY(parent_id)
+    REFERENCES t2_dynamic(id) ON UPDATE CASCADE ON DELETE CASCADE
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO upgraded_vectors WITH RECURSIVE n(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+  SELECT i,1,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM n;
+CREATE VECTOR INDEX vi_second ON upgraded_vectors(v)
+  USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2,encoding=SQ8);
+CREATE VECTOR INDEX vi_aux ON upgraded_vectors(v)
+  USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+--source suite/vector_index/include/vector_dd_upgrade_checks.inc
+
+# A second startup forbids further upgrade work. Both vector definitions must
+# load from persisted DD, alongside the retained ordinary metadata.
+--source include/shutdown_mysqld.inc
+--let $restart_parameters=restart: --datadir=$upgrade_datadir --innodb-page-size=16k --lower_case_table_names=1 --upgrade=NONE
+--source include/start_mysqld.inc
+--source suite/vector_index/include/vector_dd_upgrade_checks.inc
+
+--source include/shutdown_mysqld.inc
+--force-rmdir $upgrade_root
+--let $restart_parameters=
+--source include/start_mysqld.inc
+--let $do_not_echo_parameters=0
+--let $include_silent=0
+--enable_result_log
+--enable_query_log
+--echo # Supported datadir upgrade preserves ordinary metadata and permits both vector indexes after reopen

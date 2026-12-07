@@ -291,22 +291,6 @@ The following options may be given as the first argument:
  proceeds even if potential issues are found; ABORT
  (default) stops the server if potential issues are found.
  -r, --chroot=name   Chroot mysqld daemon during startup.
- --cloudsql-vector   If true, then MySQL will allow you to use vector
- functionality.
- --cloudsql-vector-iterative-filtering 
- If true, MySQL will use iterative filtering for vector
- index searches.
- --cloudsql-vector-iterative-filtering-max-neighbors[=#] 
- The maximum number of neighbors to scan for iterative
- filtering.
- --cloudsql-vector-max-mem-size=# 
- Specify the maximum memory allocation (in bytes) for all
- vector indexes on the instance
- --cloudsql-vector-parallel-search 
- This flag enables multi-threaded ANN search
- --cloudsql-vector-test-mode 
- If true, then MySQL will run in test mode. Only used for
- testing.
  --collation-server=name 
  Set the default collation.
  --completion-type=name 
@@ -1659,6 +1643,17 @@ The following options may be given as the first argument:
  Turns on additional validation of authentication plugins
  assigned to user accounts. 
  (Defaults to on; use --skip-validate-user-plugins to disable.)
+ --vector-search-max-expansion-postings=# 
+ Stop starting ANN expansion groups after examining this
+ many additional postings; the first group is excluded and
+ each started group completes
+ --vector-search-max-neighbors=# 
+ Maximum ANN candidates per group and distinct own-written
+ keys per scan
+ --vector-search-parallel 
+ Enable IVF_AUX_TABLE parallel posting-list scanning
+ --vector-search-probes=# 
+ Centroid lists per ANN batch; zero uses backend default
  -v, --verbose       Used with --help option for detailed help.
  -V, --version       Output version information and exit.
  --version-with-update 
@@ -1746,12 +1741,6 @@ character-sets-dir MYSQL_CHARSETSDIR/
 check-proxy-users FALSE
 check-table-functions ABORT
 chroot (No default value)
-cloudsql-vector FALSE
-cloudsql-vector-iterative-filtering FALSE
-cloudsql-vector-iterative-filtering-max-neighbors 500
-cloudsql-vector-max-mem-size 1073741824
-cloudsql-vector-parallel-search FALSE
-cloudsql-vector-test-mode FALSE
 collation-server utf8mb4_0900_ai_ci
 completion-type NO_CHAIN
 concurrent-insert AUTO
@@ -2118,6 +2107,10 @@ upgrade AUTO
 use-pqc-sign FALSE
 validate-config FALSE
 validate-user-plugins TRUE
+vector-search-max-expansion-postings 0
+vector-search-max-neighbors 500
+vector-search-parallel FALSE
+vector-search-probes 0
 verbose TRUE
 wait-timeout 28800
 windowing-use-high-precision TRUE

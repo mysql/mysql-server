@@ -1,57 +1,73 @@
 # Copyright 2026 Google LLC
-
---source include/elide_costs.inc
---source include/have_debug.inc
-use test;
-use test;
-
-delimiter |;
-create procedure fill_vector_table(tname varchar(40), n_rows int)
-begin
-  declare i int default 1;
-  declare d1 float default 1.0;
-  declare d2 float default 2.0;
-  declare d3 float default 3.0;
-  while i <= n_rows do
-    set @s = concat("insert into ", tname, " (id, emb, name, next_id)values (", i , ", string_to_vector('[", d1, ",", d2, ",", d3, "]'), name, ", i+1, ")");
-    prepare stmt from @s;
-    execute stmt;
-    set i = i + 1;
-    set d1 = d1 + 1;
-    set d2 = d2 + 1;
-    set d3 = d3 + 1;
-  end while;
-end |
-delimiter ;|
-
-use test;
-CREATE TABLE t1(
-  id int, name VARCHAR(20), emb vector(3) USING varbinary, next_id int auto_increment, PRIMARY KEY(id, name), INDEX n (next_id));
-
-CREATE TABLE t2(
-  id int, name VARCHAR(20), emb vector(3) USING varbinary, next_id int, PRIMARY KEY(id, name), INDEX n (name));
-
---disable_query_log
-CALL fill_vector_table('t1', 1000);
-CALL fill_vector_table('t2', 1000);
-
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[1,2,3]');
+CREATE TABLE t1(id INT,name VARCHAR(20),emb VECTOR(3),next_id INT AUTO_INCREMENT,
+ PRIMARY KEY(id,name),KEY n(next_id));
+CREATE TABLE t2(id INT,name VARCHAR(20),emb VECTOR(3),next_id INT,
+ PRIMARY KEY(id,name),KEY n(name));
+INSERT INTO t1(id,name,emb,next_id) WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,CONCAT('name',i%10),STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')),i+1 FROM n;
+INSERT INTO t2 SELECT * FROM t1;
+CREATE VECTOR INDEX vi1 ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX vi2 ON t2(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $shape_label=Arithmetic over distances from two indexed tables
+--let $shape_query=SELECT t1.id AS a,t2.id AS b,t1.id*VECTOR_DISTANCE(t1.emb,@q,'EUCLIDEAN')-VECTOR_DISTANCE(t2.emb,@q,'EUCLIDEAN') AS d FROM t1,t2 WHERE t1.id=10 ORDER BY t2.id,t2.name FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Cross-table arithmetic uses both original vectors
+SELECT COUNT(*),COUNT(d),
+       MAX(ABS(d-(90-(b-1))*SQRT(3)))
+FROM (SELECT t1.id AS a,t2.id AS b,t1.id*VECTOR_DISTANCE(t1.emb,@q,'EUCLIDEAN')-VECTOR_DISTANCE(t2.emb,@q,'EUCLIDEAN') AS d FROM t1,t2 WHERE t1.id=10 ORDER BY t2.id,t2.name FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @result_rows,@nonnull_distances,@arithmetic_error;
+let $assert_cond=
+  [SELECT @result_rows] = 10 AND
+  [SELECT @nonnull_distances] = 10 AND
+  [SELECT @arithmetic_error] < 1e-10;
+--source include/assert.inc
+--let $shape_label=Separate distance projections from two indexed tables
+--let $shape_query=SELECT t1.id AS a,t2.id AS b,VECTOR_DISTANCE(t1.emb,@q,'EUCLIDEAN') AS d1,VECTOR_DISTANCE(t2.emb,@q,'EUCLIDEAN') AS d2 FROM t1,t2 WHERE t1.id=10 ORDER BY t2.id,t2.name FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Each distance projection is independently correct
+SELECT COUNT(*),COUNT(d1),
+       COUNT(d2),
+       MAX(ABS(d1-9*SQRT(3))),
+       MAX(ABS(d2-(b-1)*SQRT(3)))
+FROM (SELECT t1.id AS a,t2.id AS b,VECTOR_DISTANCE(t1.emb,@q,'EUCLIDEAN') AS d1,VECTOR_DISTANCE(t2.emb,@q,'EUCLIDEAN') AS d2 FROM t1,t2 WHERE t1.id=10 ORDER BY t2.id,t2.name FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @result_rows,@nonnull_first,@nonnull_second,@first_error,@second_error;
+let $assert_cond=
+  [SELECT @result_rows] = 10 AND
+  [SELECT @nonnull_first] = 10 AND
+  [SELECT @nonnull_second] = 10 AND
+  [SELECT @first_error] < 1e-10 AND
+  [SELECT @second_error] < 1e-10;
+--source include/assert.inc
+# A prepared expression must use the new query value on every execution.
+PREPARE stmt FROM 'SELECT VECTOR_DISTANCE(t1.emb,?,"EUCLIDEAN"),VECTOR_DISTANCE(t2.emb,?,"EUCLIDEAN") INTO @a,@b FROM t1 JOIN t2 ON t1.id=t2.id AND t1.name=t2.name WHERE t1.id=10';
+EXECUTE stmt USING @q,@q;
+--let $assert_text=Initial prepared distances use the first query
+SELECT ABS(@a-9*SQRT(3))<1e-10 AS first_distance_within_tolerance,
+       ABS(@b-9*SQRT(3))<1e-10 AS second_distance_within_tolerance;
+let $assert_cond=
+  [SELECT ABS(@a-9*SQRT(3))] < 1e-10 AND
+  [SELECT ABS(@b-9*SQRT(3))] < 1e-10;
+--source include/assert.inc
+SET @other=STRING_TO_VECTOR('[10,11,12]');
+EXECUTE stmt USING @q,@other;
+--let $assert_text=Different prepared arguments remain independent
+SELECT ABS(@a-9*SQRT(3))<1e-10 AS first_distance_within_tolerance,
+       @b=0 AS second_distance_is_zero;
+let $assert_cond=
+  [SELECT ABS(@a-9*SQRT(3))] < 1e-10 AND
+  [SELECT @b] = 0;
+--source include/assert.inc
+DEALLOCATE PREPARE stmt;
+DROP TABLE t1,t2;
+SET SESSION vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT;
+--enable_result_log
 --enable_query_log
-
---echo create vector index
-create vector index vecIndex1 on t1(emb)distance_measure=l2_squared;
-create vector index vecIndex1 on t2(emb)distance_measure=l2_squared;
-
---echo "ANN should not crash when using multiple approx_distance calls in a single query on multiple tables"
---replace_regex $elide_costs
-explain format=tree SELECT (t1.id * approx_distance(t1.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')) - approx_distance(t2.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1, t2 WHERE t1.id = 10 LIMIT 10;
---replace_numeric_round 4
-SELECT (t1.id * approx_distance(t1.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')) - approx_distance(t2.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1, t2 WHERE t1.id = 10 LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT approx_distance(t1.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t2.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1, t2 WHERE t1.id = 10 LIMIT 10;
---replace_numeric_round 4
-SELECT approx_distance(t1.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t2.emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1, t2 WHERE t1.id = 10 LIMIT 10;
-
--- echo "Drop procedure and tables"
-drop procedure fill_vector_table;
-drop table t1, t2;
+--echo # Multiple distance expressions across indexed tables retain exact float arithmetic

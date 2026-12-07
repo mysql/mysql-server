@@ -1,0 +1,29 @@
+SET @saved_global=@@global.vector_search_max_expansion_postings,@saved_session=@@session.vector_search_max_expansion_postings,@saved_mode=@@sql_mode;
+SET SESSION sql_mode=CONCAT(@@sql_mode,',STRICT_ALL_TABLES');
+SET GLOBAL vector_search_max_expansion_postings=DEFAULT;
+SET SESSION vector_search_max_expansion_postings=DEFAULT;
+include/assert.inc [Expansion defaults to disabled]
+SET vector_search_max_expansion_postings=18446744073709551615;
+include/assert.inc [Full unsigned posting allowance is representable]
+SET SESSION vector_search_max_expansion_postings=-1;
+ERROR 42000: Variable 'vector_search_max_expansion_postings' can't be set to the value of '-1'
+SET SESSION vector_search_max_expansion_postings='ON';
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_expansion_postings'
+SET SESSION vector_search_iterative_filtering=ON;
+ERROR HY000: Unknown system variable 'vector_search_iterative_filtering'
+SET SESSION vector_search_max_expansion_postings=0;
+SET GLOBAL vector_search_max_expansion_postings=12345;
+include/assert.inc [Global change preserves existing session]
+include/assert.inc [New session inherits expansion allowance]
+SELECT /*+ SET_VAR(vector_search_max_expansion_postings=999) */ @@vector_search_max_expansion_postings INTO @hint_value;
+include/assert.inc [Hint uses an integer allowance and restores session afterward]
+# Performance schema exposes numeric expansion allowance
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_max_expansion_postings';
+include/assert.inc [Performance schema exposes numeric expansion allowance]
+SET GLOBAL vector_search_max_expansion_postings=@saved_global;
+SET SESSION vector_search_max_expansion_postings=@saved_session;
+SET SESSION sql_mode=@saved_mode;
+vector_search_max_expansion_postings_basic checks passed.

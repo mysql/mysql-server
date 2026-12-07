@@ -1,0 +1,52 @@
+# Copyright 2026 Google LLC
+# Expansion work is numeric, scoped per session and hint-updateable.
+SET @saved_global=@@global.vector_search_max_expansion_postings,@saved_session=@@session.vector_search_max_expansion_postings,@saved_mode=@@sql_mode;
+SET SESSION sql_mode=CONCAT(@@sql_mode,',STRICT_ALL_TABLES');
+SET GLOBAL vector_search_max_expansion_postings=DEFAULT;
+SET SESSION vector_search_max_expansion_postings=DEFAULT;
+--let $assert_text=Expansion defaults to disabled
+let $assert_cond=
+  [SELECT @@global.vector_search_max_expansion_postings] = 0 AND
+  [SELECT @@session.vector_search_max_expansion_postings] = 0;
+--source include/assert.inc
+SET vector_search_max_expansion_postings=18446744073709551615;
+--let $assert_text=Full unsigned posting allowance is representable
+--let $assert_cond= [SELECT @@local.vector_search_max_expansion_postings] = 18446744073709551615
+--source include/assert.inc
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_max_expansion_postings=-1;
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_expansion_postings='ON';
+--error ER_UNKNOWN_SYSTEM_VARIABLE
+SET SESSION vector_search_iterative_filtering=ON;
+SET SESSION vector_search_max_expansion_postings=0;
+SET GLOBAL vector_search_max_expansion_postings=12345;
+--let $assert_text=Global change preserves existing session
+--let $assert_cond= [SELECT @@session.vector_search_max_expansion_postings] = 0
+--source include/assert.inc
+connect (fresh,localhost,root,,test);
+--let $assert_text=New session inherits expansion allowance
+--let $assert_cond= [SELECT @@vector_search_max_expansion_postings] = 12345
+--source include/assert.inc
+disconnect fresh;
+connection default;
+SELECT /*+ SET_VAR(vector_search_max_expansion_postings=999) */ @@vector_search_max_expansion_postings INTO @hint_value;
+--let $assert_text=Hint uses an integer allowance and restores session afterward
+let $assert_cond=
+  [SELECT @hint_value] = 999 AND
+  [SELECT @@vector_search_max_expansion_postings] = 0;
+--source include/assert.inc
+--echo # Performance schema exposes numeric expansion allowance
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_max_expansion_postings';
+--let $assert_text=Performance schema exposes numeric expansion allowance
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "12345";
+--source include/assert.inc
+SET GLOBAL vector_search_max_expansion_postings=@saved_global;
+SET SESSION vector_search_max_expansion_postings=@saved_session;
+SET SESSION sql_mode=@saved_mode;
+--echo vector_search_max_expansion_postings_basic checks passed.

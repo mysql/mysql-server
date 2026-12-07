@@ -1,102 +1,38 @@
-call mtr.add_suppression("vector_results is empty");
-use test;
-create procedure fill_vector_table(tname varchar(40), n_rows int)
-begin
-declare i int default 1;
-declare d1 float default 1.0;
-declare d2 float default 2.0;
-declare d3 float default 3.0;
-while i <= n_rows do
-set @s = concat("insert into ", tname, " values (", i , ", string_to_vector('[", d1, ",", d2, ",", d3, "]'))");
-prepare stmt from @s;
-execute stmt;
-set i = i + 1;
-set d1 = d1 + 1;
-set d2 = d2 + 1;
-set d3 = d3 + 1;
-end while;
-end |
-# search - try a table without vector column
-create table t2 (id int primary key, emb varbinary(12));
-select count(id) from t2 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-ERROR HY000: Unable to perform similarity search, Reason: APPROX_DISTANCE cannot be used with non-vector column
-drop table t2;
-create table t1 (id int primary key, emb vector(3) using varbinary);
-# search - try table without vector index , this should fallback to KNN
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-id
-1
-2
-3
-4
-5
-6
-7
-8
-9
-10
-Warnings:
-Warning	9003	Unable to perform similarity search. Performing exact search instead, Reason: No Vector index with the specified distance measure found
-# create brute_force vector index - more neighbors than index size
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE=l2_squared;
-# normal search
-select count(id) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-count(id)
-1000
-select count(id) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-count(id)
-1000
-# search - more neighbors than size
-select count(id) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-count(id)
-1000
-# search - only one row in the index
-delete from t1 where id != 1;
-select count(id) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-count(id)
-1
-# search - zero row in the index
-delete from t1;
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-id
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10;
-id
-# misspelled search options
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squred') LIMIT 10;
-ERROR 22023: Invalid value 'l2_squred' for option 'distance_measure' in function 'APPROX_DISTANCE'.
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=') LIMIT 10;
-ERROR 22023: The options argument in function APPROX_DISTANCE ends with the invalid character '='.
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_mesure=l2_squared') LIMIT 10;
-ERROR 22023: Invalid option key 'distance_mesure' in function APPROX_DISTANCE.
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), '') LIMIT 10;
-ERROR HY000: Unable to perform similarity search, Reason: distance_measure is a required parameter for APPROX_DISTANCE search
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'num_leaves_to_search=foo,distance_measure=l2_squared') LIMIT 10;
-ERROR 22023: Invalid value 'foo' for option 'num_leaves_to_search' in function 'APPROX_DISTANCE'.
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'numleaves_to_search=10,distance_measure=l2_squared') LIMIT 10;
-ERROR 22023: Invalid option key 'numleaves_to_search' in function APPROX_DISTANCE.
-select id from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'num_leaves_to_search=-10,distance_measure=l2_squared') LIMIT 10;
-ERROR 22023: Invalid value '-10' for option 'num_leaves_to_search' in function 'APPROX_DISTANCE'.
-# capitalized search options
-select count(*) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'DISTANCE_MEASURE=l2_squared') LIMIT 10;
-count(*)
-0
-select count(*) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'DISTANCE_measure=l2_squared') LIMIT 10;
-count(*)
-0
-select count(*) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'DISTANCE_MEASURE=l2_Squared') LIMIT 10;
-count(*)
-0
-select count(*) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=L2_SQUARED') LIMIT 10;
-count(*)
-0
-select count(*) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=L2_SQUARED,num_leaves_to_search=10') LIMIT 10;
-count(*)
-0
-select count(*) from t1 order by APPROX_DISTANCE(emb, string_to_vector('[1, 2, 3]'), 'distance_measure=L2_SQUARED,NUM_LEAVES_to_search=10') LIMIT 10;
-count(*)
-0
-# drop vector index
+SET @saved_optimizer_switch=@@session.optimizer_switch;
+SET @saved_probes=@@session.vector_search_probes;
+SET SESSION vector_search_max_expansion_postings=0;
+SET @q=STRING_TO_VECTOR('[1,2,3]');
+CREATE TABLE t2(id INT PRIMARY KEY, emb VARBINARY(12));
+INSERT INTO t2 VALUES(1,CAST(@q AS BINARY));
+include/assert.inc [Binary input without a vector index uses exact distance]
+DROP TABLE t2;
+CREATE TABLE t1(id INT PRIMARY KEY, emb VECTOR(3));
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 WHERE emb IS NOT NULL
+ORDER BY VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [No vector index means exact search]
+SELECT COUNT(*),SUM(id) INTO @hit_count,@hit_sum FROM (SELECT id FROM t1 WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS hits;
+include/assert.inc [Exact fallback returns the expected nearest ten rows]
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 FORCE INDEX(vec_index)
+WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Populated IVF_AUX_TABLE uses ANN]
+include/assert.inc [ANN supplies ten candidates from a populated index]
+SET SESSION vector_search_probes=10;
+include/assert.inc [Explicit probes retain the query limit]
+SET SESSION vector_search_probes=0;
+DELETE FROM t1 WHERE id<>1;
+SELECT COUNT(*),MIN(id) INTO @hit_count,@hit_min_id FROM (SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS hits;
+include/assert.inc [LIMIT greater than population returns the surviving row]
+DELETE FROM t1;
+include/assert.inc [Empty IVF_AUX_TABLE returns no candidates]
+include/assert.inc [Repeated empty IVF_AUX_TABLE search returns no candidates]
+SET SESSION vector_search_probes='foo';
+ERROR 42000: Incorrect argument type to variable 'vector_search_probes'
 DROP INDEX vec_index ON t1;
-# cleanup
-drop procedure fill_vector_table;
-drop table t1;
+DROP TABLE t1;
+SET SESSION optimizer_switch=@saved_optimizer_switch;
+SET SESSION vector_search_probes=@saved_probes;
+# Exact fallback, ANN population changes, probe settings and metric errors verified

@@ -3,58 +3,106 @@ Warnings:
 Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
 Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
 [connection master]
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-Initial Data inserted
-SELECT vector_to_string(j) FROM test.t1 WHERE i = 133;
-vector_to_string(j)
-[4.00360e-01,5.53851e-01,8.90115e-01]
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+include/rpl/sync_to_replica.inc
+SET @old133=(SELECT HEX(j) FROM t1 WHERE i=133);
 SET AUTOCOMMIT=0;
 START TRANSACTION;
-DROP INDEX vec_index ON test.t1;
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=cosine;
-SET @new_embedding = string_to_vector('[7.0, 8.0, 9.0]') ;
-UPDATE t1 SET j = @new_embedding WHERE i = 133;
-# checking values on the slave before commit with implicit commit
+UPDATE t1 SET j=STRING_TO_VECTOR('[5,6,7]') WHERE i=100;
+DROP INDEX vec_index_1 ON t1;
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=10);
+UPDATE t1 SET j=STRING_TO_VECTOR('[7,8,9]') WHERE i=133;
 include/rpl/sync_to_replica.inc
-SET @new_embedding = string_to_vector('[7.0, 8.0, 9.0]') ;
-include/assert.inc [with implicit commit, vector values on slave doesn't change before commit]
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-table_name	index_name	index_type	dist_measure	status
-test.t1	vec_index	TREE_SQ	COSINE	Ready
-[connection master]
+# DDL committed preceding vector update
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[5,6,7]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=100;
+include/assert.inc [DDL committed preceding vector update]
+# Following update remains uncommitted with autocommit disabled
+SELECT COUNT(*),MIN(HEX(j)),@old133
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=133;
+include/assert.inc [Following update remains uncommitted with autocommit disabled]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),COSINE) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),COSINE) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
 COMMIT;
-include/assert.inc [with implicit commit, vector values on master changes after commit]
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-table_name	index_name	index_type	dist_measure	status
-test.t1	vec_index	TREE_SQ	COSINE	Ready
-# checking values on the slave after commit with implicit commit
 include/rpl/sync_to_replica.inc
-include/assert.inc [with implicit commit, vector values on slave changes after commit]
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-table_name	index_name	index_type	dist_measure	status
-test.t1	vec_index	TREE_SQ	COSINE	Ready
-[connection master]
+# Explicit commit publishes following vector update
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[7,8,9]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=133;
+include/assert.inc [Explicit commit publishes following vector update]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),COSINE) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),COSINE) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
 SET AUTOCOMMIT=1;
 START TRANSACTION;
-DROP INDEX vec_index ON test.t1;
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-SET @new_embedding_2 = string_to_vector('[8.0, 8.0, 8.0]');
-UPDATE t1 SET j = @new_embedding_2 WHERE i = 122;
-# checking values on the slave before commit with auto commit
+UPDATE t1 SET j=STRING_TO_VECTOR('[-5,-6,-7]') WHERE i=101;
+DROP INDEX vec_index_1 ON t1;
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+UPDATE t1 SET j=STRING_TO_VECTOR('[8,8,8]') WHERE i=122;
 include/rpl/sync_to_replica.inc
-SET @new_embedding_2 = string_to_vector('[8.0, 8.0, 8.0]');
-include/assert.inc [with auto commit, vector values on master changes without commit]
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-table_name	index_name	index_type	dist_measure	status
-test.t1	vec_index	TREE_SQ	L2_SQUARED	Ready
-[connection master]
-COMMIT;
+# DDL committed preceding update from explicit transaction
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[-5,-6,-7]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=101;
+include/assert.inc [DDL committed preceding update from explicit transaction]
+# After DDL autocommit publishes subsequent update without COMMIT
+SELECT COUNT(*),MIN(HEX(j)),HEX(STRING_TO_VECTOR('[8,8,8]'))
+INTO @rpl_row_count,@rpl_actual_vector,@rpl_expected_vector
+FROM t1 WHERE i=122;
+include/assert.inc [After DDL autocommit publishes subsequent update without COMMIT]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+ROLLBACK;
 include/rpl/sync_to_replica.inc
-include/assert.inc [with auto commit, vector values on slave changes without commit]
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-table_name	index_name	index_type	dist_measure	status
-test.t1	vec_index	TREE_SQ	L2_SQUARED	Ready
-[connection master]
-# cleanup
-DROP TABLE test.t1;
+# Rollback cannot undo changes already committed by DDL or autocommit
+SELECT SUM(i=101 AND HEX(j)=HEX(STRING_TO_VECTOR('[-5,-6,-7]'))),
+SUM(i=122 AND HEX(j)=HEX(STRING_TO_VECTOR('[8,8,8]')))
+INTO @rpl_id_101_vector_matches,@rpl_id_122_vector_matches
+FROM t1;
+include/assert.inc [Rollback cannot undo changes already committed by DDL or autocommit]
+DROP TABLE t1;
+include/rpl/sync_to_replica.inc
+# No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [No auxiliary storage remains]
 include/rpl/deinit.inc
+Vector DDL implicit-commit checks passed.

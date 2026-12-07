@@ -71,7 +71,7 @@ class TableFactorSyntaxTest : public ParserTest {
     Query_block *first_term = parse(query);
     Query_expression *unit = first_term->master_query_expression();
     EXPECT_EQ(1U, unit->global_parameters()->order_list.elements) << query;
-    EXPECT_FALSE(unit->global_parameters()->select_limit == nullptr) << query;
+    EXPECT_FALSE(!unit->global_parameters()->has_limits()) << query;
   }
 };
 

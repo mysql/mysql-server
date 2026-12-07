@@ -1,0 +1,158 @@
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+--let $assert_text= Common SQL distances use original floating-point vectors
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,0]'),TO_VECTOR('[0,1]'),COSINE),
+       VECTOR_DISTANCE(TO_VECTOR('[1,2]'),TO_VECTOR('[3,4]'),DOT),
+       VECTOR_DISTANCE(TO_VECTOR('[0,0]'),TO_VECTOR('[3,4]'),EUCLIDEAN),
+       VECTOR_DISTANCE(TO_VECTOR('[0,0]'),TO_VECTOR('[3,4]'),COSINE)
+  INTO @cosine_unit_distance,@dot_distance,@euclidean_distance,@zero_norm_cosine;
+let $assert_cond=
+  [SELECT @cosine_unit_distance] = 1 AND [SELECT @dot_distance] = -11 AND
+  [SELECT @euclidean_distance] = 5 AND [SELECT @zero_norm_cosine IS NULL] = 1;
+--source include/assert.inc
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE training_rows(id INT PRIMARY KEY, v VECTOR(3), x INT NOT NULL) ENGINE=InnoDB;
+INSERT INTO training_rows
+  WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+  SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']')),i
+  FROM seq;
+CREATE TABLE t_tab LIKE training_rows;
+INSERT INTO t_tab SELECT * FROM training_rows;
+CREATE VECTOR INDEX vi ON t_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+SET vector_search_probes=8,vector_search_max_neighbors=5000,
+    vector_search_max_expansion_postings=0;
+SET @q=TO_VECTOR('[1,2,3]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_tab FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= IVF_AUX_TABLE is selected through the common distance scan
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+# Probe every list and request more candidates than the table contains. This
+# checks visibility and maintenance independently of approximate recall.
+delimiter |;
+CREATE PROCEDURE check_tab()
+BEGIN
+  SELECT COUNT(*),COALESCE(SUM(id),0) INTO @n,@s
+    FROM (SELECT id FROM t_tab FORCE INDEX(vi) WHERE v IS NOT NULL
+          ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+  SELECT COUNT(*),COALESCE(SUM(id),0) INTO @en,@es
+    FROM t_tab IGNORE INDEX(vi) WHERE v IS NOT NULL;
+  IF @n<>@en OR @s<>@es THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='IVF_AUX_TABLE differs from visible base rows';
+  END IF;
+END|
+delimiter ;|
+CALL check_tab();
+--echo # IVF_AUX_TABLE matches its visible base rows
+--connect(old,localhost,root,,test)
+SET vector_search_probes=8,vector_search_max_neighbors=5000;
+SET @q=TO_VECTOR('[1,2,3]');
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+CALL check_tab();
+--connection default
+START TRANSACTION;
+UPDATE t_tab SET v=TO_VECTOR('[-1,-2,-3]') WHERE id=17;
+UPDATE t_tab SET id=3000 WHERE id=18;
+SAVEPOINT before_delete;
+DELETE FROM t_tab WHERE id=19;
+INSERT INTO t_tab VALUES(4000,TO_VECTOR('[7,8,9]'),4);
+UPDATE t_tab SET v=NULL WHERE id=20;
+CALL check_tab();
+ROLLBACK TO SAVEPOINT before_delete;
+CALL check_tab();
+ROLLBACK;
+CALL check_tab();
+UPDATE t_tab SET v=TO_VECTOR('[30,20,10]') WHERE id=17;
+DELETE FROM t_tab WHERE id=18;
+--connection old
+CALL check_tab();
+COMMIT;
+--disconnect old
+--connection default
+CALL check_tab();
+--echo # Own writes, PK updates, NULL, savepoints and old snapshots remain consistent
+--let $do_not_echo_parameters= 1
+--source include/restart_mysqld.inc
+SET vector_search_probes=8,vector_search_max_neighbors=5000;
+SET @q=TO_VECTOR('[1,2,3]');
+CALL check_tab();
+--echo # IVF_AUX_TABLE reopens its persisted descriptor and auxiliary table
+# Multiple indexes can coexist on the same parent, including indexes on
+# the same column with different metrics.
+CREATE TABLE t_both(id INT PRIMARY KEY, v VECTOR(3), w VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t_both SELECT id,v,v FROM training_rows;
+CREATE VECTOR INDEX euclidean_vi ON t_both(v) USING IVF_AUX_TABLE(lists=8);
+CREATE VECTOR INDEX tab_vi ON t_both(w) USING IVF_AUX_TABLE(lists=8);
+CREATE VECTOR INDEX tab_cos ON t_both(v) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_both FORCE INDEX(tab_cos) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@q,COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= Second IVF_AUX_TABLE selects its own metric alongside the Euclidean index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_both FORCE INDEX(euclidean_vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= The Euclidean index remains selectable alongside IVF_AUX_TABLE
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_both FORCE INDEX(tab_vi) WHERE w IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(w,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= IVF_AUX_TABLE binds its own vector column alongside the Euclidean index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+START TRANSACTION;
+UPDATE t_both SET v=TO_VECTOR('[-1,-2,-3]'),w=TO_VECTOR('[7,8,9]') WHERE id=1;
+UPDATE t_both SET id=3000 WHERE id=2;
+DELETE FROM t_both WHERE id=3;
+ROLLBACK;
+SELECT COUNT(*),SUM(id) INTO @euclidean_n,@euclidean_s FROM
+  (SELECT id FROM t_both FORCE INDEX(euclidean_vi) WHERE v IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),SUM(id) INTO @tab_n,@tab_s FROM
+  (SELECT id FROM t_both FORCE INDEX(tab_vi) WHERE w IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(w,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+--let $assert_text= All indexes survive shared-table DML and rollback
+--let $assert_cond= [SELECT @euclidean_n=2048 AND @tab_n=2048 AND @euclidean_s=@tab_s AND @tab_s=(2048*2049/2)] = 1
+--source include/assert.inc
+SELECT queries INTO @cos_before FROM information_schema.innodb_vector_indexes
+ WHERE table_name='test.t_both' AND index_name='tab_cos';
+SELECT COUNT(*),SUM(id) INTO @cos_n,@cos_s FROM
+ (SELECT id FROM t_both FORCE INDEX(tab_cos) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@q,COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+--let $assert_text= Second IVF_AUX_TABLE maintains the visible rows through shared DML and rollback
+SELECT queries INTO @cos_after FROM information_schema.innodb_vector_indexes
+ WHERE table_name='test.t_both' AND index_name='tab_cos';
+let $assert_cond=
+  [SELECT @cos_n] = 2048 AND
+  [SELECT @cos_s] = [SELECT @tab_s] AND
+  [SELECT @cos_after] > [SELECT @cos_before];
+--source include/assert.inc
+DROP INDEX euclidean_vi ON t_both;
+UPDATE t_both SET v=TO_VECTOR('[8,9,10]') WHERE id=1;
+SELECT queries INTO @cos_before FROM information_schema.innodb_vector_indexes
+ WHERE table_name='test.t_both' AND index_name='tab_cos';
+SELECT COUNT(*) INTO @cos_n FROM
+ (SELECT id FROM t_both FORCE INDEX(tab_cos) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@q,COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+--let $assert_text= Dropping the Euclidean index leaves both TAB instances usable
+--let $vector_assert_value= `SELECT @cos_n=2048 AND queries>@cos_before FROM information_schema.innodb_vector_indexes WHERE table_name='test.t_both' AND index_name='tab_cos'`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+DROP INDEX tab_cos ON t_both;
+UPDATE t_both SET w=TO_VECTOR('[9,8,7]') WHERE id=1;
+DROP TABLE t_both;
+DROP PROCEDURE check_tab;
+DROP TABLE t_tab,training_rows;
+--enable_query_log

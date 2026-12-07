@@ -1,47 +1,195 @@
 # Copyright 2026 Google LLC
-
---source include/elide_costs.inc
-use test;
-
---let $table_name=t1
---source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted
-
-create vector index vec_index on t1(j) distance_measure=l2_squared;
-
---echo # verify num_neighbors is not supported
--- error ER_INVALID_OPTION_KEY
-SELECT APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'num_neighbors=2,distance_measure=l2_squared') FROM t1 LIMIT 10;
-
---echo # verify limit is honored for ANN
-SELECT ROUND(APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared'), 4) AS dist FROM t1 LIMIT 5;
-
---echo # verify limit is honored for KNN fallback
---replace_regex $elide_costs_and_rows
-SELECT APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=cosine') FROM t1 LIMIT 5;
-
---echo # verify missing limit falls back to KNN
---replace_regex $elide_costs_and_rows
-explain format=tree SELECT * FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=cosine');
-
---replace_regex $elide_costs_and_rows
-explain format=tree SELECT * FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared')) as t LIMIT 5;
-
---replace_regex $elide_costs_and_rows
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') IN (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared'));
-
-delete from t1 where i > 10;
-
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10000;
-
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10001;
-
-PREPARE stmt FROM 'SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector("[1,2,3]"), "distance_measure=l2_squared") LIMIT ?';
-SET @v = 10001;
-EXECUTE stmt USING @v;
-
-SELECT i FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 5) as t LIMIT 10001;
-
-SELECT i FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1, 2, 3]'), 'distance_measure=l2_squared') LIMIT 10001) as t LIMIT 5;
-
-drop table t1;
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[1,2,3]');
+CREATE TABLE t1(i INT PRIMARY KEY,j VECTOR(3) NOT NULL,eligible INT NOT NULL DEFAULT 1);
+INSERT INTO t1(i,j) WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $shape_label=Actual distance ordering with LIMIT
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=ANN respects a small LIMIT
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 5;
+--source include/assert.inc
+--let $shape_label=Metric mismatch uses exact search
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Exact fallback respects LIMIT
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT i FROM t1 ORDER BY VECTOR_DISTANCE(j,@q,COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 5;
+--source include/assert.inc
+--let $shape_label=Uncapped query is exact
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN)
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Uncapped query retains every row
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN)) hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 1000;
+--source include/assert.inc
+--let $shape_label=Merged outer limit
+--let $shape_query=SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN)) hits FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=IN subquery uses ordinary distance semantics
+--let $shape_query=SELECT i FROM t1 WHERE VECTOR_DISTANCE(j,@q,EUCLIDEAN) IN (SELECT i FROM t1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN))
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+SET vector_search_max_neighbors=10;
+# Capture the actual approximate survivor set without assuming SQ8 tie order.
+# Mark precisely those rows as failing a non-pushable scalar predicate.
+SELECT GROUP_CONCAT(i) INTO @initial_candidates FROM
+ (SELECT i FROM t1 FORCE INDEX(vec_index)
+  ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+UPDATE t1 SET eligible=(FIND_IN_SET(i,@initial_candidates)=0);
+--let $shape_label=Non-streaming filtered ANN
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE eligible%2=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Filtering can exhaust the non-streaming candidate set
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE eligible%2=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 0;
+--source include/assert.inc
+--let $assert_text=Ten qualifying rows exist in the exact path
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT i FROM t1 IGNORE INDEX(vec_index) WHERE eligible%2=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 10;
+--source include/assert.inc
+# Repeated prepared LIMIT values must neither retain a previous candidate
+# cache nor impose the removed SQL-function limit of 10000.
+DELETE FROM t1 WHERE i>10;
+PREPARE stmt FROM 'SELECT COUNT(*),COALESCE(SUM(i),0) INTO @count,@sum FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST ? ROWS ONLY) hits';
+SET @limit=10000;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 10000 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 10;
+--source include/assert.inc
+--let $assert_text=Prepared LIMIT 10000 actually executes ANN
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] >
+  [SELECT @before];
+--source include/assert.inc
+--let $assert_text=Large LIMIT retains all ten distinct primary keys
+let $assert_cond=
+  [SELECT @sum] = 55;
+--source include/assert.inc
+SET @limit=10001;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 10001 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 10;
+--source include/assert.inc
+--let $assert_text=Prepared LIMIT 10001 actually executes ANN
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] >
+  [SELECT @before];
+--source include/assert.inc
+--let $assert_text=Large LIMIT retains all ten distinct primary keys
+let $assert_cond=
+  [SELECT @sum] = 55;
+--source include/assert.inc
+SET @limit=1;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 1 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 1;
+--source include/assert.inc
+--let $assert_text=Prepared LIMIT 1 actually executes ANN
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] >
+  [SELECT @before];
+--source include/assert.inc
+SET @limit=5;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 5 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 5;
+--source include/assert.inc
+--let $assert_text=Prepared LIMIT 5 actually executes ANN
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] >
+  [SELECT @before];
+--source include/assert.inc
+SET @limit=0;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 0 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 0;
+--source include/assert.inc
+--let $assert_text=LIMIT zero performs no ANN work
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] =
+  [SELECT @before];
+--source include/assert.inc
+SET @limit=10;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 10 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 10;
+--source include/assert.inc
+--let $assert_text=Prepared LIMIT 10 actually executes ANN
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] >
+  [SELECT @before];
+--source include/assert.inc
+--let $assert_text=Large LIMIT retains all ten distinct primary keys
+let $assert_cond=
+  [SELECT @sum] = 55;
+--source include/assert.inc
+SET @limit=10001;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index");
+EXECUTE stmt USING @limit;
+--let $assert_text=Prepared LIMIT 10001 returns the requested population
+let $assert_cond=
+  [SELECT @count] = 10;
+--source include/assert.inc
+--let $assert_text=Prepared LIMIT 10001 actually executes ANN
+let $assert_cond=
+  [SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] >
+  [SELECT @before];
+--source include/assert.inc
+--let $assert_text=Large LIMIT retains all ten distinct primary keys
+let $assert_cond=
+  [SELECT @sum] = 55;
+--source include/assert.inc
+DEALLOCATE PREPARE stmt;
+--let $shape_label=Nested LIMIT 5 then 10001
+--let $shape_query=SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits LIMIT 10001
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Nested LIMIT returns five rows
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits LIMIT 10001) outer_hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 5;
+--source include/assert.inc
+--let $shape_label=Nested LIMIT 10001 then 5
+--let $shape_query=SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10001 ROWS ONLY) hits LIMIT 5
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Nested LIMIT returns five rows
+SELECT COUNT(*) INTO @actual_rows FROM (SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10001 ROWS ONLY) hits LIMIT 5) outer_hits;
+let $assert_cond=
+  [SELECT @actual_rows] = 5;
+--source include/assert.inc
+DROP TABLE t1;
+SET SESSION vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT;
+--enable_result_log
+--enable_query_log
+--echo # LIMIT, prepared execution, exact fallback and non-streaming filter exhaustion verified

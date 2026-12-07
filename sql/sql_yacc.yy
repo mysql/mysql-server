@@ -182,6 +182,23 @@ Note: YYTHD is passed as an argument to yyparse(), and subsequently to yylex().
 using std::min;
 using std::max;
 
+struct Vector_distance_metric_map {
+  const char *const string;
+  Vector_distance_metric metric;
+};
+
+static Vector_distance_metric_map vector_distance_metric_map[] = {
+  {"euclidean", Vector_distance_metric::EUCLIDEAN},
+  {"euclidean_squared", Vector_distance_metric::EUCLIDEAN_SQUARED},
+  {"manhattan", Vector_distance_metric::MANHATTAN},
+  {"cosine", Vector_distance_metric::COSINE},
+  {"dot", Vector_distance_metric::DOT},
+  {"hamming", Vector_distance_metric::HAMMING}
+};
+
+static constexpr const int VECTOR_DISTANCE_METRIC_COUNT =
+    std::size(vector_distance_metric_map);
+
 /// The maximum number of histogram buckets.
 static const int MAX_NUMBER_OF_HISTOGRAM_BUCKETS= 1024;
 
@@ -565,7 +582,7 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
   2. We should not introduce new shift/reduce conflicts any more.
 */
 
-%expect 38
+%expect 37
 
 /*
    MAINTAINER:
@@ -894,7 +911,7 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
 %token<lexer.keyword> LEVEL_SYM 528
 %token  LEX_HOSTNAME 529
 %token  LIKE 530                          /* SQL-2003-R */
-%token  LIMIT 531
+%token  LIMIT_SYM 531
 %token  LINEAR_SYM 532
 %token  LINES 533
 %token<lexer.keyword> LINESTRING_SYM 534        /* MYSQL */
@@ -995,7 +1012,7 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
 %token<lexer.keyword> NUMBER_SYM 629            /* SQL-2003-N */
 %token  NUMERIC_SYM 630                   /* SQL-2003-R */
 %token<lexer.keyword> NVARCHAR_SYM 631
-%token<lexer.keyword> OFFSET_SYM 632
+%token  OFFSET_SYM 632                    /* SQL-2008-R */
 %token  ON_SYM 633                        /* SQL-2003-R */
 %token<lexer.keyword> ONE_SYM 634
 %token<lexer.keyword> ONLY_SYM 635              /* SQL-2003-R */
@@ -1496,17 +1513,26 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
 %token<lexer.keyword> APPLIER_VERSION_SYM            1243     /* MYSQL */
 %token<lexer.keyword> APPLIER_WORKER_COUNT_SYM       1244     /* MYSQL */
 %token<lexer.keyword> APPLIER_EVENT_MEMORY_LIMIT_SYM 1245     /* MYSQL */
+%token<lexer.keyword> IVF_AUX_TABLE_SYM              1247     /* MYSQL */
+
+%token<lexer.keyword> APPROXIMATE_SYM                1248     /* SQL-2026-N */
+%token<lexer.keyword> EXACT_SYM                      1249     /* SQL-2026-N */
+%token<lexer.keyword> VECTOR_SERIALIZE_SYM           1250     /* SQL-2026-N */
+%token<lexer.keyword> VECTOR_TRIM_SYM                1251     /* MYSQL */
+%token<lexer.keyword> VECTOR_DISTANCE_SYM            1252     /* SQL-2026-N */
+%token<lexer.keyword> VECTOR_NORM_SYM                1253     /* SQL-2026-N */
+%token<lexer.keyword> EUCLIDEAN_SYM                  1254     /* SQL-2026-N */
+%token<lexer.keyword> EUCLIDEAN_SQUARED_SYM          1255     /* SQL-2026-N */
+%token<lexer.keyword> MANHATTAN_SYM                  1256     /* SQL-2026-N */
+%token<lexer.keyword> COSINE_SYM                     1257     /* SQL-2026-N */
+%token<lexer.keyword> DOT_SYM                        1258     /* SQL-2026-N */
+%token<lexer.keyword> HAMMING_SYM                    1259     /* SQL-2026-N */
 
 /*
   NOTE! When adding new non-standard keywords, make sure they are added to the
   list ident_keywords_unambiguous lest they become reserved keywords.
 */
 
-
-%token<lexer.keyword> NUM_LEAVES_SYM             9001  /* Cloud SQL */
-%token<lexer.keyword> DISTANCE_MEASURE_SYM       9002  /* Cloud SQL */
-%token<lexer.keyword> QUANTIZER_SYM              9003  /* Cloud SQL */
-%token<lexer.keyword> TREE_SYM                   9004  /* Cloud SQL */
 
 /*
   Precedence rules used to resolve the ambiguity when using keywords as idents
@@ -1627,7 +1653,6 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
         opt_jdv_table_tags jdv_table_tags jdv_table_tag
         opt_jdv_column_tags jdv_column_tags jdv_column_tag
 
-
 %type <order_direction>
         ordering_direction opt_ordering_direction
 
@@ -1656,6 +1681,7 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
         factor
         opt_source_count
         opt_load_parallel
+        exact_or_approx
 
 %type <ulonglong_number>
         ulonglong_num real_ulonglong_num size_number
@@ -1736,13 +1762,7 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
         opt_unique constraint_key_type
 
 %type <key_alg>
-        index_type
-
-%type <key_sub_alg>
-        quantizer_type
-
-%type <distance_measure>
-        distance_measure_type
+        index_type vector_index_algorithm
 
 %type <string_list>
         string_list using_list opt_use_partition use_partition ident_string_list
@@ -1901,7 +1921,8 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
 
 %type <limit_options> limit_options
 
-%type <limit_clause> limit_clause opt_limit_clause
+%type <limit_clause> limit_clause opt_limit_clause opt_simple_limit_clause
+        fetch_first_clause offset_clause offset_fetch_first_clause
 
 %type <ulonglong_number> query_spec_option
 
@@ -2142,18 +2163,16 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
 
 %type <index_column_list> key_list key_list_with_expression
 
-%type <index_options> opt_index_options index_options  opt_fulltext_index_options
-          fulltext_index_options opt_spatial_index_options spatial_index_options
-          opt_vector_index_options vector_index_options
+%type <index_options> opt_index_options index_options vector_index_options
+          opt_fulltext_index_options fulltext_index_options
+          opt_spatial_index_options spatial_index_options
 
 %type <opt_index_lock_and_algorithm> opt_index_lock_and_algorithm
 
 %type <index_option> index_option common_index_option fulltext_index_option
-          spatial_index_option
+          spatial_index_option vector_index_option
           index_type_clause
           opt_index_type_clause
-          vector_index_option
-          vector_index_sub_option
 
 %type <alter_table_algorithm> alter_algorithm_option_value
         alter_algorithm_option
@@ -2374,6 +2393,9 @@ CHARSET_INFO *warn_on_deprecated_user_defined_collation(
 %type <external_file_list> external_files
 %type <file_attributes> file_attributes
 %type <file_attributes> file_attribute
+
+%type <vector_distance_metric> vector_distance_metric vector_distance_norm
+
 %%
 
 /*
@@ -3606,6 +3628,14 @@ create_index_stmt:
                                              $12.algo.get_or_default(),
                                              $12.lock.get_or_default());
           }
+        | CREATE VECTOR_SYM INDEX_SYM ident ON_SYM table_ident
+          '(' key_list_with_expression ')' opt_index_options opt_index_lock_and_algorithm
+          {
+            $$= NEW_PTN PT_create_index_stmt(
+                @$, YYMEM_ROOT, KEYTYPE_VECTOR, $4, nullptr,
+                $6, $8, $10, $11.algo.get_or_default(),
+                $11.lock.get_or_default());
+          }
         | CREATE FULLTEXT_SYM INDEX_SYM ident ON_SYM table_ident
           '(' key_list_with_expression ')' opt_fulltext_index_options opt_index_lock_and_algorithm
           {
@@ -3621,19 +3651,6 @@ create_index_stmt:
                                              nullptr, $6, $8, $10,
                                              $11.algo.get_or_default(),
                                              $11.lock.get_or_default());
-          }
-        | CREATE VECTOR_SYM INDEX_SYM ident opt_index_type_clause
-          ON_SYM table_ident '(' key_list_with_expression ')' opt_vector_index_options
-          opt_index_lock_and_algorithm
-          {
-            if (!opt_cloudsql_vector)
-            {
-              MYSQL_YYABORT_ERROR(ER_VECTOR_FEATURE_CANNOT_BE_USED, MYF(0));
-            }
-            $$= NEW_PTN PT_create_index_stmt(@$, YYMEM_ROOT, KEYTYPE_VECTOR, $4,
-                                             $5, $7, $9, $11,
-                                             $12.algo.get_or_default(),
-                                             $12.lock.get_or_default());
           }
         ;
 
@@ -7109,6 +7126,14 @@ table_constraint_def:
             $$= NEW_PTN PT_inline_index_definition(@$, KEYTYPE_MULTIPLE,
                                                    $2.name, $2.type, $4, $6);
           }
+        /* CREATE TABLE and ALTER TABLE ADD share this definition, including
+           the parenthesized ALTER TABLE ADD (table_element_list) form. */
+        | VECTOR_SYM INDEX_SYM ident '(' key_list_with_expression ')'
+          opt_index_options
+          {
+            $$= NEW_PTN PT_inline_index_definition(
+                @$, KEYTYPE_VECTOR, $3, nullptr, $5, $7);
+          }
         | FULLTEXT_SYM opt_key_or_index opt_ident '(' key_list_with_expression ')'
           opt_fulltext_index_options
           {
@@ -7119,15 +7144,6 @@ table_constraint_def:
           opt_spatial_index_options
           {
             $$= NEW_PTN PT_inline_index_definition(@$, KEYTYPE_SPATIAL, $3, nullptr, $5, $7);
-          }
-        | VECTOR_SYM opt_key_or_index opt_ident '(' key_list_with_expression ')'
-          opt_vector_index_options
-          {
-            if (!opt_cloudsql_vector)
-            {
-              MYSQL_YYABORT_ERROR(ER_VECTOR_FEATURE_CANNOT_BE_USED, MYF(0));
-            }
-            $$= NEW_PTN PT_inline_index_definition(@$, KEYTYPE_VECTOR, $3, NULL, $5, $7);
           }
         | opt_constraint_name constraint_key_type opt_index_name_and_type
           '(' key_list_with_expression ')' opt_index_options
@@ -7297,11 +7313,10 @@ type:
           {
             $$= NEW_PTN PT_char_type(@$, Char_type::VARCHAR, $2, &my_charset_bin);
           }
-        | VECTOR_SYM opt_field_length opt_using_varbinary
+        | VECTOR_SYM opt_field_length
           {
             $$= NEW_PTN PT_vector_type(@$, $2);
           }
-
         | YEAR_SYM opt_field_length field_options
           {
             if ($2)
@@ -7574,11 +7589,6 @@ field_length:
 opt_field_length:
           %empty %prec PREFER_PARENTHESES { $$= nullptr; /* use default length */ }
         | field_length
-        ;
-
-opt_using_varbinary:
-          %empty
-        | USING VARBINARY_SYM
         ;
 
 opt_precision:
@@ -8113,77 +8123,6 @@ spatial_index_option:
           common_index_option
         ;
 
-opt_vector_index_options:
-          %empty { $$.init(YYMEM_ROOT); }
-        | vector_index_options
-        ;
-
-vector_index_options:
-          vector_index_option
-          {
-            $$.init(YYMEM_ROOT);
-            if ($$.push_back($1))
-              MYSQL_YYABORT; // OOM
-          }
-        | vector_index_options vector_index_option
-          {
-            if ($1.push_back($2))
-              MYSQL_YYABORT; // OOM
-            $$= $1;
-          }
-        ;
-
-vector_index_option:
-          index_option { $$= $1; }
-        | vector_index_sub_option { $$= $1; }
-        ;
-
-distance_measure_type:
-          ident
-          {
-            if (is_identifier($1, "L2_SQUARED")) {
-              $$= DISTANCE_MEASURE_L2_SQUARED;
-            } else if (is_identifier($1, "COSINE")) {
-              $$= DISTANCE_MEASURE_COSINE;
-            } else if (is_identifier($1, "DOT_PRODUCT")) {
-              $$= DISTANCE_MEASURE_DOT_PRODUCT;
-            } else {
-              my_error(ER_UNKNOWN_VECTOR_INDEX_OPTION, MYF(0), $1.str, "distance_measure");
-              MYSQL_YYABORT;
-            }
-          }
-          ;
-
-quantizer_type:
-          ident
-          {
-            if (is_identifier($1, "SQ8")) {
-              $$= HA_KEY_SUB_ALG_TREE_SQ;
-            } else {
-              my_error(ER_UNKNOWN_VECTOR_INDEX_OPTION, MYF(0), $1.str, "quantizer");
-              MYSQL_YYABORT;
-            }
-          }
-          ;
-vector_index_sub_option:
-          QUANTIZER_SYM opt_equal quantizer_type
-          {
-            $$= NEW_PTN PT_index_quantizer_option(@$, $3);
-          }
-          | NUM_LEAVES_SYM opt_equal ulong_num
-          {
-            if ($3 == 0) {
-              my_error(ER_VECTOR_INDEX_BAD_PARTITION_NUMBER, MYF(0));
-              MYSQL_YYABORT;
-            }
-            $$= NEW_PTN PT_index_partitions_option(@$, $3);
-          }
-          | DISTANCE_MEASURE_SYM opt_equal distance_measure_type
-          {
-            $$= NEW_PTN PT_index_distance_measure_option(@$, $3);
-          }
-          ;
-
 opt_index_options:
           %empty { $$.init(YYMEM_ROOT); }
         | index_options
@@ -8207,6 +8146,37 @@ index_options:
 index_option:
           common_index_option { $$= $1; }
         | index_type_clause { $$= $1; }
+        ;
+
+vector_index_algorithm:
+          IVF_AUX_TABLE_SYM { $$= HA_KEY_ALG_IVF_AUX_TABLE; }
+        ;
+
+vector_index_options:
+          vector_index_option
+          {
+            $$.init(YYMEM_ROOT);
+            if ($$.push_back($1))
+              MYSQL_YYABORT; // OOM
+          }
+        | vector_index_options ',' vector_index_option
+          {
+            if ($1.push_back($3))
+              MYSQL_YYABORT; // OOM
+            $$= $1;
+          }
+        ;
+
+vector_index_option:
+          ident opt_equal real_ulonglong_num
+          {
+            $$= NEW_PTN PT_vector_index_option(@$, to_lex_cstring($1), $3);
+          }
+        | ident opt_equal ident_or_text
+          {
+            $$= NEW_PTN PT_vector_index_option(@$, to_lex_cstring($1),
+                                               to_lex_cstring($3));
+          }
         ;
 
 // These options are common for all index types.
@@ -8261,6 +8231,10 @@ opt_index_type_clause:
 index_type_clause:
           USING index_type    { $$= NEW_PTN PT_index_type(@$, $2); }
         | TYPE_SYM index_type { $$= NEW_PTN PT_index_type(@$, $2); }
+        | USING vector_index_algorithm '(' vector_index_options ')'
+          {
+            $$= NEW_PTN PT_vector_index_type(@$, $2, $4);
+          }
         ;
 
 visibility:
@@ -8272,7 +8246,6 @@ index_type:
           BTREE_SYM { $$= HA_KEY_ALG_BTREE; }
         | RTREE_SYM { $$= HA_KEY_ALG_RTREE; }
         | HASH_SYM  { $$= HA_KEY_ALG_HASH; }
-        | TREE_SYM  { $$= HA_KEY_ALG_KMEANS; }
         ;
 
 key_list:
@@ -9277,7 +9250,47 @@ alter_commands_modifier_list:
         ;
 
 alter_list_item:
-          ADD opt_column ident field_def opt_references opt_place
+          /*
+            VECTOR is nonreserved, so it can be a column name as well as the
+            keyword introducing a vector index. Both of these are valid after
+            ALTER TABLE t:
+
+              ADD VECTOR INT        -- VECTOR is ident; INT begins field_def.
+              ADD VECTOR INDEX ...  -- VECTOR INDEX begins table_constraint_def.
+
+            The parser must allow both interpretations until it sees the token
+            after VECTOR. Writing column addition as ADD opt_column ident
+            field_def would force a decision too early. After consuming ADD,
+            with VECTOR as the next token, it would have two competing actions:
+
+            - Decide that opt_column is empty, without consuming another token,
+              so that VECTOR can then be read as the column name (ident).
+            - Consume VECTOR as the start of an index in ADD table_constraint_def.
+
+            In Bison terminology, this is a shift/reduce conflict: consuming
+            VECTOR is the shift, and recognizing an empty opt_column is the
+            reduction. At that point the parser has not yet seen INT or INDEX,
+            which would tell it which interpretation is intended.
+
+            Spell out the column forms below, with and without COLUMN_SYM, to
+            avoid that premature decision. With ADD ident field_def, there is
+            no empty opt_column to recognize before consuming VECTOR. Both the
+            column and index paths can consume VECTOR first. The next token
+            then distinguishes them: INT allows VECTOR to become ident, while
+            INDEX continues the vector-index rule in table_constraint_def.
+            If COLUMN is explicitly present, ADD COLUMN_SYM ident field_def
+            selects column addition directly.
+
+            This needs neither a precedence override nor a special production
+            for a column named vector. Parenthesized ADD [COLUMN] (...) still
+            uses opt_column and the shared table_element_list: its opening
+            parenthesis does not compete with the VECTOR index keyword.
+          */
+          ADD ident field_def opt_references opt_place
+          {
+            $$= NEW_PTN PT_alter_table_add_column(@$, $2, $3, $4, $5);
+          }
+        | ADD COLUMN_SYM ident field_def opt_references opt_place
           {
             $$= NEW_PTN PT_alter_table_add_column(@$, $3, $4, $5, $6);
           }
@@ -11110,14 +11123,73 @@ function_call_keyword:
             $$= NEW_PTN Item_func_trim(@$, $5, $3,
                                        Item_func_trim::TRIM_BOTH_DEFAULT);
           }
+        | VECTOR_TRIM_SYM '(' expr ',' expr ')'
+          {
+            $$= NEW_PTN Item_func_vector_trim(@$, $3, $5);
+          }
+        | VECTOR_TRIM_SYM '(' expr ',' expr ',' expr ')'
+          {
+            $$= NEW_PTN Item_func_vector_trim(@$, $3, $5, $7);
+          }
         | USER '(' ')'
           {
             $$= NEW_PTN Item_func_user(@$);
+          }
+        | VECTOR_DISTANCE_SYM '(' expr ',' expr ',' vector_distance_metric ')'
+          {
+            $$= NEW_PTN Item_func_vector_distance(@$, $3, $5, $7);
+          }
+        | VECTOR_DISTANCE_SYM '(' expr ',' expr ')'
+          {
+            $$= NEW_PTN Item_func_vector_distance(@$, $3, $5,
+                    Vector_distance_metric::EUCLIDEAN);
+          }
+        | VECTOR_DISTANCE_SYM '(' expr ',' expr ',' TEXT_STRING_sys ')'
+          {
+            auto metric = Vector_distance_metric::INVALID_METRIC;
+            for (int i = 0; i < VECTOR_DISTANCE_METRIC_COUNT; i++) {
+              if (my_strcasecmp(system_charset_info, $7.str,
+                                vector_distance_metric_map[i].string) == 0) {
+                metric = vector_distance_metric_map[i].metric;
+                break;
+              }
+            }
+            if (metric == Vector_distance_metric::INVALID_METRIC) {
+              YYTHD->syntax_error_at(@7);
+              MYSQL_YYABORT;
+            } else {
+              $$= NEW_PTN Item_func_vector_distance(@$, $3, $5, metric);
+            }
+          }
+        | VECTOR_NORM_SYM '(' expr ',' vector_distance_norm ')'
+          {
+            $$= NEW_PTN Item_func_vector_distance(@$, $3, $5);
+          }
+        | VECTOR_NORM_SYM '(' expr ')'
+          {
+            $$= NEW_PTN Item_func_vector_distance(@$, $3,
+                    Vector_distance_metric::EUCLIDEAN);
           }
         | YEAR_SYM '(' expr ')'
           {
             $$= NEW_PTN Item_func_year(@$, $3);
           }
+        ;
+
+vector_distance_metric:
+          EUCLIDEAN_SYM { $$ = Vector_distance_metric::EUCLIDEAN; }
+        | EUCLIDEAN_SQUARED_SYM
+          { $$ = Vector_distance_metric::EUCLIDEAN_SQUARED;
+          }
+        | MANHATTAN_SYM { $$ = Vector_distance_metric::MANHATTAN; }
+        | COSINE_SYM { $$ = Vector_distance_metric::COSINE; }
+        | DOT_SYM { $$ = Vector_distance_metric::DOT; }
+        | HAMMING_SYM { $$ = Vector_distance_metric::HAMMING; }
+        ;
+
+vector_distance_norm:
+          EUCLIDEAN_SYM { $$ = Vector_distance_metric::EUCLIDEAN; }
+        | MANHATTAN_SYM { $$ = Vector_distance_metric::MANHATTAN; }
         ;
 
 opt_jdv_table_tags:
@@ -13224,13 +13296,26 @@ ordering_direction:
         | DESC        { $$= ORDER_DESC; }
         ;
 
+row_or_rows:
+          ROW_SYM
+       |  ROWS_SYM
+       ;
+
 opt_limit_clause:
+          %empty { $$= nullptr; }
+        | limit_clause
+        | offset_clause
+        | offset_fetch_first_clause
+        | fetch_first_clause
+        ;
+
+opt_simple_limit_clause:
           %empty { $$= nullptr; }
         | limit_clause
         ;
 
 limit_clause:
-          LIMIT limit_options
+          LIMIT_SYM limit_options
           {
             $$= NEW_PTN PT_limit_clause(@$, $2);
           }
@@ -13241,19 +13326,22 @@ limit_options:
           {
             $$.limit= $1;
             $$.opt_offset= nullptr;
-            $$.is_offset_first= false;
+            $$.m_limit_syntax= 1;
+            $$.m_approximate = false;
           }
         | limit_option ',' limit_option
           {
             $$.limit= $3;
             $$.opt_offset= $1;
-            $$.is_offset_first= true;
+            $$.m_limit_syntax= 2;
+            $$.m_approximate = false;
           }
         | limit_option OFFSET_SYM limit_option
           {
             $$.limit= $1;
             $$.opt_offset= $3;
-            $$.is_offset_first= false;
+            $$.m_limit_syntax= 1;
+            $$.m_approximate = false;
           }
         ;
 
@@ -13282,7 +13370,62 @@ limit_option:
 
 opt_simple_limit:
           %empty { $$= nullptr; }
-        | LIMIT limit_option { $$= $2; }
+        | LIMIT_SYM limit_option { $$= $2; }
+        ;
+
+offset_clause:
+          OFFSET_SYM limit_option row_or_rows
+          {
+            Limit_options limit;
+            limit.limit = nullptr;
+            limit.opt_offset = $2;
+            limit.m_limit_syntax = 3;
+            limit.m_approximate = false;
+            $$= NEW_PTN PT_limit_clause(@$, limit);
+          }
+        ;
+
+fetch_first_clause:
+          FETCH_SYM exact_or_approx first_or_next limit_option row_or_rows
+          opt_only
+          {
+            Limit_options limit;
+            limit.limit = $4;
+            limit.opt_offset = nullptr;
+            limit.m_limit_syntax = 3;
+            limit.m_approximate = $2;
+            $$= NEW_PTN PT_limit_clause(@$, limit);
+          }
+        ;
+
+offset_fetch_first_clause:
+          OFFSET_SYM limit_option row_or_rows
+          FETCH_SYM exact_or_approx first_or_next limit_option row_or_rows
+          opt_only
+          {
+            Limit_options limit;
+            limit.limit = $7;
+            limit.opt_offset = $2;
+            limit.m_limit_syntax = 3;
+            limit.m_approximate = $5;
+            $$= NEW_PTN PT_limit_clause(@$, limit);
+          }
+        ;
+
+exact_or_approx:
+          %empty { $$ = 0; }
+        | EXACT_SYM { $$ = 0; }
+        | APPROXIMATE_SYM { $$ = 1; }
+        ;
+
+first_or_next:
+          FIRST_SYM
+        | NEXT_SYM
+        ;
+
+opt_only:
+          %empty
+        | ONLY_SYM
         ;
 
 ulong_num:
@@ -14391,14 +14534,14 @@ show_replicas_stmt:
         ;
 
 show_binlog_events_stmt:
-          SHOW BINLOG_SYM EVENTS_SYM opt_binlog_in binlog_from opt_limit_clause
+          SHOW BINLOG_SYM EVENTS_SYM opt_binlog_in binlog_from opt_simple_limit_clause
           {
             $$ = NEW_PTN PT_show_binlog_events(@$, $4, $6);
           }
         ;
 
 show_relaylog_events_stmt:
-          SHOW RELAYLOG_SYM EVENTS_SYM opt_binlog_in binlog_from opt_limit_clause
+          SHOW RELAYLOG_SYM EVENTS_SYM opt_binlog_in binlog_from opt_simple_limit_clause
           opt_channel
           {
             $$ = NEW_PTN PT_show_relaylog_events(@$, $4, $6, $7);
@@ -14444,14 +14587,14 @@ show_count_errors_stmt:
         ;
 
 show_warnings_stmt:
-          SHOW WARNINGS opt_limit_clause
+          SHOW WARNINGS opt_simple_limit_clause
           {
             $$ = NEW_PTN PT_show_warnings(@$, $3);
           }
         ;
 
 show_errors_stmt:
-          SHOW ERRORS opt_limit_clause
+          SHOW ERRORS opt_simple_limit_clause
           {
             $$ = NEW_PTN PT_show_errors(@$, $3);
           }
@@ -14469,7 +14612,7 @@ show_profiles_stmt:
         ;
 
 show_profile_stmt:
-          SHOW PROFILE_SYM opt_profile_defs opt_for_query opt_limit_clause
+          SHOW PROFILE_SYM opt_profile_defs opt_for_query opt_simple_limit_clause
           {
             $$ = NEW_PTN PT_show_profile(@$, $3, $4, $5);
           }
@@ -16240,6 +16383,7 @@ ident_keywords_unambiguous:
         | APPLIER_EVENT_MEMORY_LIMIT_SYM
         | APPLIER_VERSION_SYM
         | APPLIER_WORKER_COUNT_SYM
+        | APPROXIMATE_SYM
         | ARRAY_SYM
         | AT_SYM
         | ATTRIBUTE_SYM
@@ -16289,6 +16433,7 @@ ident_keywords_unambiguous:
         | CONSTRAINT_NAME_SYM
         | CONSTRAINT_SCHEMA_SYM
         | CONTEXT_SYM
+        | COSINE_SYM
         | CPU_SYM
         | CURRENT_SYM /* not reserved in MySQL per WL#2111 specification */
         | CURSOR_NAME_SYM
@@ -16307,7 +16452,7 @@ ident_keywords_unambiguous:
         | DISABLE_SYM
         | DISCARD_SYM
         | DISK_SYM
-        | DISTANCE_MEASURE_SYM
+        | DOT_SYM
         | DUALITY_SYM
         | DUMPFILE
         | DUPLICATE_SYM
@@ -16323,8 +16468,11 @@ ident_keywords_unambiguous:
         | ERRORS
         | ERROR_SYM
         | ESCAPE_SYM
+        | EUCLIDEAN_SYM
+        | EUCLIDEAN_SQUARED_SYM
         | EVENTS_SYM
         | EVERY_SYM
+        | EXACT_SYM
         | EXCHANGE_SYM
         | EXCLUDE_SYM
         | EXPANSION_SYM
@@ -16368,6 +16516,7 @@ ident_keywords_unambiguous:
         | GTIDS_SYM
         | GTID_ONLY_SYM
         | GUIDED_SYM
+        | HAMMING_SYM
         | HASH_SYM
         | HEADER_SYM
         | HISTOGRAM_SYM
@@ -16386,6 +16535,7 @@ ident_keywords_unambiguous:
         | INSTANCE_SYM
         | INVISIBLE_SYM
         | INVOKER_SYM
+        | IVF_AUX_TABLE_SYM
         | IO_SYM
         | IPC_SYM
         | ISOLATION
@@ -16410,6 +16560,7 @@ ident_keywords_unambiguous:
         | MASTER_SYM
         | MASKING_SYM
         | MATERIALIZED_SYM
+        | MANHATTAN_SYM
         | MAX_CONNECTIONS_PER_HOUR
         | MAX_QUERIES_PER_HOUR
         | MAX_ROWS
@@ -16446,11 +16597,9 @@ ident_keywords_unambiguous:
         | NOWAIT_SYM
         | NO_WAIT_SYM
         | NULLS_SYM
-        | NUM_LEAVES_SYM
         | NUMBER_SYM
         | NVARCHAR_SYM
         | OFF_SYM
-        | OFFSET_SYM
         | OJ_SYM
         | OLD_SYM
         | ONE_SYM
@@ -16490,7 +16639,6 @@ ident_keywords_unambiguous:
         | PROCESSLIST_SYM
         | PROFILES_SYM
         | PROFILE_SYM
-        | QUANTIZER_SYM
         | QUARTER_SYM
         | QUERY_SYM
         | QUICK
@@ -16541,7 +16689,6 @@ ident_keywords_unambiguous:
         | ROW_FORMAT_SYM
         | RTREE_SYM
         | S3_SYM
-        | TREE_SYM
         | SCHEDULE_SYM
         | SCHEMA_NAME_SYM
         | SECONDARY_ENGINE_SYM
@@ -16654,6 +16801,11 @@ ident_keywords_unambiguous:
         | VALUE_SYM
         | VARIABLES
         | VCPU_SYM
+        | VECTOR_DISTANCE_SYM
+        | VECTOR_NORM_SYM
+        | VECTOR_SERIALIZE_SYM
+        | VECTOR_SYM
+        | VECTOR_TRIM_SYM
         | VERIFY_KEY_CONSTRAINTS_SYM
         | VIEW_SYM
         | VISIBLE_SYM
@@ -17275,34 +17427,34 @@ handler_stmt:
           {
             $$= NEW_PTN PT_handler_close(to_lex_cstring($2));
           }
-        | HANDLER_SYM           /* #1 */
-          ident                 /* #2 */
-          READ_SYM              /* #3 */
-          handler_scan_function /* #4 */
-          opt_where_clause      /* #5 */
-          opt_limit_clause      /* #6 */
+        | HANDLER_SYM              /* #1 */
+          ident                    /* #2 */
+          READ_SYM                 /* #3 */
+          handler_scan_function    /* #4 */
+          opt_where_clause         /* #5 */
+          opt_simple_limit_clause  /* #6 */
           {
             $$= NEW_PTN PT_handler_table_scan(to_lex_cstring($2), $4, $5, $6);
           }
-        | HANDLER_SYM           /* #1 */
-          ident                 /* #2 */
-          READ_SYM              /* #3 */
-          ident                 /* #4 */
-          handler_rkey_function /* #5 */
-          opt_where_clause      /* #6 */
-          opt_limit_clause      /* #7 */
+        | HANDLER_SYM              /* #1 */
+          ident                    /* #2 */
+          READ_SYM                 /* #3 */
+          ident                    /* #4 */
+          handler_rkey_function    /* #5 */
+          opt_where_clause         /* #6 */
+          opt_simple_limit_clause  /* #7 */
           {
             $$= NEW_PTN PT_handler_index_scan(to_lex_cstring($2),
                                               to_lex_cstring($4), $5, $6, $7);
           }
-        | HANDLER_SYM           /* #1 */
-          ident                 /* #2 */
-          READ_SYM              /* #3 */
-          ident                 /* #4 */
-          handler_rkey_mode     /* #5 */
-          '(' values ')'        /* #6,#7,#8 */
-          opt_where_clause      /* #9 */
-          opt_limit_clause      /* #10 */
+        | HANDLER_SYM              /* #1 */
+          ident                    /* #2 */
+          READ_SYM                 /* #3 */
+          ident                    /* #4 */
+          handler_rkey_mode        /* #5 */
+          '(' values ')'           /* #6,#7,#8 */
+          opt_where_clause         /* #9 */
+          opt_simple_limit_clause  /* #10 */
           {
             $$= NEW_PTN PT_handler_index_range_scan(to_lex_cstring($2),
                                                     to_lex_cstring($4),

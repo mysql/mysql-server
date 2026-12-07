@@ -3200,6 +3200,9 @@ inline static uint32 adjust_max_effective_column_length(Field *field_par,
   const uint32 sign_length = field_par->is_flag_set(UNSIGNED_FLAG) ? 0 : 1;
 
   switch (field_par->type()) {
+    case MYSQL_TYPE_VECTOR:
+      new_max_length = max_length;  // A vector always has a fixed size
+      break;
     case MYSQL_TYPE_INT24:
       /*
         Compensate for MAX_MEDIUMINT_WIDTH being 1 too long (8)
@@ -3216,7 +3219,7 @@ inline static uint32 adjust_max_effective_column_length(Field *field_par,
       new_max_length = new_max_length - 1 + sign_length;
       break;
 
-    /* BINGINT is always 20 no matter the sign */
+    /* BIGINT is always 20 no matter the sign */
     case MYSQL_TYPE_LONGLONG:
     /* make gcc happy */
     default:

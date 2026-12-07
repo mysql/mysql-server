@@ -1,0 +1,65 @@
+# Common metric names are independent of backend support.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+
+--disable_result_log
+CREATE TABLE metric_vocabulary(id INT PRIMARY KEY,v VECTOR(2) NOT NULL);
+# The removed alias is rejected by common option validation in every DDL form.
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=L2,lists=1);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance='l2',lists=1);
+--error ER_WRONG_USAGE
+ALTER TABLE metric_vocabulary ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=' L2 ',lists=1);
+--error ER_WRONG_USAGE
+CREATE TABLE metric_inline(id INT PRIMARY KEY,v VECTOR(2),
+  VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=L2,lists=1));
+# Known names reach backend validation, which rejects unsupported metrics.
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=MANHATTAN,lists=1);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN_SQUARED,lists=1);
+# Duplicate detection remains common even when a metric lacks backend support.
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON metric_vocabulary(v)
+ USING IVF_AUX_TABLE(distance=MANHATTAN,distance=EUCLIDEAN,lists=1);
+--enable_result_log
+--let $assert_text=Rejected definitions leave no vector index behind
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='metric_vocabulary' AND index_name='vi'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+INSERT INTO metric_vocabulary(id,v) WITH RECURSIVE seq(n) AS
+ (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+ SELECT n,TO_VECTOR('[3,4]') FROM seq;
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=' eUcLiDeAn ',lists=1);
+DELETE FROM metric_vocabulary;
+--let $ddl=query_get_value(SHOW CREATE TABLE metric_vocabulary, Create Table, 1)
+eval SET @ddl='$ddl';
+--let $assert_text=SHOW uses only the canonical EUCLIDEAN spelling
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT LOCATE('distance=EUCLIDEAN',@ddl)>0 AND LOCATE('distance=L2',@ddl)=0] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+FLUSH TABLES metric_vocabulary;
+INSERT INTO metric_vocabulary VALUES (1,TO_VECTOR('[3,4]'));
+--let $assert_text=Canonical metric retains Euclidean scoring after reopen
+SET @vocabulary_distance=NULL;
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'EUCLIDEAN') INTO @vocabulary_distance FROM metric_vocabulary;
+let $assert_cond= [SELECT @vocabulary_distance] = 5;
+--source include/assert.inc
+# Unsupported scalar metrics must not silently use the Euclidean kernel.
+--disable_result_log
+--error ER_PARSE_ERROR
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'L2') FROM metric_vocabulary;
+--error ER_NOT_SUPPORTED_YET
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'MANHATTAN') FROM metric_vocabulary;
+--error ER_NOT_SUPPORTED_YET
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'EUCLIDEAN_SQUARED') FROM metric_vocabulary;
+--enable_result_log
+DROP TABLE metric_vocabulary;
+SET @ddl=NULL;
+--enable_query_log
+--echo # Canonical metric vocabulary and backend support remain separate

@@ -1,73 +1,161 @@
-# Test support for replication of Cloudsql Vector columns
-
+# Replay a closed binlog into a cleared source and replicate it again.
+--source suite/vector_index/include/have_ivf_aux_table.inc
 --source include/rpl/init_source_replica.inc
---source include/elide_costs.inc
-
+--connection slave
+# Parallel updates can deadlock in the auxiliary unique base_pk index's
+# duplicate-key gap locks. The applier retries; sync, worker health, base-row
+# equality and ANN checks below must still succeed. Do not suppress fatal errors.
+CALL mtr.add_suppression("MY-010584.*Worker [0-9]+.*Could not execute Update_rows event on table test[.]t1; Deadlock found.*Error_code: 1213; handler error HA_ERR_LOCK_DEADLOCK;");
 --connection master
-
-let $datadir = `SELECT @@DATADIR`;
-let $binlog_file= query_get_value(SHOW BINARY LOG STATUS, File, 1);
-
+--let $datadir=`SELECT @@datadir`
+--let $binlog_file=query_get_value(SHOW BINARY LOG STATUS,File,1)
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted
-
---echo # create vector index
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-UPDATE t1 SET j = string_to_vector("[2.0, 2.0, 2.0]") WHERE i = 1;
-
---copy_file $datadir/$binlog_file $MYSQLTEST_VARDIR/tmp/binlog_file
-
-
---echo #Test: Replay binary logs to make sure index API works fine
-
-# Stop slave
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+SET SESSION binlog_row_image='MINIMAL';
+UPDATE t1 SET j=STRING_TO_VECTOR('[2,2,2]') WHERE i=1;
+UPDATE t1 SET j=NULL WHERE i=2;
+UPDATE t1 SET i=1003 WHERE i=3;
+DELETE FROM t1 WHERE i=4;
+INSERT INTO t1 VALUES(1001,STRING_TO_VECTOR('[-1,-2,-3]'));
+CREATE VIEW t1_bytes AS SELECT i,HEX(j) AS bytes FROM t1;
+# Rotate before copying, so mysqlbinlog reads a complete, closed file.
+FLUSH BINARY LOGS;
+--copy_file $datadir/$binlog_file $MYSQLTEST_VARDIR/tmp/vector-replay.binlog
 --source include/rpl/sync_to_replica.inc
+--echo # Parallel applier workers recovered from any transient deadlock
+SELECT COUNT(*)>0, MIN(SERVICE_STATE='ON' AND LAST_ERROR_NUMBER=0) FROM performance_schema.replication_applier_status_by_worker WHERE CHANNEL_NAME='';
+--let $assert_text=Parallel applier workers recovered from any transient deadlock
+--let $rpl_assert_value= `SELECT COUNT(*)>0 AND MIN(SERVICE_STATE='ON' AND LAST_ERROR_NUMBER=0) FROM performance_schema.replication_applier_status_by_worker WHERE CHANNEL_NAME=''`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
 --source include/rpl/stop_replica.inc
-
-# Cleanup to start from a clean slate
-DROP INDEX vec_index_1 ON test.t1;
+DROP VIEW t1_bytes;
 DROP TABLE t1;
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
 RESET BINARY LOGS AND GTIDS;
 RESET REPLICA;
-
-# Replay binlog on master
---let $rpl_connection_name = master
---source include/connection.inc
-
-# Cleanup to start from a clean slate
-DROP INDEX vec_index_1 ON test.t1;
-DROP TABLE t1;
-RESET BINARY LOGS AND GTIDS;
-
---echo # Replay binlog on master
---exec $MYSQL_BINLOG $MYSQLTEST_VARDIR/tmp/binlog_file | $MYSQL --user=root --host=127.0.0.1
-
-# Start slave
---let $rpl_connection_name = slave
---source include/connection.inc
---source include/rpl/start_replica.inc
-
-
---let $rpl_connection_name = master
---source include/connection.inc
-
-SELECT count(*) FROM t1;
-SELECT * FROM information_schema.innodb_vector_indexes;
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
---replace_regex $elide_costs_and_rows
-EXPLAIN format=tree SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-
---source include/rpl/sync_to_replica.inc
-SELECT count(*) FROM t1;
-SELECT * FROM information_schema.innodb_vector_indexes;
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
---replace_regex $elide_costs_and_rows
-EXPLAIN format=tree SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-
---echo # cleanup
 --connection master
+DROP VIEW t1_bytes;
 DROP TABLE t1;
-
---remove_file $MYSQLTEST_VARDIR/tmp/binlog_file
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+RESET BINARY LOGS AND GTIDS;
+# Separate commands ensure a mysqlbinlog failure cannot be hidden by a pipe.
+--exec $MYSQL_BINLOG $MYSQLTEST_VARDIR/tmp/vector-replay.binlog > $MYSQLTEST_VARDIR/tmp/vector-replay.sql
+--exec $MYSQL --user=root --host=127.0.0.1 --port=$SERVER_MYPORT_1 < $MYSQLTEST_VARDIR/tmp/vector-replay.sql
+--connection slave
+--source include/rpl/start_replica.inc
+--connection master
+--echo # Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Both vector definitions are present
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+       SUM(i IN (3,4)),
+       SUM(i=1003),
+       SUM(i=2 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+       SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+--let $assert_text=Replicated base rows retain vector NULL and PK changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1 AND
+  [SELECT @rpl_id_1001_vector_matches] = 1;
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=1,8,35,201,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--source include/rpl/sync_to_replica.inc
+--echo # Replay applier workers recovered from any transient deadlock
+SELECT COUNT(*)>0, MIN(SERVICE_STATE='ON' AND LAST_ERROR_NUMBER=0) FROM performance_schema.replication_applier_status_by_worker WHERE CHANNEL_NAME='';
+--let $assert_text=Replay applier workers recovered from any transient deadlock
+--let $rpl_assert_value= `SELECT COUNT(*)>0 AND MIN(SERVICE_STATE='ON' AND LAST_ERROR_NUMBER=0) FROM performance_schema.replication_applier_status_by_worker WHERE CHANNEL_NAME=''`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Both vector definitions are present
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+       SUM(i IN (3,4)),
+       SUM(i=1003),
+       SUM(i=2 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+       SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+--let $assert_text=Replicated base rows retain vector NULL and PK changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1 AND
+  [SELECT @rpl_id_1001_vector_matches] = 1;
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=1,8,35,201,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $diff_tables=master:t1_bytes,slave:t1_bytes
+--source include/diff_tables.inc
+--connection master
+DROP VIEW t1_bytes;
+DROP TABLE t1;
+--source include/rpl/sync_to_replica.inc
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--remove_file $MYSQLTEST_VARDIR/tmp/vector-replay.binlog
+--remove_file $MYSQLTEST_VARDIR/tmp/vector-replay.sql
 --source include/rpl/deinit.inc
+--enable_result_log
+--enable_query_log
+--echo Binlog replay and re-replication checks passed for both indexes.

@@ -480,7 +480,9 @@ class Parallel_reader {
   /** Context information related to each parallel reader thread. */
   std::vector<Thread_ctx *, ut::allocator<Thread_ctx *>> m_thread_ctxs;
 
-  friend class SubTableReader;
+  // The TAB adapter uses the existing scheduling/context machinery. Its schema
+  // and fixed-layout fast paths live in vector0tab_parallel, not this reader.
+  friend class Vector_tab_parallel_reader;
 };
 
 /** Parallel reader context. */
@@ -496,7 +498,7 @@ class Parallel_reader::Scan_ctx {
            const Parallel_reader::Config &config, F &&f);
 
   /** Destructor. */
-  ~Scan_ctx() = default;
+  virtual ~Scan_ctx() = default;
 
  private:
   /** Boundary of the range to scan. */
@@ -700,7 +702,7 @@ class Parallel_reader::Scan_ctx {
   std::atomic_size_t m_s_locks{};
 
   friend class Parallel_reader;
-  friend class SubTableReader;
+  friend class Vector_tab_parallel_reader;
 
   Scan_ctx(Scan_ctx &&) = delete;
   Scan_ctx(const Scan_ctx &) = delete;
@@ -729,7 +731,7 @@ class Parallel_reader::Ctx {
   [[nodiscard]] size_t scan_id() const { return m_scan_ctx->id(); }
 
   /** @return the range of this context */
-  [[nodiscard]] const Scan_ctx::Range& range() const { return m_range; }
+  [[nodiscard]] const Scan_ctx::Range &range() const { return m_range; }
 
   /** @return the covering transaction. */
   [[nodiscard]] const trx_t *trx() const { return m_scan_ctx->m_trx; }
@@ -856,7 +858,7 @@ class Parallel_reader::Ctx {
   bool m_start{};
 
   friend class Parallel_reader;
-  friend class SubTableReader;
+  friend class Vector_tab_parallel_reader;
 };
 
 #endif /* !row0par_read_h */

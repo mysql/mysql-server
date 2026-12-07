@@ -1,0 +1,62 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+# Copyright 2026 Google LLC
+# Adapted to the common vector API controls.
+SET @saved_global=@@global.innodb_vector_tab_max_mem_size;
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SELECT @@session.innodb_vector_tab_max_mem_size;
+--error ER_GLOBAL_VARIABLE
+SET SESSION innodb_vector_tab_max_mem_size=134217728;
+SET GLOBAL innodb_vector_tab_max_mem_size=268435456;
+--let $assert_text=Memory budget updates dynamically
+let $assert_cond=
+  [SELECT @@global.innodb_vector_tab_max_mem_size] = 268435456 AND
+  [SELECT @@innodb_vector_tab_max_mem_size] = 268435456;
+--source include/assert.inc
+--echo # Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+--let $assert_text=Memory budget exposed by performance schema
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "268435456";
+--source include/assert.inc
+--echo # Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+--let $assert_text=Memory budget exposed by performance schema
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "268435456";
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_max_mem_size=134217728;
+--let $assert_text=Memory budget updates dynamically
+let $assert_cond=
+  [SELECT @@global.innodb_vector_tab_max_mem_size] = 134217728 AND
+  [SELECT @@innodb_vector_tab_max_mem_size] = 134217728;
+--source include/assert.inc
+--echo # Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+--let $assert_text=Memory budget exposed by performance schema
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "134217728";
+--source include/assert.inc
+--echo # Memory budget exposed by performance schema
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_max_mem_size';
+--let $assert_text=Memory budget exposed by performance schema
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "134217728";
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_global;
+--echo innodb_vector_tab_max_mem_size_basic checks passed.

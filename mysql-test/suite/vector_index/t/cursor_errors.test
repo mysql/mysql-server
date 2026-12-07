@@ -1,0 +1,140 @@
+# Failure propagation through the common API, replacing the removed Google
+# SQL iterator's return_ann_failed hook. Never turn a failed scan into EOF.
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION innodb_parallel_read_threads=1;
+CREATE TABLE cursor_vectors(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO cursor_vectors WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON cursor_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+SET @q=TO_VECTOR('[10,10,1]');
+SET vector_search_probes=10,vector_search_max_neighbors=500;
+--let $streaming=2
+while ($streaming)
+{
+  --dec $streaming
+  eval SET vector_search_max_expansion_postings=$streaming;
+  EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM cursor_vectors FORCE INDEX(vi)
+    ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+  --let $assert_text=Failure fixture must execute the vector access path
+  --let $_vector_saved_assert_escape=$assert_escape
+  --let $assert_escape=1
+  let $assert_cond=
+    [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+  --source include/assert.inc
+  --let $assert_escape=$_vector_saved_assert_escape
+
+  SET SESSION debug='+d,vector_tab_fail_after_refill';
+  --error ER_GET_ERRMSG
+  SELECT id FROM cursor_vectors FORCE INDEX(vi)
+    ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+  SET SESSION debug='-d,vector_tab_fail_after_refill';
+  SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+  --let $assert_text=Query succeeds after failure with a filled backend cache
+  let $assert_cond=
+    [SELECT @retry_rows] = 10;
+  --source include/assert.inc
+
+  SET SESSION debug='+d,vector_tab_fail_after_candidate';
+  --error ER_GET_ERRMSG
+  SELECT id FROM cursor_vectors FORCE INDEX(vi)
+    ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+  SET SESSION debug='-d,vector_tab_fail_after_candidate';
+  SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+  --let $assert_text=Query succeeds after failure following candidate delivery
+  let $assert_cond=
+    [SELECT @retry_rows] = 10;
+  --source include/assert.inc
+
+  # The first materialized input stops after one candidate but keeps its
+  # cursor alive. The second input fails after delivering its first candidate.
+  # Both cursors must release their share of the same runtime pin on error.
+  --let $two_inputs=WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b
+  eval EXPLAIN FORMAT=JSON INTO @plan $two_inputs;
+  # Traditional may materialize the LIMIT 1 input during optimization and
+  # replace it with a constant, so the final plan displays only input b.
+  # Count actual searches below to require both ANN inputs in either case.
+  --let $assert_text=Overlapping-cursor error fixture retains an ANN execution path
+  --let $_vector_saved_assert_escape=$assert_escape
+  --let $assert_escape=1
+  let $assert_cond=
+    [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+  --source include/assert.inc
+  --let $assert_escape=$_vector_saved_assert_escape
+  SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+  SET SESSION debug='+d,vector_tab_fail_after_candidate';
+  --error ER_GET_ERRMSG
+  eval $two_inputs;
+  SET SESSION debug='-d,vector_tab_fail_after_candidate';
+  --let $query_count_delta= `SELECT queries-@before FROM information_schema.innodb_vector_indexes WHERE index_name='vi'`
+  --let $assert_text=Both cursors opened before the injected candidate-delivery error
+  let $assert_cond= $query_count_delta = 2;
+  --source include/assert.inc
+  SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+  eval SELECT COUNT(*) INTO @rows FROM ($two_inputs) hits;
+  --let $assert_text=Both ANN inputs can reopen after overlapping-cursor error cleanup
+  let $assert_cond=
+    [SELECT @rows] = 10;
+  --source include/assert.inc
+  --let $assert_text=The successful retry also executes both ANN inputs
+  --let $query_count_delta= `SELECT queries-@before FROM information_schema.innodb_vector_indexes WHERE index_name='vi'`
+  let $assert_cond= $query_count_delta = 2;
+  --source include/assert.inc
+}
+# A full centroid request is deferred until an allowed expansion is needed.
+# Failure after reacquiring the runtime must release that short-lived latch.
+SET vector_search_probes=1,vector_search_max_neighbors=2000,
+    vector_search_max_expansion_postings=1000000;
+SET SESSION debug='+d,vector_tab_fail_continuation_reload';
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+--let $assert_text=A query satisfied by its first group needs no full centroid order
+let $assert_cond=
+  [SELECT @retry_rows] = 10;
+--source include/assert.inc
+SET vector_search_max_expansion_postings=0;
+--let $assert_text=Zero expansion allowance avoids requesting the remaining order
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) WHERE MOD(id,2)=7 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @retry_rows] = 0;
+--source include/assert.inc
+SET vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=1;
+--let $assert_text=Heap overflow avoids requesting the remaining order
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) WHERE MOD(id,2)=7 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @retry_rows] = 0;
+--source include/assert.inc
+SET vector_search_max_neighbors=2000;
+--error ER_GET_ERRMSG
+SELECT id FROM cursor_vectors FORCE INDEX(vi) WHERE MOD(id,2)=7
+ ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SET SESSION debug='-d,vector_tab_fail_continuation_reload';
+--let $assert_text=Continuation succeeds after releasing the failed reload's latch
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @retry_rows,@retry_distinct FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1001 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @retry_rows] = 1000 AND [SELECT @retry_distinct] = 1000;
+--source include/assert.inc
+
+# DDL must not wait forever for the failed cursors' retained latch/handles.
+DROP INDEX vi ON cursor_vectors;
+CREATE VECTOR INDEX vi ON cursor_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $check=query_get_value(CHECK TABLE cursor_vectors,Msg_text,1)
+--let $assert_text=Recreated index remains consistent after failed queries
+--let $assert_cond= "$check" = "OK"
+--source include/assert.inc
+# Exercise zero worker slots and the normal parallel CHECK TABLE path as well.
+SET SESSION debug='+d,ib_disable_parallel_read';
+--let $check=query_get_value(CHECK TABLE cursor_vectors,Msg_text,1)
+--let $assert_text=Auxiliary CHECK TABLE works without reserved worker slots
+--let $assert_cond= "$check" = "OK"
+--source include/assert.inc
+SET SESSION debug='-d,ib_disable_parallel_read';
+SET SESSION innodb_parallel_read_threads=2;
+--let $check=query_get_value(CHECK TABLE cursor_vectors,Msg_text,1)
+--let $assert_text=Auxiliary CHECK TABLE works with reserved worker slots
+--let $assert_cond= "$check" = "OK"
+--source include/assert.inc
+DROP TABLE cursor_vectors;
+--enable_result_log
+--enable_query_log
+--echo Common cursor errors propagate and release streaming/nonstreaming state

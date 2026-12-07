@@ -1,0 +1,2 @@
+--let $ann_algorithm=IVF_AUX_TABLE
+--source suite/innodb_vector/include/ann_cross_list_duplicates.inc

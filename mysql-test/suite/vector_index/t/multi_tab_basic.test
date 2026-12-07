@@ -1,0 +1,78 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/multi_tab_seed.inc
+--source suite/vector_index/include/multi_tab_check_procedure.inc
+--source suite/vector_index/include/multi_tab_assert_plans.inc
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS final_index_plan_uses_ann;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+--let $assert_text= Four TAB indexes have four distinct auxiliary tables
+SELECT COUNT(*), COUNT(DISTINCT a.sub_table_id) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab'
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 4 AND
+  [SELECT @assert_count_2] = 4;
+--source include/assert.inc
+--sorted_result
+SELECT index_name,dimension,dist_measure,num_leaves FROM information_schema.innodb_vector_indexes WHERE table_name='test.multi_tab';
+--connect(old,localhost,root,,test)
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+    vector_search_max_expansion_postings=0;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+--connection default
+START TRANSACTION;
+UPDATE multi_tab SET y=y+1 WHERE id=1;
+UPDATE multi_tab SET x=x+1 WHERE id=1;
+UPDATE multi_tab SET v=TO_VECTOR('[-7,-8]') WHERE id=2;
+UPDATE multi_tab SET w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE id=3;
+UPDATE multi_tab SET v=TO_VECTOR('[9,8]'),w=TO_VECTOR('[7,6,5,4,3]') WHERE id=4;
+UPDATE multi_tab SET id=3000 WHERE id=5;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SAVEPOINT s;
+UPDATE multi_tab SET v=NULL WHERE id=6;
+UPDATE multi_tab SET w=NULL WHERE id=7;
+UPDATE multi_tab SET v=NULL,w=NULL WHERE id=8;
+DELETE FROM multi_tab WHERE id=9;
+INSERT INTO multi_tab VALUES(4000,0,TO_VECTOR('[3,4]'),TO_VECTOR('[5,4,3,2,1]'),NULL,0);
+INSERT INTO multi_tab VALUES(4001,0,NULL,NULL,NULL,0);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+ROLLBACK TO SAVEPOINT s;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+ROLLBACK;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+UPDATE multi_tab SET v=NULL WHERE id=6;
+UPDATE multi_tab SET w=NULL WHERE id=7;
+UPDATE multi_tab SET v=TO_VECTOR('[10,9]') WHERE id=6;
+DELETE FROM multi_tab WHERE id=10;
+--connection old
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+COMMIT;
+--disconnect old
+--connection default
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+--source include/wait_innodb_all_purged.inc
+# The purge helper changes query logging only in Debug builds.
+--enable_query_log
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+CHECK TABLE multi_tab;
+--source include/restart_mysqld.inc
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+    vector_search_max_expansion_postings=0;
+--source suite/vector_index/include/multi_tab_assert_plans.inc
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS final_index_plan_uses_ann;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;
+--enable_query_log

@@ -99,7 +99,6 @@
 #include "sql/system_variables.h"
 #include "sql/table.h"
 #include "sql/thd_raii.h"
-#include "sql/vector_opts.h"
 #include "typelib.h"
 
 extern struct aggregated_stats global_aggregated_stats;
@@ -215,6 +214,8 @@ static enum ha_key_alg dd_get_old_index_algorithm_type(
   switch (type) {
     case dd::Index::IA_SE_SPECIFIC:
       return HA_KEY_ALG_SE_SPECIFIC;
+    case dd::Index::IA_IVF_AUX_TABLE:
+      return HA_KEY_ALG_IVF_AUX_TABLE;
 
     case dd::Index::IA_BTREE:
       return HA_KEY_ALG_BTREE;
@@ -227,9 +228,6 @@ static enum ha_key_alg dd_get_old_index_algorithm_type(
 
     case dd::Index::IA_FULLTEXT:
       return HA_KEY_ALG_FULLTEXT;
-
-    case dd::Index::IA_KMEANS:
-      return HA_KEY_ALG_KMEANS;
 
     default:
       assert(!"Should not hit here"); /* purecov: deadcode */
@@ -333,15 +331,11 @@ static bool prepare_share(THD *thd, TABLE_SHARE *share,
       uint usable_parts = 0;
       keyinfo->name = share->keynames.type_names[key];
 
-      /* Check that fulltext, spatial and vector keys
-          have correct algorithm set.
-      */
+      /* Check that fulltext and spatial keys have correct algorithm set. */
       assert(!(share->key_info[key].flags & HA_FULLTEXT) ||
              share->key_info[key].algorithm == HA_KEY_ALG_FULLTEXT);
       assert(!(share->key_info[key].flags & HA_SPATIAL) ||
              share->key_info[key].algorithm == HA_KEY_ALG_RTREE);
-      assert(!(share->key_info[key].flags & HA_VECTOR) ||
-             share->key_info[key].algorithm == HA_KEY_ALG_KMEANS);
 
       if (primary_key >= MAX_KEY && (keyinfo->flags & HA_NOSAME)) {
         /*
@@ -390,8 +384,7 @@ static bool prepare_share(THD *thd, TABLE_SHARE *share,
         }
         if (field->type() == MYSQL_TYPE_BLOB ||
             field->real_type() == MYSQL_TYPE_VARCHAR ||
-            field->type() == MYSQL_TYPE_GEOMETRY ||
-            field->type() == MYSQL_TYPE_VECTOR) {
+            field->type() == MYSQL_TYPE_GEOMETRY) {
           key_part->store_length += HA_KEY_BLOB_LENGTH;
           if (i + 1 <= keyinfo->user_defined_key_parts)
             keyinfo->key_length += HA_KEY_BLOB_LENGTH;
@@ -1347,6 +1340,12 @@ static bool fill_index_from_dd(THD *thd, TABLE_SHARE *share,
     // share->keynames.count= key_nr+1;
   }
 
+  // Contextualization checks SQL declarations; Index_impl::validate() checks
+  // the DD invariant. Opening the index need not report the same error again.
+  const bool vector_algorithm =
+      idx_obj->algorithm() == dd::Index::IA_IVF_AUX_TABLE;
+  assert((idx_obj->type() == dd::Index::IT_VECTOR) == vector_algorithm);
+
   // Index algorithm
   keyinfo->algorithm = dd_get_old_index_algorithm_type(idx_obj->algorithm());
   keyinfo->is_algorithm_explicit = idx_obj->is_algorithm_explicit();
@@ -1363,6 +1362,9 @@ static bool fill_index_from_dd(THD *thd, TABLE_SHARE *share,
 
   // flags
   switch (idx_obj->type()) {
+    case dd::Index::IT_VECTOR:
+      keyinfo->flags = HA_VECTOR;
+      break;
     case dd::Index::IT_MULTIPLE:
       keyinfo->flags = 0;
       break;
@@ -1375,9 +1377,6 @@ static bool fill_index_from_dd(THD *thd, TABLE_SHARE *share,
     case dd::Index::IT_PRIMARY:
     case dd::Index::IT_UNIQUE:
       keyinfo->flags = HA_NOSAME;
-      break;
-    case dd::Index::IT_VECTOR:
-      keyinfo->flags = HA_VECTOR;
       break;
     default:
       assert(0); /* purecov: deadcode */
@@ -1461,21 +1460,21 @@ static bool fill_index_from_dd(THD *thd, TABLE_SHARE *share,
     keyinfo->flags |= HA_USES_PARSER;
   }
 
-  // Read distance_measure
-  if (idx_options.exists("gcp_distance_measure")) {
-    LEX_CSTRING distance_measure;
-    if (idx_options.get("gcp_distance_measure",
-                        &distance_measure, &share->mem_root))
-      assert(false);
-    keyinfo->distance_measure = get_distance_measure_enum(distance_measure.str);
-  }
-
-  // Read quantizer
-  if (idx_options.exists("gcp_quantizer")) {
-    LEX_CSTRING quantizer;
-    if (idx_options.get("gcp_quantizer", &quantizer, &share->mem_root))
-      assert(false);
-    keyinfo->quantizer = get_quantizer_enum(quantizer.str);
+  // Decode the common schema before asking the selected engine about meaning.
+  // Publish only after validation, without applying new defaults on reopen.
+  if (vector_algorithm) {
+    const auto validate = share->db_type()->validate_vector_index_metadata;
+    if (validate == nullptr) {
+      my_error(ER_NOT_SUPPORTED_YET, MYF(0), "vector index metadata");
+      return true;
+    }
+    KEY decoded;
+    decoded.flags = keyinfo->flags;
+    decoded.algorithm = keyinfo->algorithm;
+    if (decoded.vector_options.load(idx_obj->options()) ||
+        validate(*idx_obj, &decoded))
+      return true;
+    keyinfo->vector_options = decoded.vector_options;
   }
 
   // Read comment

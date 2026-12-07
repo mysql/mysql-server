@@ -1,130 +1,120 @@
 # Copyright 2026 Google LLC
-
-use test;
-
+# Common VECTOR type rules and explicit binary interoperability.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE t1(id INT PRIMARY KEY,emb VECTOR(3));
+CREATE TABLE t2(id INT PRIMARY KEY,emb VARBINARY(100));
 delimiter |;
-create procedure fill_vector_table(tname varchar(40), n_rows int)
-begin
-  declare i int default 1;
-  declare d1 float default 1.0;
-  declare d2 float default 2.0;
-  declare d3 float default 3.0;
-  while i <= n_rows do
-    set @s = concat("insert into ", tname, " values (", i , ", string_to_vector('[", d1, ",", d2, ",", d3, "]'))");
-    prepare stmt from @s;
-    execute stmt;
-    set i = i + 1;
-    set d1 = d1 + 1;
-    set d2 = d2 + 1;
-    set d3 = d3 + 1;
-  end while;
-end |
+CREATE PROCEDURE fill_vector_table(tname VARCHAR(40),n_rows INT)
+BEGIN
+  DECLARE i INT DEFAULT 1;
+  WHILE i<=n_rows DO
+    SET @s=CONCAT('INSERT INTO ',tname,' VALUES(',i,',STRING_TO_VECTOR(\'[',i,',',i+1,',',i+2,']\'))');
+    PREPARE stmt FROM @s;
+    EXECUTE stmt;
+    DEALLOCATE PREPARE stmt;
+    SET i=i+1;
+  END WHILE;
+END|
 delimiter ;|
-
-CREATE TABLE t1(id int PRIMARY KEY, emb vector(3) USING varbinary);
-
---disable_query_log
-CALL fill_vector_table('t1', 1000);
---enable_query_log
-
-CREATE TABLE t2(id int PRIMARY KEY, emb varbinary(100));
-
---disable_query_log
-CALL fill_vector_table('t2', 1000);
---enable_query_log
-
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE=l2_squared;
-
---echo # Conversion functions
-SELECT HEX(emb) FROM t1 LIMIT 10;
-
-SELECT HEX(emb) FROM t2 LIMIT 10;
-
-SELECT HEX(emb) INTO @hexval
-FROM t2
-WHERE id = 1;
-
-INSERT INTO t1 VALUES (1001, UNHEX(@hexval));
-INSERT INTO t2 VALUES (1001, UNHEX(@hexval));
-
-SELECT vector_to_string(emb) FROM t1 WHERE id = 1001;
-
-SELECT vector_to_string(emb) FROM t2 WHERE id = 1001;
-
+CALL fill_vector_table('t1',1000);
+CALL fill_vector_table('t2',1000);
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $assert_text=All initial VECTOR and VARBINARY values have identical bytes
+SELECT COUNT(*),SUM(HEX(a.emb)=HEX(b.emb)) INTO @joined_rows,@matching_vectors FROM t1 a JOIN t2 b USING(id);
+let $assert_cond= [SELECT @joined_rows] = 1000 AND [SELECT @matching_vectors] = 1000;
+--source include/assert.inc
+SELECT HEX(emb) INTO @hexval FROM t2 WHERE id=1;
+INSERT INTO t1 VALUES(1001,UNHEX(@hexval));
+--let $assert_text=UNHEX insertion preserves the original vector coordinates
+SELECT COUNT(*),MIN(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(emb)))),HEX(STRING_TO_VECTOR('[1,2,3]')) INTO @row_count,@actual_hex,@expected_hex FROM t1 WHERE id=1001;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @actual_hex IS NOT NULL AND @expected_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @expected_hex]";
+--source include/assert.inc
+--let $assert_text=LENGTH and OCTET_LENGTH report bytes
+SELECT COUNT(*),MIN(LENGTH(emb)),MIN(OCTET_LENGTH(emb)) INTO @row_count,@length,@octet_length FROM t1 WHERE id=1001;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @length] = 12 AND [SELECT @octet_length] = 12;
+--source include/assert.inc
+INSERT INTO t2 VALUES(1001,UNHEX(@hexval));
+--let $assert_text=UNHEX insertion preserves the original vector coordinates
+SELECT COUNT(*),MIN(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(emb)))),HEX(STRING_TO_VECTOR('[1,2,3]')) INTO @row_count,@actual_hex,@expected_hex FROM t2 WHERE id=1001;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @actual_hex IS NOT NULL AND @expected_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @expected_hex]";
+--source include/assert.inc
+--let $assert_text=LENGTH and OCTET_LENGTH report bytes
+SELECT COUNT(*),MIN(LENGTH(emb)),MIN(OCTET_LENGTH(emb)) INTO @row_count,@length,@octet_length FROM t2 WHERE id=1001;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @length] = 12 AND [SELECT @octet_length] = 12;
+--source include/assert.inc
 --error ER_WRONG_ARGUMENTS
-SELECT CAST(emb as CHAR) FROM t1 LIMIT 1;
-
-SELECT CAST(emb as BINARY) FROM t1 LIMIT 1;
-
-SELECT INET_NTOA (CONV (HEX(emb),16,10)) FROM t1 LIMIT 1;
-
---echo # String functions
-SELECT length(emb) FROM t1 WHERE id = 1001;
-
-SELECT length(emb) FROM t2 WHERE id = 1001;
-
-SELECT octet_length(emb) FROM t1 WHERE id = 1001;
-
-SELECT octet_length(emb) FROM t2 WHERE id = 1001;
-
-SELECT vector_to_string(concat(string_to_vector('[1,2,3]'), (SELECT emb FROM t1 WHERE id = 2)));
-
-SELECT
-  vector_to_string(
-    concat(
-      (SELECT emb FROM t1 WHERE id = 2), (SELECT emb FROM t2 WHERE id = 3)));
-
-SELECT
-  vector_to_string(
-    SUBSTRING(
-      (SELECT emb FROM t1 WHERE id = 1), 1, 8));
-
-SELECT
-  vector_to_string(
-    SUBSTRING(
-      (SELECT emb FROM t2 WHERE id = 1), 1, 8));
-
---echo # Comparison functions
+SELECT CAST(emb AS CHAR) FROM t1 LIMIT 1;
+--let $assert_text=Explicit binary cast preserves the vector representation
+let $assert_cond= [SELECT HEX(CAST(emb AS BINARY))=HEX(emb) FROM t1 WHERE id=1] = 1;
+--source include/assert.inc
+SELECT INET_NTOA(CONV(HEX(emb),16,10)) INTO @inet FROM t1 WHERE id=1;
+GET DIAGNOSTICS @warnings=NUMBER;
+GET DIAGNOSTICS CONDITION 1 @warning1=MYSQL_ERRNO;
+GET DIAGNOSTICS CONDITION 2 @warning2=MYSQL_ERRNO;
+--let $assert_text=Overlong binary value is not an IPv4 integer
+let $assert_cond= [SELECT @inet IS NULL] = 1 AND [SELECT @warnings] = 2 AND [SELECT @warning1] = 1292 AND [SELECT @warning2] = 1411;
+--source include/assert.inc
 --error ER_WRONG_ARGUMENTS
-SELECT id, vector_to_string(emb)
-FROM t1
-WHERE emb < string_to_vector('[4,5,6]')
-ORDER BY emb
-LIMIT 10;
-
+SELECT CONCAT(STRING_TO_VECTOR('[1,2,3]'),(SELECT emb FROM t1 WHERE id=2));
 --error ER_WRONG_ARGUMENTS
-SELECT id, vector_to_string(emb)
-FROM t2
-WHERE emb < string_to_vector('[4,5,6]')
-ORDER BY emb
-LIMIT 10;
-
+SELECT CONCAT((SELECT emb FROM t1 WHERE id=2),(SELECT emb FROM t2 WHERE id=3));
 --error ER_WRONG_ARGUMENTS
-SELECT id, vector_to_string(emb) FROM t1 WHERE emb = (SELECT MAX(emb) FROM t1);
-
-SELECT id, vector_to_string(emb) FROM t2 WHERE emb = (SELECT MAX(emb) FROM t2);
-
+SELECT SUBSTRING(emb,1,8) FROM t1 WHERE id=1;
+--let $assert_text=Explicit binary CONCAT preserves both coordinate sequences
+SELECT HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(CONCAT(CAST(STRING_TO_VECTOR('[1,2,3]') AS BINARY),(SELECT CAST(emb AS BINARY) FROM t1 WHERE id=2))))),HEX(STRING_TO_VECTOR('[1,2,3,2,3,4]')) INTO @actual_hex,@expected_hex;
+let $assert_cond= [SELECT @actual_hex IS NOT NULL AND @expected_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @expected_hex]";
+--source include/assert.inc
+--let $assert_text=Mixed binary sources concatenate without changing coordinates
+SELECT HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(CONCAT((SELECT CAST(emb AS BINARY) FROM t1 WHERE id=2),(SELECT emb FROM t2 WHERE id=3))))),HEX(STRING_TO_VECTOR('[2,3,4,3,4,5]')) INTO @actual_hex,@expected_hex;
+let $assert_cond= [SELECT @actual_hex IS NOT NULL AND @expected_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @expected_hex]";
+--source include/assert.inc
+--let $assert_text=Binary SUBSTRING yields exactly two complete float coordinates
+SELECT COUNT(*),MIN(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(SUBSTRING(CAST(emb AS BINARY),1,8))))),HEX(STRING_TO_VECTOR('[1,2]')) INTO @row_count,@actual_hex,@expected_hex FROM t1 WHERE id=1;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @actual_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @expected_hex]";
+--source include/assert.inc
+--let $assert_text=Binary SUBSTRING yields exactly two complete float coordinates
+SELECT COUNT(*),MIN(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(SUBSTRING(emb,1,8))))),HEX(STRING_TO_VECTOR('[1,2]')) INTO @row_count,@actual_hex,@expected_hex FROM t2 WHERE id=1;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @actual_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @expected_hex]";
+--source include/assert.inc
 --error ER_WRONG_ARGUMENTS
-SELECT id, vector_to_string(emb) FROM t2 WHERE emb = (SELECT MAX(emb) FROM t1);
-
-SELECT id, vector_to_string(emb) FROM t1 WHERE emb = (SELECT MAX(emb) FROM t2);
-
+SELECT id FROM t1 WHERE emb<STRING_TO_VECTOR('[4,5,6]') ORDER BY emb LIMIT 10;
 --error ER_WRONG_ARGUMENTS
-SELECT id, vector_to_string(emb) FROM t1 WHERE emb = (SELECT MIN(emb) FROM t1);
-
-SELECT id, vector_to_string(emb) FROM t2 WHERE emb = (SELECT MIN(emb) FROM t2);
-
+SELECT id FROM t2 WHERE emb<STRING_TO_VECTOR('[4,5,6]') ORDER BY emb LIMIT 10;
 --error ER_WRONG_ARGUMENTS
-SELECT id, vector_to_string(emb) FROM t2 WHERE emb = (SELECT MIN(emb) FROM t1);
-
-SELECT id, vector_to_string(emb) FROM t1 WHERE emb = (SELECT MIN(emb) FROM t2);
-
---echo # These cause a bunch of warnings so commenting out
---echo # SELECT AVG(emb) FROM t2;
---echo # SELECT AVG(emb) FROM t1;
-
+SELECT id FROM t1 WHERE emb=(SELECT MAX(emb) FROM t1);
+--error ER_WRONG_ARGUMENTS
+SELECT id FROM t2 WHERE emb=(SELECT MAX(emb) FROM t1);
+--error ER_WRONG_ARGUMENTS
+SELECT id FROM t1 WHERE emb=(SELECT MAX(emb) FROM t2);
+--let $assert_text=VARBINARY extrema follow byte order, not vector distance
+SELECT COUNT(*),MIN(id) INTO @row_count,@matching_id FROM t2 WHERE emb=(SELECT MAX(emb) FROM t2);
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @matching_id] = 999;
+--source include/assert.inc
+--let $assert_text=Explicit binary comparison gives the same extrema for VECTOR storage
+SELECT COUNT(*),MIN(id) INTO @row_count,@matching_id FROM t1 WHERE CAST(emb AS BINARY)=(SELECT MAX(emb) FROM t2);
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @matching_id] = 999;
+--source include/assert.inc
+--error ER_WRONG_ARGUMENTS
+SELECT id FROM t1 WHERE emb=(SELECT MIN(emb) FROM t1);
+--error ER_WRONG_ARGUMENTS
+SELECT id FROM t2 WHERE emb=(SELECT MIN(emb) FROM t1);
+--error ER_WRONG_ARGUMENTS
+SELECT id FROM t1 WHERE emb=(SELECT MIN(emb) FROM t2);
+--let $assert_text=VARBINARY extrema follow byte order, not vector distance
+SELECT COUNT(*),MIN(id) INTO @row_count,@matching_id FROM t2 WHERE emb=(SELECT MIN(emb) FROM t2);
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @matching_id] = 2;
+--source include/assert.inc
+--let $assert_text=Explicit binary comparison gives the same extrema for VECTOR storage
+SELECT COUNT(*),MIN(id) INTO @row_count,@matching_id FROM t1 WHERE CAST(emb AS BINARY)=(SELECT MIN(emb) FROM t2);
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @matching_id] = 2;
+--source include/assert.inc
+--let $assert_text=VECTOR-to-VECTOR equality retains both identical vectors
+SELECT COUNT(*),SUM(id) INTO @row_count,@id_sum FROM t1 WHERE emb=STRING_TO_VECTOR('[1,2,3]');
+let $assert_cond= [SELECT @row_count] = 2 AND [SELECT @id_sum] = 1002;
+--source include/assert.inc
 DROP INDEX vec_index ON t1;
-
-DROP TABLE t1;
-DROP TABLE t2;
-DROP procedure fill_vector_table;
+DROP TABLE t1,t2;
+DROP PROCEDURE fill_vector_table;
+--enable_query_log
+--enable_result_log
+--echo VECTOR type rules and explicit VARBINARY interoperability checks passed.

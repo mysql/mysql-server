@@ -1,0 +1,135 @@
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE multi_tab(id INT PRIMARY KEY, x INT NOT NULL,
+v VECTOR(2), w VECTOR(5), bad VECTOR(2), y INT NOT NULL DEFAULT 0, KEY x_key(x)) ENGINE=InnoDB;
+INSERT INTO multi_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,i,TO_VECTOR(CONCAT('[',1+MOD(i,11),',',1+MOD(i,17),']')),
+TO_VECTOR(CONCAT('[',1+MOD(i,13),',',1+MOD(i,19),',',1+MOD(i,23),',',1+MOD(i,29),',',1+MOD(i,31),']')),NULL,0
+FROM seq;
+CREATE VECTOR INDEX tab_v_l2 ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=sq8);
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=sq8);
+CREATE VECTOR INDEX tab_w_l2 ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6,encoding=sq8);
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE PROCEDURE check_multi_tab()
+BEGIN
+# This oracle compares every fixture row; LIMIT cannot override the heap cap.
+SET SESSION vector_search_max_neighbors=5000;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt oracle bypassed ANN';
+END IF;
+END|
+CALL mtr.add_suppression('Failed to train vector index: not enough data points');
+CALL mtr.add_suppression('Failed to scan table and build index');
+SET SESSION debug='+d,skip_dd_table_access_check';
+SET SESSION debug='-d,skip_dd_table_access_check';
+CREATE TABLE multi_before_ids AS SELECT a.id,a.sub_table_id FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab';
+ALTER TABLE multi_tab RENAME INDEX tab_v_cos TO tab_cos_renamed;
+include/assert.inc [Logical rename preserves all auxiliary identities]
+ALTER TABLE multi_tab RENAME INDEX tab_cos_renamed TO tab_v_cos;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+SET SESSION debug='+d,vector_tab_prepare_fail';
+CREATE VECTOR INDEX failed ON multi_tab(v) USING IVF_AUX_TABLE(lists=4);
+ERROR 42000: This version of MySQL doesn't yet support 'injected IVF_AUX_TABLE prepare failure'
+SET SESSION debug='-d,vector_tab_prepare_fail';
+SET SESSION debug='+d,skip_dd_table_access_check';
+include/assert.inc [Auxiliary storage identities are unchanged]
+include/assert.inc [Auxiliary datafile set is unchanged]
+include/assert.inc [Auxiliary DD identities are unchanged]
+SET SESSION debug='-d,skip_dd_table_access_check';
+include/assert.inc [Failed addition preserves every published sibling]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+ALTER TABLE multi_tab ADD VECTOR INDEX first_new(v) USING IVF_AUX_TABLE(lists=4),
+ADD VECTOR INDEX second_bad(bad) USING IVF_AUX_TABLE(lists=4);
+ERROR HY000: CREATE VECTOR INDEX failed with error from storage engine: Vector index: Not enough data to train. The number of non-NULL embedding rows must be at least 1000 or the value of lists (if specified), whichever is greater.
+SET SESSION debug='+d,skip_dd_table_access_check';
+include/assert.inc [Auxiliary storage identities are unchanged]
+include/assert.inc [Auxiliary datafile set is unchanged]
+include/assert.inc [Auxiliary DD identities are unchanged]
+SET SESSION debug='-d,skip_dd_table_access_check';
+include/assert.inc [Failed multi-add publishes neither new index]
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+DROP INDEX tab_w_l2 ON multi_tab;
+ALTER TABLE multi_tab ADD VECTOR INDEX tab_w_l2(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6),
+ADD VECTOR INDEX new_cos(w) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+DROP INDEX new_cos ON multi_tab;
+DROP INDEX tab_v_l2_alt ON multi_tab;
+UPDATE multi_tab SET v=TO_VECTOR('[6,7]') WHERE id=11;
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab,multi_before_ids;

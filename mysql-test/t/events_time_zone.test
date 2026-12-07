@@ -234,7 +234,7 @@ eval ALTER TABLE mysql.time_zone AUTO_INCREMENT = $time_zone_auto_inc;
 
 SET TIME_ZONE= '+00:00';
 
-CREATE TABLE t1 (event CHAR(2), dt DATE, offset INT);
+CREATE TABLE t1 (event CHAR(2), dt DATE, `offset` INT);
 
 INSERT INTO mysql.time_zone VALUES (NULL, 'N');
 SET @tzid= LAST_INSERT_ID();

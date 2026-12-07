@@ -82,9 +82,11 @@
 #include "sql/iterators/timing_iterator.h"
 #include "sql/join_optimizer/access_path.h"
 #include "sql/join_optimizer/bit_utils.h"
+#include "sql/join_optimizer/cost_model.h"
 #include "sql/join_optimizer/join_optimizer.h"
 #include "sql/join_optimizer/optimizer_trace.h"
 #include "sql/join_optimizer/relational_expression.h"
+#include "sql/join_optimizer/vector_index_access.h"
 #include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/key.h"
 #include "sql/key_spec.h"
@@ -120,9 +122,6 @@
 #include "sql/window.h"
 #include "sql_string.h"
 #include "template_utils.h"
-
-#include "sql/join_optimizer/cost_model.h"
-#include "sql/item_cloudsql_vector_func.h"
 
 using std::ceil;
 using std::max;
@@ -920,7 +919,8 @@ bool JOIN::optimize(bool finalize_access_paths) {
     */
     if (!plan_is_const()) {
       const TABLE *const first = best_ref[const_tables]->table();
-      if ((first->force_index_order && !order.empty()) ||
+      if (m_vector_access_path != nullptr ||
+          (first->force_index_order && !order.empty()) ||
           (first->force_index_group && !group_list.empty()))
         no_jbuf_after = 0;
     }
@@ -953,6 +953,21 @@ bool JOIN::optimize(bool finalize_access_paths) {
     }
   }
 
+  // ANN selects up to K surviving SQL rows after WHERE and joins, and then
+  // sorts that subset. For ORDER BY distance, tags.label, the sort therefore
+  // sees the tag belonging to each joined row. It need not first copy the join
+  // output into an intermediate table merely because tags is an inner table.
+  // JOIN::add_sorting_to_table() gives this direct sort all the joined tables,
+  // so filesort can save their fields (or row IDs) and restore the right row.
+  // JOIN::create_root_access_path_for_join() places the sort after the join
+  // and its K-survivor limit, rather than immediately above the ANN table.
+  //
+  // This only removes the table-dependency reason for an intermediate row.
+  // It does NOT establish that expressions can safely be evaluated again
+  // after sorting. Set simple_order here, before the checks below, so an
+  // expression that needs its value preserved can still clear it.
+  if (m_vector_access_path != nullptr) simple_order = true;
+
   if (!plan_is_const() && !order.empty()) {
     /*
       Force using of tmp table if sorting by a SP or UDF function due to
@@ -961,7 +976,32 @@ bool JOIN::optimize(bool finalize_access_paths) {
     for (ORDER *tmp_order = order.order; tmp_order;
          tmp_order = tmp_order->next) {
       Item *item = *tmp_order->item;
-      if (item->cost().IsExpensive()) {
+      // For SELECT ..., RAND() AS s ORDER BY distance, s, saving the input
+      // columns is not enough: evaluating s again for output would produce a
+      // different value from the one used to sort. An intermediate field must
+      // hold the evaluated value, and both sorting and output must read it.
+      // Expensive expressions also benefit from avoiding repeated evaluation.
+      //
+      // Keep ANN, but let the existing temporary-table machinery provide this
+      // preservation when simple_order is false. It can stream one temporary
+      // row at a time into filesort; a fully materialized table is not always
+      // needed. JOIN::create_root_access_path_for_join() puts the K-survivor
+      // limit BEFORE that stage, so expressions are evaluated for the chosen
+      // survivors rather than for the entire ANN candidate population.
+      //
+      // RAND_TABLE_BIT and has_stored_program() mirror hypergraph's
+      // ForceMaterializationBeforeSort(). The projected-subquery check retains
+      // remove_const()'s protection: a subquery can hide a stored function's
+      // properties from this outer Item. Ordinary arithmetic and cheap builtin
+      // functions do not by themselves require an intermediate field.
+      // See mysql-test/suite/innodb_vector/include/ann_sort_expressions.inc
+      // (also used by vector_index) and Docs/simple_order_alternative.md for
+      // examples of the direct and expression-preserving routes.
+      if (item->cost().IsExpensive() ||
+          (m_vector_access_path != nullptr &&
+           ((item->used_tables() & RAND_TABLE_BIT) != 0 ||
+            item->has_stored_program() ||
+            (tmp_order->in_field_list && item->has_subquery())))) {
         /* Force tmp table without sort */
         simple_order = simple_group = false;
         break;
@@ -1045,6 +1085,8 @@ bool JOIN::optimize(bool finalize_access_paths) {
   }
 
   DBUG_EXECUTE("info", TEST_join(this););
+
+  finalize_vector_scan();
 
   if (alloc_qep(tables)) return (error = 1); /* purecov: inspected */
 
@@ -1676,8 +1718,167 @@ bool JOIN::optimize_distinct_group_order() {
   return false;
 }
 
+/** Compare the ordinary plan with ANN-driven plans before access setup.
+
+The ordinary join search may put another table first or choose join buffering.
+Replacing its first scan afterwards cannot discover an ANN alternative. Reuse
+the same search with each eligible ANN driving access instead. The remaining
+tables retain their ordinary access choices, but stream their output so that
+the survivor LIMIT can stop candidate production after filtering.
+*/
+bool JOIN::consider_vector_scan() {
+  m_vector_access_path = nullptr;
+  if (thd->lex->sql_command != SQLCOM_SELECT || primary_tables == 0 ||
+      const_tables != 0 || query_block->leaf_table_count != primary_tables ||
+      !query_block->sj_nests.empty() || has_lateral ||
+      (query_expression()->uncacheable & UNCACHEABLE_DEPENDENT) ||
+      order.empty() || query_block->qualify_cond() ||
+      query_block->has_ft_funcs() ||
+      (query_block->active_options() & OPTION_BUFFER_RESULT) ||
+      (where_cond != nullptr && where_cond->has_subquery()))
+    return false;
+  for (uint i = 0; i < primary_tables; ++i) {
+    if (join_tab[i].table_ref->uses_materialization()) return false;
+  }
+
+  const ha_rows limit = query_expression()->select_limit_cnt;
+  const Cost_model_server *cost_model = thd->cost_model();
+  const auto sort_cost_for = [cost_model](double rows, double kept) {
+    return cost_model->key_compare_cost(rows * std::log2(std::max(2.0, kept)));
+  };
+  const POSITION &last = best_positions[primary_tables - 1];
+  const double ordinary_rows = std::max(1.0, last.prefix_rowcount);
+  double best_cost =
+      last.prefix_cost +
+      sort_cost_for(ordinary_rows, std::min(ordinary_rows, double(limit)));
+  double saved_read = best_read;
+  ha_rows saved_rowcount = best_rowcount;
+  double saved_sort_cost = sort_cost;
+  TABLE *const original_sort_table = sort_by_table;
+  TABLE *saved_sort_table = sort_by_table;
+  JOIN_TAB *const ordinary_first = best_positions[0].table;
+  POSITION *saved_positions = nullptr;
+
+  for (uint ti = 0; ti < primary_tables; ++ti) {
+    JOIN_TAB *tab = &join_tab[ti];
+    TABLE *table = tab->table();
+    // Respect explicit join-order dependencies and STRAIGHT_JOIN. A table
+    // depending on another input cannot be the driving access of this plan.
+    // The preserved side of an outer join can drive ANN, just as it can an
+    // ordinary scan. Never choose a NULL-complemented side as the ANN source:
+    // its candidate subset must not manufacture unmatched outer rows.
+    if (table->is_nullable() || (tab->dependent & all_table_map) ||
+        ((query_block->active_options() & SELECT_STRAIGHT_JOIN) &&
+         tab != ordinary_first))
+      continue;
+    const bool force_ann = table->force_index || table->force_index_order;
+    for (uint idx = 0; idx < table->s->keys; ++idx) {
+      const KEY &index = table->key_info[idx];
+      if (!(index.flags & HA_VECTOR) ||
+          !table->keys_in_use_for_query.is_set(idx) ||
+          !table->keys_in_use_for_order_by.is_set(idx) ||
+          index.user_defined_key_parts == 0)
+        continue;
+      const Field *field = index.key_part[0].field;
+      if (field == nullptr ||
+          (field->is_nullable() &&
+           (where_cond == nullptr ||
+            !PredicateRejectsNullVector(where_cond, field))))
+        continue;
+      VectorSearchKey key;
+      if (!MatchVectorIndex(thd, query_block, table, idx, *order.order->item,
+                            &key)) {
+        if (thd->is_error()) return true;
+        continue;
+      }
+      AccessPath *candidate =
+          NewDistanceIndexAccessPath(thd, table, idx, key, limit);
+      if (candidate == nullptr) return true;
+      candidate->count_examined_rows = true;
+
+      if (saved_positions == nullptr) {
+        saved_positions = new (thd->mem_root) POSITION[primary_tables];
+        if (saved_positions == nullptr) return true;
+        std::copy_n(best_positions, primary_tables, saved_positions);
+      }
+      sort_by_table = original_sort_table;
+      if (Optimize_table_order(thd, this, nullptr)
+              .choose_table_order(candidate))
+        return true;
+      const POSITION &ann_last = best_positions[primary_tables - 1];
+      // Account for startup, joined filtering/fanout, early survivor LIMIT,
+      // and the final sort by real distance. Do not price a full ordinary
+      // scan against just an ANN lookup while omitting the rest of the join.
+      AccessPath joined = *candidate;
+      joined.set_num_output_rows(ann_last.prefix_rowcount);
+      joined.set_cost(ann_last.prefix_cost);
+      AccessPath limited;
+      limited.type = AccessPath::LIMIT_OFFSET;
+      limited.limit_offset().child = &joined;
+      limited.limit_offset().limit = limit;
+      limited.limit_offset().offset = 0;
+      EstimateLimitOffsetCost(&limited);
+      const double survivors = limited.num_output_rows();
+      const double final_sort_cost = sort_cost_for(survivors, survivors);
+      const double cost = limited.cost() + final_sort_cost;
+      const bool chosen =
+          (force_ann && m_vector_access_path == nullptr) || cost < best_cost;
+      Opt_trace_object(&thd->opt_trace, "ann_access")
+          .add_utf8_table(tab->table_ref)
+          .add_utf8("index", index.name)
+          .add("cost", cost)
+          .add("chosen", chosen);
+      if (chosen) {
+        best_cost = cost;
+        m_vector_access_path = candidate;
+        std::copy_n(best_positions, primary_tables, saved_positions);
+        saved_read = cost;
+        saved_rowcount = best_rowcount;
+        saved_sort_cost = final_sort_cost;
+        saved_sort_table = sort_by_table;
+      }
+    }
+  }
+  if (saved_positions != nullptr) {
+    std::copy_n(saved_positions, primary_tables, best_positions);
+    best_read = saved_read;
+    best_rowcount = saved_rowcount;
+    sort_cost = saved_sort_cost;
+    sort_by_table = saved_sort_table;
+  }
+  return false;
+}
+
+/**
+  Remove the former ordinary access before predicate reduction and ICP.
+
+  The candidate ANN plan replaces an ordinary ref/range plan, but it does not
+  enforce that plan's key equalities or ranges. Leaving the old access metadata
+  in place would let later optimization remove predicates on the assumption
+  that the access method already checks them. Clear it before that reduction,
+  so those predicates are evaluated against the visible base rows returned by
+  ANN instead. This is necessary for correctness, not just plan bookkeeping.
+*/
+void JOIN::finalize_vector_scan() {
+  if (m_vector_access_path == nullptr) return;
+  JOIN_TAB *tab = best_ref[0];
+  assert(tab->table() == m_vector_access_path->index_distance_scan().table);
+  if (tab->range_scan() != nullptr) {
+    ::destroy_at(tab->range_scan());
+    tab->set_range_scan(nullptr);
+  }
+  tab->set_type(JT_ALL);
+  // Predicate reduction consults ref.key_parts independently of access type.
+  // ANN does not prove the equalities belonging to a former ordinary lookup.
+  tab->ref().key_parts = 0;
+  tab->use_quick = QS_NONE;
+  tab->table()->set_keyread(false);
+}
+
 void JOIN::test_skip_sort() {
   DBUG_TRACE;
+  // Approximate posting scores do not establish the SQL distance ordering.
+  if (m_vector_access_path != nullptr) return;
   ASSERT_BEST_REF_IN_JOIN_ORDER(this);
   JOIN_TAB *const tab = best_ref[const_tables];
 
@@ -3051,15 +3252,6 @@ void JOIN::adjust_access_methods() {
         }
       }
     }
-
-    if (tab->is_csql_prefer_ann()) {
-      if (tab->range_scan() != nullptr) {
-        ::destroy_at(tab->range_scan());
-        tab->set_range_scan(nullptr);
-      }
-      tab->table()->keys_in_use_for_order_by.clear_all();
-    }
-
     // Ensure AM consistency
     assert(!(tab->range_scan() &&
              (tab->type() == JT_REF || tab->type() == JT_ALL)));
@@ -3270,19 +3462,6 @@ bool JOIN::get_best_combination() {
         ::destroy_at(tab->range_scan());
         tab->set_range_scan(nullptr);
       }
-
-      // TODO: revisit the ANN cost computation here
-      // Check if we should prefer ANN scan for this table.
-      bool shouldPreferANN = shouldPreferVectorIndexSearch(this, tab);
-      tab->set_csql_prefer_ann(shouldPreferANN);
-      if (shouldPreferANN) {
-        if (tab->range_scan() != nullptr) {
-          ::destroy_at(tab->range_scan());
-          tab->set_range_scan(nullptr);
-        }
-        tab->table()->keys_in_use_for_order_by.clear_all();
-      }
-
       if (table->is_intersect() || table->is_except()) {
         tab->set_type(JT_ALL);  // INTERSECT, EXCEPT can't use ref access yet
       } else if (!pos->key) {
@@ -3290,8 +3469,6 @@ bool JOIN::get_best_combination() {
           tab->set_type(calc_join_type(tab->range_scan()));
         else
           tab->set_type(JT_ALL);
-      } else if (shouldPreferANN) {
-        tab->set_type(JT_ALL);
       } else {
         // REF or RANGE, clarify later when prefix tables are set for JOIN_TABs
         tab->set_type(JT_REF);
@@ -5490,6 +5667,10 @@ bool JOIN::make_join_plan() {
 
   // If this is a subquery, decide between In-to-exists and materialization
   if (query_expression()->item && decide_subquery_strategy()) return true;
+
+  // Keep the ordinary plan as an alternative, but let ANN choose its driving
+  // table and inner accesses before get_best_combination fixes their layout.
+  if (consider_vector_scan()) return true;
 
   refine_best_rowcount();
 
@@ -7968,8 +8149,11 @@ static bool add_key_part(Key_use_array *keyuse_array, Key_field *key_field,
           continue;
         }
       }
-      if (table->key_info[key].flags & (HA_FULLTEXT | HA_SPATIAL))
-        continue;  // ToDo: ft-keys in non-ft queries.   SerG
+      // These indexes have specialized lookup semantics. In particular,
+      // a vector index cannot service an ordinary equality probe, including
+      // IS NULL. Its nearest-neighbor access is proposed separately.
+      if (table->key_info[key].flags & (HA_FULLTEXT | HA_SPATIAL | HA_VECTOR))
+        continue;
 
       const uint key_parts = actual_key_parts(&table->key_info[key]);
       for (uint part = 0; part < key_parts; part++) {
@@ -11947,12 +12131,6 @@ double EstimateRowAccesses(const AccessPath *path, double num_evaluations,
                 subpath->nested_loop_join().inner, num_evaluations, limit);
             return true;
           }
-          case AccessPath::VECTOR_INDEX_JOIN: {
-            rows += EstimateRowAccessesInNestedLoopJoin(
-                subpath, subpath->vector_index_join().outer,
-                subpath->vector_index_join().inner, num_evaluations, limit);
-            return true;
-          }
           case AccessPath::NESTED_LOOP_SEMIJOIN_WITH_DUPLICATE_REMOVAL: {
             rows += EstimateRowAccessesInNestedLoopJoin(
                 subpath,
@@ -12039,243 +12217,4 @@ bool IsHashEquijoinCondition(const Item_eq_base *item, table_map left_side,
          !Overlaps(left_arg_tables, right_side) &&
          Overlaps(right_arg_tables, right_side) &&
          !Overlaps(right_arg_tables, left_side);
-}
-
-/**
-   Helper function to collect ANN functions on a table.
-  @param item: The item to search for ANN functions on
-  @param table_ref: The table to search for ANN functions on
-  @param ann_items: The vector to store the ANN functions on the table
-*/
-void collect_ann_functions_on_table (Item *item, Table_ref *table_ref,
-                                     std::vector<Item *> &ann_items){
-  std::vector<Item *> all_ann_items = get_functions_of_type(
-       item, Item_func::CLOUDSQL_APPROX_DISTANCE_FUNC);
-  for (Item *ann_item : all_ann_items) {
-    if (is_ann_function_on_table(ann_item, table_ref)) {
-        ann_items.insert(ann_items.end(), ann_item);
-    }
-  }
-}
-
-
-/**
-  Given a JOIN and a Table_ref, returns a Item_func_approx_distance specified on
-  the given table in the following order of priority:
-  1. The first occurrence of Item_func_approx_distance in the JOIN's ORDER BY
-     list that is on the given table.
-  2. If there are no such functions in the JOIN's ORDER BY list, the first
-     occurrence of Item_func_approx_distance in the joins SELECT LIST that is
-     on the given table.
-  @param join: The JOIN to search.
-  @param table_ref: The table to search for ANN functions on
-
-  @retval The Item to be used for vector index search (empty if none).
-*/
-Item * get_ann_item_for_vector_index_search(JOIN *join, Table_ref *table_ref) {
-  Item* res = nullptr;
-  std::vector<Item *> ann_items;
-  for (ORDER *order = join->query_block->order_list.first; order;
-       order = order->next) {
-    collect_ann_functions_on_table(*order->item, table_ref, ann_items);
-  }
-  if (!ann_items.empty()) {
-    res = ann_items[0];
-  }
-
-  for (Item *item : join->query_block->fields) {
-    collect_ann_functions_on_table(item, table_ref, ann_items);
-  }
-  if (!ann_items.empty() && res == nullptr) {
-    res = ann_items[0];
-  }
-
-  for (Item *item : *join->fields) {
-    collect_ann_functions_on_table(item, table_ref, ann_items);
-  }
-  if (!ann_items.empty() && res == nullptr) {
-    res = ann_items[0];
-  }
-  
-  if (res != nullptr) {
-   for (Item *ann_item : ann_items) {
-      if (ann_item != res) {
-        Item_func_approx_distance *ann_func =
-            down_cast<Item_func_approx_distance *>(ann_item);
-        if (ann_func->get_vector_query_status()) {
-          *ann_func->get_vector_query_status() = MULTIPLE_ANN_ONE_TABLE;
-        }
-      }
-    }
-  }
-  return res;
-}
-
-
-/* shouldPreferVectorIndexSearch - Function to check if we should prefer
- * vector index search.
- *
- * @param join: The join
- * @param tab: The table
- * We prefer vector index search if:
- * 1. Number of vector index output rows is less than the rowcount
- * of the best access path
- * 2. Cost of the vector index branch is less than cost of the best access path
- */
-bool shouldPreferVectorIndexSearch(JOIN *join, JOIN_TAB *tab) {
-  // Check if cloudsql vector is enabled
-  if (!opt_cloudsql_vector)
-    return false;
-
-  // Check if there is a table reference and position
-  TABLE *table = tab->table();
-  POSITION *position = tab->position();
-  if (!table || !position) {
-    return false;
-  }
-
-  // Check if there are any ANN expressions on the table
-  Item * ann_item = get_ann_item_for_vector_index_search(join, tab->table_ref);
-  if (!ann_item) {
-    return false;
-  }
-
-  // Get the limit from the query expression
-  THD *thd = join->thd;
-  ha_rows limit = 0;
-  Query_expression *query_expression =
-         thd->lex->current_query_block()->master_query_expression();
-  if (query_expression && query_expression->has_any_limit()) {
-    limit =  query_expression->select_limit_cnt;
-  }
-  // Do not prefer Vector Index Search if there is no limit.
-  if (limit == 0 || limit >= position->prefix_rowcount) {
-    return false;
-  }
-
-  // Set the number of output rows to the min of the limit and the number of
-  // records in the table.
-  ha_rows num_output_rows = std::min(limit, tab->records());
-
-  // Compute the cost of the vector index branch
-  double vectorIndexBranchCost =
-      computeVectorIndexBranchCost(thd, position, table, num_output_rows);
-
-  // Do not prefer Vector Index Search if the cost of the Vector index branch is
-  // higher than the cost of the best access path
-  if (vectorIndexBranchCost > position->prefix_cost) {
-    return false;
-  }
-  return true;
-}
-
-
-/* computePkLookupCost - Function to compute the cost of a primary key
- * lookup. This is a subset of the logic in 8.4's EstimateRefAccessCost which
- * is relevant for a single PK lookup.
- *
- * @param table: The base table
- */
-double computePkLookupCost(TABLE *table) {
-  assert(table->file != nullptr);
-  // Cost of reading 1 row using the primary key.
-  Cost_estimate cost = table->file->read_cost(table->s->primary_key, 1, 1.0);
-  return cost.total_cost();
-}
-
-/* computeVectorIndexBranchCost - Function to compute the cost of the
- * vector index branch.
- *
- * @param thd: The thread handle
- * @param position: The position of the access path
- * @param table: The base table
- * @param num_output_rows: The number of output rows
- */
-double computeVectorIndexBranchCost (THD *thd, POSITION *position,
-                                     TABLE *table, ha_rows num_output_rows) {
-  double vectorIndexScanCost = 0, primaryKeyLookupCost = 0;
-  const Cost_model_server *cost_model = thd->cost_model();
-
-  // TODO: We might want to add a vectorIndexScanConst variable to the ANN item
-  vectorIndexScanCost = position->read_cost +
-      cost_model->row_evaluate_cost(num_output_rows);
-
-  if (table->bytes_per_row() == nullptr) {
-    table->set_bytes_per_row(new (thd->mem_root) BytesPerTableRow{
-          EstimateBytesPerRowTable(table)});
-  }
-
-  // Set the number of output rows and compute the cost of the primary key
-  // lookup. For each loop, we expect to read 1 row from the base table, so we
-  // set the number of output rows to 1 (num of rows looked up per loop).
-  primaryKeyLookupCost = computePkLookupCost(table);
-
-  // Set the cost of the nested loop join to the sum of the cost of the vector
-  // index scan and (num_output_rows * the cost of one primary key lookup).
-  return (vectorIndexScanCost + ( num_output_rows * primaryKeyLookupCost));
-}
-
-/* setVectorIndexBranchCost - Simple function to compute the cost of the
- * vector index branch.
- *
- * @param thd: The thread handle
- * @param tab The QEP_TAB for the base table.
- * @param path: The access path
- * @param ann_item: The ANN item
- * @param num_output_rows: The number of output rows
- */
-void setVectorIndexBranchCost (THD *thd, QEP_TAB *tab, AccessPath *path,
-                               Item *ann_item, ha_rows num_output_rows) {
-  // Only compute the cost for vector index scan if the access path is a
-  // nested loop join.
-  POSITION *position = tab->position();
-  if (position == nullptr) {
-    return;
-  }
-
-  // Get the inner and outer paths of the nested loop join
-  AccessPath *vectorIndexScan = nullptr;
-  AccessPath *primaryKeyLookup = nullptr;
-  if (path->type == AccessPath::NESTED_LOOP_JOIN) {
-    vectorIndexScan = path->nested_loop_join().outer;
-    primaryKeyLookup = path->nested_loop_join().inner;
-  } else if (path->type == AccessPath::VECTOR_INDEX_JOIN) {
-    vectorIndexScan = path->vector_index_join().outer;
-    primaryKeyLookup = path->vector_index_join().inner;
-  } else {
-    return;
-  }
-
-  const Cost_model_server *cost_model = thd->cost_model();
-
-  // Set the number of output rows to the minimum of the number of output rows
-  // and the number of records in the table.
-  num_output_rows = std::min(num_output_rows, tab->records());
-
-  // Set the number of output rows and compute the cost of the vector index scan
-  // TODO: We might want to add a vectorIndexScanConst variable to the ANN item
-  vectorIndexScan->set_num_output_rows(num_output_rows);
-  vectorIndexScan->set_cost(position->read_cost +
-                            cost_model->row_evaluate_cost(num_output_rows));
-
-  // Get the embedding column and the base table
-  Item *field = ((Item_func *)ann_item)->arguments()[0];
-  Field* embedding_field = get_embedding_field(field);
-  if (!embedding_field) {
-    return;
-  }
-  TABLE *base_table = embedding_field->table;
-
-  // Set the number of output rows and compute the cost of the primary key
-  // lookup. For each loop, we expect to read 1 row from the base table, so we
-  // set the number of output rows to 1 (num of rows looked up per loop).
-  primaryKeyLookup->set_num_output_rows(1);
-  primaryKeyLookup->set_cost(
-      computePkLookupCost(base_table));
-
-  // Set the cost of the nested loop join to the sum of the cost of the vector
-  // index scan and (num_output_rows * the cost of one primary key lookup).
-  path->set_num_output_rows(num_output_rows);
-  path->set_cost(vectorIndexScan->cost() +
-                 (num_output_rows * primaryKeyLookup->cost()));
 }

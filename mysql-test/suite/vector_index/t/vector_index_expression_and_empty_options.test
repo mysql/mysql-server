@@ -1,0 +1,14 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE t (id INT PRIMARY KEY, raw VARCHAR(64), v VECTOR(3));
+
+# A computed vector key part is rejected before functional-index resolution.
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+CREATE VECTOR INDEX vi ON t ((STRING_TO_VECTOR(raw))) USING IVF_AUX_TABLE(lists=1);
+
+# Individual options have defaults, but the grammar requires at least one.
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi ON t (v) USING IVF_AUX_TABLE();
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi ON t (v) USING IVF_AUX_TABLE;
+
+DROP TABLE t;

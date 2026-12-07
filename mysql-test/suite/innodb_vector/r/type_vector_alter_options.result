@@ -1,0 +1,5 @@
+include/assert.inc [Changed vector options rebuild the index; equal options preserve it]
+include/assert.inc [Changed vector options rebuild the index; equal options preserve it]
+include/assert.inc [Changed vector options rebuild the index; equal options preserve it]
+include/assert.inc [Reopened replacement index supports its effective definition]
+# ALTER vector option changes rebuild; identical definitions remain unchanged

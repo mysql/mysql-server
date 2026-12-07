@@ -1,0 +1,136 @@
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t_tab(id INT PRIMARY KEY,v VECTOR(3) NOT NULL,
+  payload INT NOT NULL DEFAULT 0) ENGINE=InnoDB;
+INSERT INTO t_tab(id,v) WITH RECURSIVE seq(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+  SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON t_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE TABLE unrelated(id INT PRIMARY KEY,payload INT NOT NULL) ENGINE=InnoDB;
+INSERT INTO unrelated VALUES(1,0);
+CREATE TABLE fanout(n INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO fanout VALUES(0),(1);
+--connect(reader,localhost,root,,test)
+SET SESSION transaction_isolation='REPEATABLE-READ';
+SET vector_search_probes=8,vector_search_max_neighbors=4096;
+SET @q=TO_VECTOR('[12,0,0]');
+--connect(writer,localhost,root,,test)
+--let $table= t_tab
+--echo # $table: foreign vector moves lists before an own PK move
+--connection reader
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+eval SELECT id FROM $table FORCE INDEX(PRIMARY) WHERE id=12;
+--connection writer
+eval UPDATE $table SET v=TO_VECTOR('[200000,0,0]') WHERE id=12;
+--connection reader
+# Own undo from another table must not change this table's snapshot. This
+# leaves this table's own-change bound at zero, before the same transaction
+# modifies the vector table below.
+UPDATE unrelated SET payload=payload+1 WHERE id=1;
+eval SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Unrelated writes preserve all snapshot-visible vector rows
+--let $assert_cond= [SELECT @ann_count=2048 AND @old_count=1] = 1
+--source include/assert.inc
+SAVEPOINT before_own_pk;
+eval UPDATE $table SET id=2057 WHERE id=12;
+eval EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM $table FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY;
+--let $assert_text= Cross-list regression must use a vector distance scan
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+eval SELECT COUNT(*),SUM(id=12),SUM(id=2057)
+  INTO @ann_count,@old_count,@new_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Historical postings in other lists cannot expose a hidden old PK
+--let $assert_cond= [SELECT @ann_count=2048 AND @old_count=0 AND @new_count=1] = 1
+--source include/assert.inc
+# Leave room for the historical proposal rejected by the base-row lookup.
+SET vector_search_max_neighbors=100;
+--let $modes= 4
+while ($modes)
+{
+  eval SET vector_search_parallel=MOD($modes,2),
+    vector_search_max_expansion_postings=($modes>2);
+  eval SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+    (SELECT id FROM $table FORCE INDEX(vi)
+     ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+  --let $assert_text= Rejected historical proposals must not underfill the candidate heap
+  --let $assert_cond= [SELECT @ann_count=50 AND @old_count=0] = 1
+  --source include/assert.inc
+  --dec $modes
+}
+SET vector_search_parallel=OFF,vector_search_max_expansion_postings=0,
+    vector_search_max_neighbors=4096;
+ROLLBACK TO SAVEPOINT before_own_pk;
+eval SELECT COUNT(*),SUM(id=12),SUM(id=2057)
+  INTO @ann_count,@old_count,@new_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Savepoint rollback restores the snapshot PK without stale own proposals
+--let $assert_cond= [SELECT @ann_count=2048 AND @old_count=1 AND @new_count=0] = 1
+--source include/assert.inc
+# A current-read DELETE hides the base row just like the own PK move, but
+# the old auxiliary-list key retains W's stamp.
+eval DELETE FROM $table WHERE id=12;
+eval SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Own DELETE hides historical proposals from the old snapshot
+--let $assert_cond= [SELECT @ann_count=2047 AND @old_count=0] = 1
+--source include/assert.inc
+--let $modes= 4
+while ($modes)
+{
+  eval SET vector_search_parallel=MOD($modes,2),
+    vector_search_max_expansion_postings=($modes>2);
+  eval SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+    (SELECT id FROM $table FORCE INDEX(vi)
+     ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+  --let $assert_text= Own DELETE rejections retain enough visible candidates
+  --let $assert_cond= [SELECT @ann_count=50 AND @old_count=0] = 1
+  --source include/assert.inc
+  --dec $modes
+}
+SET vector_search_parallel=OFF,vector_search_max_expansion_postings=0,
+    vector_search_max_neighbors=4096;
+ROLLBACK TO SAVEPOINT before_own_pk;
+eval SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Savepoint rollback of own DELETE restores the snapshot row
+--let $assert_cond= [SELECT @ann_count=2048 AND @old_count=1] = 1
+--source include/assert.inc
+# Keep the base PK: refreshing its current posting leaves a snapshot-visible
+# auxiliary key in the old list too. Both proposals must resolve to one row.
+eval UPDATE $table SET payload=1 WHERE id=12;
+eval SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2048 ROWS ONLY) AS candidates;
+--let $assert_text= Duplicate cross-list proposals leave room for all visible rows
+--let $assert_cond= [SELECT @ann_count=2048 AND @old_count=1] = 1
+--source include/assert.inc
+eval EXPLAIN FORMAT=JSON INTO @plan
+  SELECT d.id,f.n FROM $table d FORCE INDEX(vi) JOIN fanout f ON TRUE
+  ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY;
+--let $assert_text= Fanout regression must keep the streaming ANN nested-loop plan
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AND JSON_SEARCH(@plan,'one','nested_loop') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+eval SELECT COUNT(*),COUNT(DISTINCT id),SUM(id=12)
+  INTO @ann_count,@distinct_count,@old_count FROM
+  (SELECT d.id,f.n FROM $table d FORCE INDEX(vi) JOIN fanout f ON TRUE
+   ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS joined_candidates;
+--let $assert_text= Accepted-key deduplication preserves fanout but suppresses later ANN visits
+--let $assert_cond= [SELECT @ann_count=4096 AND @distinct_count=2048 AND @old_count=2] = 1
+--source include/assert.inc
+ROLLBACK;
+--disconnect reader
+--disconnect writer
+--connection default
+DROP TABLE t_tab,unrelated,fanout;
+--enable_query_log

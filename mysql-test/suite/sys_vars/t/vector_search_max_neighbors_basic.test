@@ -1,0 +1,97 @@
+# Copyright 2026 Google LLC
+# Adapted to the common vector API controls.
+SET @saved_global=@@global.vector_search_max_neighbors,@saved_session=@@session.vector_search_max_neighbors,@saved_mode=@@sql_mode;
+SET SESSION sql_mode=CONCAT(@@sql_mode,",STRICT_ALL_TABLES");
+SET GLOBAL vector_search_max_neighbors=DEFAULT;
+SET SESSION vector_search_max_neighbors=DEFAULT;
+--let $assert_text=Candidate budget defaults to 500
+let $assert_cond=
+  [SELECT @@global.vector_search_max_neighbors] = 500 AND
+  [SELECT @@session.vector_search_max_neighbors] = 500;
+--source include/assert.inc
+SET vector_search_max_neighbors=1;
+--let $assert_text=Candidate budget accepts boundaries and interior values
+let $assert_cond=
+  [SELECT @@session.vector_search_max_neighbors] = 1 AND
+  [SELECT @@local.vector_search_max_neighbors] = 1;
+--source include/assert.inc
+SET vector_search_max_neighbors=TRUE;
+--let $assert_text=TRUE represents the valid numeric candidate budget one
+--let $assert_cond= [SELECT @@session.vector_search_max_neighbors] = 1
+--source include/assert.inc
+SET vector_search_max_neighbors=15;
+--let $assert_text=Candidate budget accepts boundaries and interior values
+let $assert_cond=
+  [SELECT @@session.vector_search_max_neighbors] = 15 AND
+  [SELECT @@local.vector_search_max_neighbors] = 15;
+--source include/assert.inc
+SET vector_search_max_neighbors=1000;
+--let $assert_text=Candidate budget accepts boundaries and interior values
+let $assert_cond=
+  [SELECT @@session.vector_search_max_neighbors] = 1000 AND
+  [SELECT @@local.vector_search_max_neighbors] = 1000;
+--source include/assert.inc
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_max_neighbors=-1;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_max_neighbors=0;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_max_neighbors=4294967296;
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_neighbors="T";
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_neighbors="Y";
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_neighbors=ON;
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_neighbors=OFF;
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_neighbors='Â¹';
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION vector_search_max_neighbors=NO;
+--error ER_UNKNOWN_TABLE
+SELECT session.vector_search_max_neighbors;
+--error ER_UNKNOWN_TABLE
+SELECT local.vector_search_max_neighbors;
+SET GLOBAL vector_search_max_neighbors=100;
+--let $assert_text=Global budget does not change existing session
+let $assert_cond=
+  [SELECT @@session.vector_search_max_neighbors] = 1000 AND
+  [SELECT @@global.vector_search_max_neighbors] = 100;
+--source include/assert.inc
+connect (fresh,localhost,root,,test);
+--let $assert_text=New session inherits global budget
+--let $assert_cond= [SELECT @@session.vector_search_max_neighbors] = 100
+--source include/assert.inc
+disconnect fresh;
+connection default;
+SELECT /*+ SET_VAR(vector_search_max_neighbors=1) */ @@session.vector_search_max_neighbors INTO @hint_value;
+--let $assert_text=Candidate budget hint is restored afterward
+let $assert_cond=
+  [SELECT @hint_value] = 1 AND
+  [SELECT @@session.vector_search_max_neighbors] = 1000;
+--source include/assert.inc
+--echo # Performance schema exposes candidate budget
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_max_neighbors';
+--let $assert_text=Performance schema exposes candidate budget
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "100";
+--source include/assert.inc
+--echo # Performance schema exposes candidate budget
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='vector_search_max_neighbors';
+--let $assert_text=Performance schema exposes candidate budget
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "1000";
+--source include/assert.inc
+SET GLOBAL vector_search_max_neighbors=@saved_global;
+SET SESSION vector_search_max_neighbors=@saved_session;
+SET SESSION sql_mode=@saved_mode;
+--echo vector_search_max_neighbors_basic checks passed.

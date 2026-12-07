@@ -1,122 +1,136 @@
-use test;
-CREATE
-procedure
-vector_index_create()
-begin
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE =l2_squared;
-END |
-CREATE
-procedure
-vector_index_alter()
-begin
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=10;
+CREATE TABLE t1(id INT PRIMARY KEY AUTO_INCREMENT,emb VECTOR(3));
+CREATE PROCEDURE vector_index_create()
+BEGIN
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+END|
+CREATE PROCEDURE vector_index_alter()
+BEGIN
 DROP INDEX vec_index ON t1;
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE =dot_product;
-END  |
-CREATE
-procedure
-fill_vector_table(tname varchar(40), n_rows int)
-begin
-declare i int DEFAULT 1;
-declare d1 float DEFAULT 1.0;
-declare d2 float DEFAULT 2.0;
-declare d3 float DEFAULT 3.0;
-while i
-<= n_rows do
-SET @s =
-concat('insert into ', tname, "(emb) values (string_to_vector('[", d1, ',', d2, ',', d3, "]'))");
-prepare stmt FROM @s;
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=DOT,lists=10);
+END|
+CREATE PROCEDURE fill_vector_table(tname VARCHAR(40),n_rows INT)
+BEGIN
+DECLARE i INT DEFAULT 1;
+WHILE i<=n_rows DO
+SET @s=CONCAT('INSERT INTO ',tname,'(emb) VALUES(STRING_TO_VECTOR(\'[',i,',',i+1,',',i+2,']\'))');
+PREPARE stmt FROM @s;
 EXECUTE stmt;
-SET i = i + 1;
-SET d1 = d1 + 1;
-SET d2 = d2 + 1;
-SET d3 = d3 + 1;
-END while;
-END |
-CREATE PROCEDURE wait_for_event_to_delete()
+DEALLOCATE PREPARE stmt;
+SET i=i+1;
+END WHILE;
+END|
+CREATE FUNCTION nearest_func() RETURNS VARCHAR(100) READS SQL DATA
 BEGIN
-loop_label: LOOP
-SELECT COUNT(*)
-FROM INFORMATION_SCHEMA.EVENTS
-WHERE EVENT_SCHEMA = 'test' 
-AND EVENT_NAME = 'insert_vector' into @event_exists;
-IF (@event_exists = 0) THEN
-LEAVE loop_label;  -- Exit the loop when stop_loop becomes 1
-END IF;
-END LOOP loop_label;
-END |
-CREATE TABLE t1(id int PRIMARY KEY AUTO_INCREMENT, emb vector(3) USING varbinary);
-CREATE FUNCTION ann_function_test ()
-RETURNS BIGINT
-RETURN (SELECT id FROM t1 ORDER BY APPROX_DISTANCE(emb, string_to_vector('[1,2,3]') , 'distance_measure=l2_squared') LIMIT 1);
-# Test Case 1: Vector operations from a procedure
+RETURN (SELECT VECTOR_TO_STRING(emb) FROM t1 WHERE id=1);
+END|
+CREATE FUNCTION ann_function_test() RETURNS BIGINT READS SQL DATA
+BEGIN
+RETURN (SELECT id FROM t1 WHERE emb IS NOT NULL
+ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY);
+END|
+CREATE FUNCTION ann_function_select() RETURNS BIGINT READS SQL DATA
+BEGIN
+DECLARE candidate BIGINT;
+SELECT id INTO candidate FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL
+ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+RETURN candidate;
+END|
 CALL vector_index_create();
-SELECT state,corrupted,config FROM information_schema.innodb_all_vector_indexes;
-state	corrupted	config
-INDEX_READY_TO_USE	0	{"index_type":{"D":"TREE_SQ"},"distance_measure":{"D":"SquaredL2Distance","C":"SquaredL2Distance"},"tree_levels":{"D":"1"},"num_partitions":{"G":"10"},"num_neighbors":{"D":"10"},"clusters_per_block":{"D":"16"},"min_cluster_size":{"D":"10.000000"},"max_clustering_iteration":{"D":"10"},"vector_dimensions":{"D":"768","C":"3"},"num_query_partitions":{"G":"10"}}
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+index_name	state
+vec_index	INDEX_READY_TO_USE
+include/assert.inc [Stored procedure publishes the IVF_AUX_TABLE index]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [EUCLIDEAN index created in stored procedure plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [EUCLIDEAN index created in stored procedure actual ANN execution]
 CALL vector_index_alter();
-SELECT state,corrupted,config FROM information_schema.innodb_all_vector_indexes;
-state	corrupted	config
-INDEX_READY_TO_USE	0	{"index_type":{"D":"TREE_SQ"},"distance_measure":{"D":"SquaredL2Distance","C":"DotProductDistance"},"tree_levels":{"D":"1"},"num_partitions":{"G":"10"},"num_neighbors":{"D":"10"},"clusters_per_block":{"D":"16"},"min_cluster_size":{"D":"10.000000"},"max_clustering_iteration":{"D":"10"},"vector_dimensions":{"D":"768","C":"3"},"num_query_partitions":{"G":"10"}}
-# Test Case 2: Vector operations from a function
-# TODO: should be able to run NEAREST from a function
-CREATE FUNCTION nearest_func(tname varchar(40))
-RETURNS
-varchar(40)
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+index_name	state
+vec_index	INDEX_READY_TO_USE
+include/assert.inc [Stored procedure replaces the vector index without leaving old auxiliary metadata]
+include/assert.inc [Index replacement leaves exactly one auxiliary table]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),DOT) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [DOT index rebuilt in stored procedure plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),DOT) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [DOT index rebuilt in stored procedure actual ANN execution]
+SELECT HEX(STRING_TO_VECTOR(nearest_func())),HEX(STRING_TO_VECTOR('[1,2,3]')) INTO @actual_vector_hex,@expected_vector_hex;
+include/assert.inc [Conversion functions work inside stored functions]
+SET @queries_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SET @a=ann_function_test(),@b=ann_function_test(),@c=ann_function_test(),@d=ann_function_test();
+SELECT @a AS result_a,@b AS result_b,@c AS result_c,@d AS result_d;
+result_a	result_b	result_c	result_d
+1000	1000	1000	1000
+include/assert.inc [RETURN subqueries repeatedly compute the exact nearest result]
+SELECT COALESCE(SUM(queries),0)-@queries_before INTO @query_delta FROM information_schema.innodb_vector_indexes;
+SELECT COALESCE(SUM(queries),0)-@queries_before AS return_expression_query_delta FROM information_schema.innodb_vector_indexes;
+return_expression_query_delta
+0.000000000000000000000000000000
+include/assert.inc [RETURN expression context uses exact fallback]
+SELECT ann_function_select() INTO @a;
+SELECT ann_function_select() INTO @b;
+SELECT ann_function_select() INTO @c;
+SELECT ann_function_select() INTO @d;
+SELECT @a BETWEEN 900 AND 1000 AS result_a_in_expected_band,
+@b BETWEEN 900 AND 1000 AS result_b_in_expected_band,
+@c BETWEEN 900 AND 1000 AS result_c_in_expected_band,
+@d BETWEEN 900 AND 1000 AS result_d_in_expected_band,
+(SELECT COUNT(*) FROM t1 WHERE id IN (@a,@b,@c,@d))>0 AS candidates_exist_in_base_table;
+result_a_in_expected_band	result_b_in_expected_band	result_c_in_expected_band	result_d_in_expected_band	candidates_exist_in_base_table
+1	1	1	1	1
+include/assert.inc [Repeated ANN stored-function calls return existing promising candidates]
+SELECT COALESCE(SUM(queries),0)-@queries_before INTO @query_delta FROM information_schema.innodb_vector_indexes;
+SELECT COALESCE(SUM(queries),0)-@queries_before AS select_into_query_delta FROM information_schema.innodb_vector_indexes;
+select_into_query_delta
+4.000000000000000000000000000000
+include/assert.inc [Each stored-function invocation executes the vector index]
+CREATE TABLE vector_strings(id INT PRIMARY KEY,vector_string VARCHAR(100));
+CREATE TRIGGER vector_strings_trigger AFTER INSERT ON t1 FOR EACH ROW
 BEGIN
-RETURN(SELECT vector_to_string(emb) FROM t1 WHERE id = 1);
-END  |
-SELECT nearest_func('test.t1');
-nearest_func('test.t1')
-[1.00000e+00,2.00000e+00,3.00000e+00]
-# Test Case 3: Vector operations from a trigger
-# TODO: should be able to run NEAREST from a function
-CREATE TABLE vector_strings(vector_string varchar(40));
-CREATE
-TRIGGER
-vector_strings_trigger
-AFTER INSERT
-ON t1 FOR EACH ROW BEGIN INSERT INTO vector_strings values(vector_to_string(NEW.emb));
-END;|
-INSERT INTO t1(emb) value(string_to_vector('[1,2,3]'));
-SELECT * FROM vector_strings;
-vector_string
-[1.00000e+00,2.00000e+00,3.00000e+00]
-# Test Case 3: Vector operations from an event
-SELECT COUNT(*) FROM t1;
-COUNT(*)
-1001
-SELECT @@event_scheduler;
-@@event_scheduler
-ON
-SELECT COUNT(*) FROM t1 into @count;
-CREATE
-event insert_vector
-ON schedule every 1 second
-STARTS CURRENT_TIMESTAMP + INTERVAL 5 SECOND
-ENDS CURRENT_TIMESTAMP + INTERVAL 15 SECOND
-ON COMPLETION NOT PRESERVE
-DO INSERT INTO t1(emb) value(string_to_vector('[1,2,3]'));
-CALL wait_for_event_to_delete();
-SELECT COUNT(*) FROM t1;
-COUNT(*)
-1012
-# Test Case 4: Vector insert on duplicate key
-INSERT INTO t1 (id, emb) VALUES (1, string_to_vector("[1,1,1]")), (10, string_to_vector("[1,1,1]")), (100, string_to_vector("[1,1,1]")), (2000, string_to_vector("[1,1,1]"))
-ON DUPLICATE KEY UPDATE
-emb = NULL;
-SELECT id, vector_to_string(emb) from t1 WHERE id IN (1,10,100, 2000);
-id	vector_to_string(emb)
-1	NULL
-10	NULL
-100	NULL
-2000	[1.00000e+00,1.00000e+00,1.00000e+00]
-"ANN in user function"
+INSERT INTO vector_strings VALUES(NEW.id,VECTOR_TO_STRING(NEW.emb));
+END|
+INSERT INTO t1(id,emb) VALUES(1001,STRING_TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*),MIN(HEX(STRING_TO_VECTOR(vector_string))),HEX(STRING_TO_VECTOR('[1,2,3]')) INTO @vector_rows,@actual_vector_hex,@expected_vector_hex FROM vector_strings WHERE id=1001;
+SELECT COUNT(*) AS trigger_rows,
+MIN(HEX(STRING_TO_VECTOR(vector_string)))=HEX(STRING_TO_VECTOR('[1,2,3]')) AS trigger_vector_matches
+FROM vector_strings WHERE id=1001;
+trigger_rows	trigger_vector_matches
+1	1
+include/assert.inc [Trigger sees the inserted vector and preserves its bytes through conversion]
+SET @old_event_scheduler=@@GLOBAL.event_scheduler;
+SET GLOBAL event_scheduler=ON;
+CREATE EVENT insert_vector ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 SECOND
+ON COMPLETION NOT PRESERVE DO
+INSERT INTO t1(id,emb) VALUES(3000,STRING_TO_VECTOR('[1,2,3]'));
+SET GLOBAL event_scheduler=@old_event_scheduler;
+SELECT COUNT(*),MIN(HEX(STRING_TO_VECTOR(vector_string))),HEX(STRING_TO_VECTOR('[1,2,3]')) INTO @vector_rows,@actual_vector_hex,@expected_vector_hex FROM vector_strings WHERE id=3000;
+SELECT COUNT(*) AS event_trigger_rows,
+MIN(HEX(STRING_TO_VECTOR(vector_string)))=HEX(STRING_TO_VECTOR('[1,2,3]')) AS event_vector_matches
+FROM vector_strings WHERE id=3000;
+event_trigger_rows	event_vector_matches
+1	1
+include/assert.inc [Event insertion also executes the trigger]
+INSERT INTO t1(id,emb) VALUES
+(1,STRING_TO_VECTOR('[1,1,1]')),(10,STRING_TO_VECTOR('[1,1,1]')),
+(100,STRING_TO_VECTOR('[1,1,1]')),(2000,STRING_TO_VECTOR('[1,1,1]'))
+ON DUPLICATE KEY UPDATE emb=NULL;
+SELECT (SELECT COUNT(*) FROM t1 WHERE id IN(1,10,100) AND emb IS NULL),HEX((SELECT emb FROM t1 WHERE id=2000)),HEX(STRING_TO_VECTOR('[1,1,1]')) INTO @nulled_rows,@actual_vector_hex,@expected_vector_hex;
+SELECT (SELECT COUNT(*) FROM t1 WHERE id IN(1,10,100) AND emb IS NULL) AS nulled_existing_rows,
+(SELECT HEX(emb)=HEX(STRING_TO_VECTOR('[1,1,1]')) FROM t1 WHERE id=2000) AS inserted_vector_matches;
+nulled_existing_rows	inserted_vector_matches
+3	1
+include/assert.inc [Duplicate-key UPDATE nulls existing vectors and INSERT preserves the new vector]
+# CHECK TABLE t1: OK
+include/assert.inc [Routine trigger event and upsert mutations preserve auxiliary integrity]
 DROP INDEX vec_index ON t1;
-DROP TABLE t1;
-DROP TABLE vector_strings;
+DROP TABLE t1,vector_strings;
 DROP FUNCTION ann_function_test;
+DROP FUNCTION ann_function_select;
+DROP FUNCTION nearest_func;
 DROP PROCEDURE fill_vector_table;
 DROP PROCEDURE vector_index_create;
 DROP PROCEDURE vector_index_alter;
-DROP PROCEDURE wait_for_event_to_delete;
-DROP FUNCTION nearest_func;
+Stored routines, repeated ANN functions, triggers, events and upserts passed.

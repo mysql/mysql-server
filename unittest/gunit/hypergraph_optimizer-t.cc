@@ -55,6 +55,7 @@
 #include "sql/item_sum.h"
 #include "sql/join_optimizer/access_path.h"
 #include "sql/join_optimizer/bit_utils.h"
+#include "sql/join_optimizer/build_interesting_orders.h"
 #include "sql/join_optimizer/common_subexpression_elimination.h"
 #include "sql/join_optimizer/cost_model.h"
 #include "sql/join_optimizer/explain_access_path.h"
@@ -64,11 +65,13 @@
 #include "sql/join_optimizer/print_utils.h"
 #include "sql/join_optimizer/relational_expression.h"
 #include "sql/join_optimizer/subgraph_enumeration.h"
+#include "sql/join_optimizer/vector_index_access.h"
 #include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/join_type.h"
 #include "sql/key.h"
 #include "sql/mem_root_array.h"
 #include "sql/range_optimizer/index_skip_scan_plan.h"
+#include "sql/range_optimizer/range_optimizer.h"
 #include "sql/sort_param.h"
 #include "sql/sql_class.h"
 #include "sql/sql_const.h"
@@ -123,6 +126,37 @@ static AccessPath *FindBestQueryPlanAndFinalize(THD *thd,
 }
 
 namespace {
+
+TEST(AnnSurvivorPipeline, PreservesStreamAndStopsAtScopeBoundaries) {
+  AccessPath scan;
+  scan.type = AccessPath::INDEX_DISTANCE_SCAN;
+  scan.index_distance_scan().is_vector = true;
+  AccessPath filter;
+  filter.type = AccessPath::FILTER;
+  filter.filter().child = &scan;
+  AccessPath join;
+  join.type = AccessPath::NESTED_LOOP_JOIN;
+  join.nested_loop_join().outer = &filter;
+  join.nested_loop_join().inner = &scan;
+  EXPECT_EQ(&scan, FindAnnSurvivorScan(&scan));
+  EXPECT_EQ(&scan, FindAnnSurvivorScan(&join));
+  const AccessPath &costing_path = join;
+  EXPECT_EQ(&scan, FindAnnSurvivorScan(&costing_path));
+
+  AccessPath boundary;
+  for (const auto type : {AccessPath::SORT, AccessPath::LIMIT_OFFSET,
+                          AccessPath::MATERIALIZE, AccessPath::HASH_JOIN}) {
+    boundary.type = type;
+    filter.filter().child = &boundary;
+    EXPECT_EQ(nullptr, FindAnnSurvivorScan(&join));
+  }
+  // An ANN inner input cannot stand in for the outer proposal stream.
+  boundary.type = AccessPath::TABLE_SCAN;
+  join.nested_loop_join().outer = &boundary;
+  EXPECT_EQ(nullptr, FindAnnSurvivorScan(&join));
+  scan.index_distance_scan().is_vector = false;  // Spatial distance scan.
+  EXPECT_EQ(nullptr, FindAnnSurvivorScan(&scan));
+}
 
 /// An error checker which, upon destruction, verifies that a single error was
 /// raised while the checker was alive, and that the error had the expected
@@ -5178,6 +5212,335 @@ TEST_F(HypergraphOptimizerTest, ElideSortDueToSpatialIndex) {
   EXPECT_STREQ("t1", root->index_distance_scan().table->alias);
   EXPECT_EQ(0, root->index_distance_scan().idx);
 
+  query_block->cleanup(/*full=*/true);
+}
+
+TEST_F(HypergraphOptimizerTest, DistanceQueryPayloadsSurviveCandidateCopies) {
+  auto *vector = new (m_thd->mem_root)
+      Field_vector(8, /*is_nullable_arg=*/false, "y", &my_charset_bin);
+  m_fake_tables["t1"] = new (m_thd->mem_root) Fake_TABLE(
+      new (m_thd->mem_root) Mock_field_long("x", false, false), vector);
+  Query_block *query_block = ParseAndResolve(
+      "SELECT t1.x FROM t1 ORDER BY "
+      "VECTOR_DISTANCE(t1.y, X'0000803F00000040', EUCLIDEAN), "
+      "ST_DISTANCE(t1.x, POINT(3,7)), "
+      "ST_DISTANCE(t1.x, POINT(11,13)) FETCH APPROXIMATE FIRST 10 ROWS ONLY",
+      /*nullable=*/false);
+  Fake_TABLE *table = m_fake_tables["t1"];
+  CreateOrderedIndex({table->field[0]}, HA_SPATIAL);
+  const int vector_key = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+  table->key_info[vector_key].vector_options.distance =
+      VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+  ON_CALL(table->mock_handler, vector_index_scan_is_supported(vector_key))
+      .WillByDefault(testing::Return(true));
+  auto *hton = new (m_thd->mem_root) Fake_handlerton;
+  hton->flags = HTON_SUPPORTS_DISTANCE_SCAN;
+  table->file->ht = hton;
+
+  JoinHypergraph graph(m_thd->mem_root, query_block);
+  bool always_false = false;
+  ASSERT_FALSE(MakeJoinHypergraph(m_thd, &graph, &always_false));
+  LogicalOrderings orderings(m_thd);
+  Mem_root_array<SortAheadOrdering> sort_ahead(m_thd->mem_root);
+  Mem_root_array<ActiveIndexInfo> active(m_thd->mem_root);
+  Mem_root_array<DistanceScanInfo> scans(m_thd->mem_root);
+  Mem_root_array<FullTextIndexInfo> fulltext(m_thd->mem_root);
+  int order = -1, group = -1, distinct = -1;
+  BuildInterestingOrders(m_thd, &graph, query_block, &orderings, &sort_ahead,
+                         &order, &group, &distinct, &active, &scans, &fulltext);
+  ASSERT_EQ(3, scans.size());
+
+  // Copy, relocate and discard the original candidate storage before using
+  // either payload. Neither stack locals nor self-pointers satisfy this.
+  Mem_root_array<DistanceScanInfo> copies(m_thd->mem_root);
+  for (const auto &scan : scans) ASSERT_FALSE(copies.push_back(scan));
+  ASSERT_FALSE(copies.reserve(128));
+  scans.clear();
+  std::vector<double> spatial_x;
+  bool saw_vector = false;
+  for (const auto &scan : copies) {
+    ASSERT_NE(nullptr, scan.query_key);
+    QUICK_RANGE range(m_thd->mem_root, scan.query_key, scan.query_key_length,
+                      make_keypart_map(0), scan.query_key, 0, 0, 0,
+                      HA_READ_NEAREST_NEIGHBOR);
+    ASSERT_NE(nullptr, range.min_key);
+    if (scan.key_idx == vector_key) {
+      // ANN is an access alternative, not an index-provided SQL ordering.
+      EXPECT_EQ(0, scan.forward_order);
+      const unsigned char expected[]{0, 0, 128, 63, 0, 0, 0, 64};
+      ASSERT_EQ(sizeof(expected), range.min_length);
+      EXPECT_EQ(0, memcmp(range.min_key, expected, sizeof(expected)));
+      saw_vector = true;
+    } else {
+      EXPECT_NE(0, scan.forward_order);  // Preserve real spatial orderings.
+      ASSERT_EQ(sizeof(double) * 4, range.min_length);
+      double coordinates[4];
+      memcpy(coordinates, range.min_key, sizeof(coordinates));
+      spatial_x.push_back(coordinates[0]);
+      EXPECT_DOUBLE_EQ(coordinates[0], coordinates[1]);
+      EXPECT_DOUBLE_EQ(coordinates[2], coordinates[3]);
+      EXPECT_DOUBLE_EQ(coordinates[0] == 3 ? 7 : 13, coordinates[2]);
+    }
+  }
+  EXPECT_THAT(spatial_x, UnorderedElementsAre(3, 11));
+  EXPECT_TRUE(saw_vector);
+  query_block->cleanup(/*full=*/true);
+}
+
+TEST_F(HypergraphOptimizerTest, DistanceScanRejectsQueryKeyAllocationFailure) {
+  // Leave room for the path/range objects, but not the separately copied key.
+  // Use a real memory limit rather than a hook that bypasses the constructor.
+  MEM_ROOT limited(PSI_NOT_INSTRUMENTED, 4096);
+  ASSERT_FALSE(limited.ForceNewBlock(4096));
+  limited.set_max_capacity(limited.allocated_size());
+  const auto [begin, end] = limited.Peek();
+  ASSERT_GT(end - begin, sizeof(AccessPath) + sizeof(QUICK_RANGE) + 16);
+  std::vector<uchar> key(32769, 0);
+
+  auto *saved_root = m_thd->mem_root;
+  m_thd->mem_root = &limited;
+  const auto restore =
+      create_scope_guard([&] { m_thd->mem_root = saved_root; });
+  // No TABLE should be consulted when constructing the query range fails.
+  EXPECT_EQ(nullptr, NewDistanceIndexAccessPath(m_thd, nullptr, 0,
+                                                {key.data(), 32768}, 10));
+}
+
+TEST_F(HypergraphOptimizerTest,
+       VectorDiscoveryDoesNotEnableSpatialDistanceScan) {
+  auto *vector = new (m_thd->mem_root)
+      Field_vector(8, /*is_nullable_arg=*/false, "y", &my_charset_bin);
+  m_fake_tables["t1"] = new (m_thd->mem_root) Fake_TABLE(
+      new (m_thd->mem_root) Mock_field_long("x", false, false), vector);
+  Query_block *query_block = ParseAndResolve(
+      "SELECT t1.x FROM t1 ORDER BY "
+      "VECTOR_DISTANCE(t1.y, X'0000803F00000040', EUCLIDEAN), "
+      "ST_DISTANCE(t1.x, POINT(3,7)) FETCH APPROXIMATE FIRST 10 ROWS ONLY",
+      /*nullable=*/false);
+  Fake_TABLE *table = m_fake_tables["t1"];
+  CreateOrderedIndex({table->field[0]}, HA_SPATIAL);
+  const int vector_key = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+  table->key_info[vector_key].vector_options.distance =
+      VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+  ON_CALL(table->mock_handler, vector_index_scan_is_supported(vector_key))
+      .WillByDefault(testing::Return(true));
+  auto *hton = new (m_thd->mem_root) Fake_handlerton;
+  hton->flags = 0;
+  table->file->ht = hton;
+
+  JoinHypergraph graph(m_thd->mem_root, query_block);
+  bool always_false = false;
+  ASSERT_FALSE(MakeJoinHypergraph(m_thd, &graph, &always_false));
+  LogicalOrderings orderings(m_thd);
+  Mem_root_array<SortAheadOrdering> sort_ahead(m_thd->mem_root);
+  Mem_root_array<ActiveIndexInfo> active(m_thd->mem_root);
+  Mem_root_array<DistanceScanInfo> scans(m_thd->mem_root);
+  Mem_root_array<FullTextIndexInfo> fulltext(m_thd->mem_root);
+  int order = -1, group = -1, distinct = -1;
+  BuildInterestingOrders(m_thd, &graph, query_block, &orderings, &sort_ahead,
+                         &order, &group, &distinct, &active, &scans, &fulltext);
+  ASSERT_EQ(1, scans.size());
+  EXPECT_EQ(vector_key, scans[0].key_idx);
+  query_block->cleanup(/*full=*/true);
+}
+
+TEST_F(HypergraphOptimizerTest,
+       RejectedVectorCandidateDoesNotEvaluateQueryExpression) {
+  for (bool engine_supports_scan : {false, true}) {
+    // Destroy the previous table and verify its mock expectations before
+    // replacing its entry in m_fake_tables.
+    ClearFakeTables();
+    SCOPED_TRACE(engine_supports_scan);
+    auto *vector = new (m_thd->mem_root)
+        Field_vector(8, /*is_nullable_arg=*/false, "y", &my_charset_bin);
+    m_fake_tables["t1"] = new (m_thd->mem_root) Fake_TABLE(
+        new (m_thd->mem_root) Mock_field_long("x", false, false), vector);
+    Query_block *query_block = ParseAndResolve(
+        "SELECT t1.x FROM t1 ORDER BY "
+        "VECTOR_DISTANCE(t1.y, TO_VECTOR('invalid'), COSINE) FETCH APPROXIMATE "
+        "FIRST 10 ROWS ONLY",
+        /*nullable=*/false);
+    Fake_TABLE *table = m_fake_tables["t1"];
+    const int key = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+    table->key_info[key].vector_options.distance =
+        VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+    ON_CALL(table->mock_handler, vector_index_scan_is_supported(key))
+        .WillByDefault(testing::Return(engine_supports_scan));
+    JoinHypergraph graph(m_thd->mem_root, query_block);
+    bool always_false = false;
+    ASSERT_FALSE(MakeJoinHypergraph(m_thd, &graph, &always_false));
+    LogicalOrderings orderings(m_thd);
+    Mem_root_array<SortAheadOrdering> sort_ahead(m_thd->mem_root);
+    Mem_root_array<ActiveIndexInfo> active(m_thd->mem_root);
+    Mem_root_array<DistanceScanInfo> scans(m_thd->mem_root);
+    Mem_root_array<FullTextIndexInfo> fulltext(m_thd->mem_root);
+    int order = -1, group = -1, distinct = -1;
+    ErrorChecker no_error(m_thd, 0);
+    BuildInterestingOrders(m_thd, &graph, query_block, &orderings, &sort_ahead,
+                           &order, &group, &distinct, &active, &scans,
+                           &fulltext);
+    EXPECT_TRUE(scans.empty());
+    query_block->cleanup(/*full=*/true);
+  }
+}
+
+TEST_F(HypergraphOptimizerTest, FailedVectorDiscoveryDoesNotTryAnotherIndex) {
+  auto *vector = new (m_thd->mem_root)
+      Field_vector(8, /*is_nullable_arg=*/false, "y", &my_charset_bin);
+  m_fake_tables["t1"] = new (m_thd->mem_root) Fake_TABLE(
+      new (m_thd->mem_root) Mock_field_long("x", false, false), vector);
+  Query_block *query_block = ParseAndResolve(
+      "SELECT t1.x FROM t1 ORDER BY "
+      "VECTOR_DISTANCE(t1.y, TO_VECTOR('invalid'), EUCLIDEAN) "
+      "FETCH APPROXIMATE FIRST 10 ROWS ONLY",
+      /*nullable=*/false);
+  Fake_TABLE *table = m_fake_tables["t1"];
+  const int first = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+  const int second = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+  for (int key : {first, second}) {
+    table->key_info[key].vector_options.distance =
+        VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+  }
+  EXPECT_CALL(table->mock_handler, vector_index_scan_is_supported(first))
+      .WillOnce(Return(true));
+  // The first query-vector evaluation fails. No later index may be matched.
+  EXPECT_CALL(table->mock_handler, vector_index_scan_is_supported(second))
+      .Times(0);
+  JoinHypergraph graph(m_thd->mem_root, query_block);
+  bool always_false = false;
+  ASSERT_FALSE(MakeJoinHypergraph(m_thd, &graph, &always_false));
+  LogicalOrderings orderings(m_thd);
+  Mem_root_array<SortAheadOrdering> sort_ahead(m_thd->mem_root);
+  Mem_root_array<ActiveIndexInfo> active(m_thd->mem_root);
+  Mem_root_array<DistanceScanInfo> scans(m_thd->mem_root);
+  Mem_root_array<FullTextIndexInfo> fulltext(m_thd->mem_root);
+  int order = -1, group = -1, distinct = -1;
+  ErrorChecker error(m_thd, ER_TO_VECTOR_CONVERSION);
+  BuildInterestingOrders(m_thd, &graph, query_block, &orderings, &sort_ahead,
+                         &order, &group, &distinct, &active, &scans, &fulltext);
+  EXPECT_TRUE(scans.empty());
+  query_block->cleanup(/*full=*/true);
+}
+
+TEST_F(HypergraphOptimizerTest,
+       ExactOrUnboundedVectorQueriesDoNotDiscoverOrEvaluateAnn) {
+  // Ordinary LIMIT/FETCH must not opt in to ANN. An explicit approximate
+  // request still needs a finite, nonzero limit before query evaluation.
+  for (const char *limit :
+       {"", " LIMIT 10", " LIMIT 18446744073709551615", " LIMIT 0",
+        " FETCH FIRST 10 ROWS ONLY", " FETCH EXACT FIRST 10 ROWS ONLY",
+        " FETCH APPROXIMATE FIRST 18446744073709551615 ROWS ONLY",
+        " FETCH APPROXIMATE FIRST 0 ROWS ONLY"}) {
+    ClearFakeTables();
+    SCOPED_TRACE(limit);
+    auto *vector = new (m_thd->mem_root)
+        Field_vector(8, /*is_nullable_arg=*/false, "y", &my_charset_bin);
+    m_fake_tables["t1"] = new (m_thd->mem_root) Fake_TABLE(
+        new (m_thd->mem_root) Mock_field_long("x", false, false), vector);
+    const std::string sql =
+        std::string(
+            "SELECT t1.x FROM t1 ORDER BY "
+            "VECTOR_DISTANCE(t1.y, TO_VECTOR('invalid'), EUCLIDEAN)") +
+        limit;
+    Query_block *query_block = ParseAndResolve(sql.c_str(), /*nullable=*/false);
+    Fake_TABLE *table = m_fake_tables["t1"];
+    const int key = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+    table->key_info[key].vector_options.distance =
+        VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+    EXPECT_CALL(table->mock_handler, vector_index_scan_is_supported(key))
+        .Times(0);
+    JoinHypergraph graph(m_thd->mem_root, query_block);
+    bool always_false = false;
+    ASSERT_FALSE(MakeJoinHypergraph(m_thd, &graph, &always_false));
+    LogicalOrderings orderings(m_thd);
+    Mem_root_array<SortAheadOrdering> sort_ahead(m_thd->mem_root);
+    Mem_root_array<ActiveIndexInfo> active(m_thd->mem_root);
+    Mem_root_array<DistanceScanInfo> scans(m_thd->mem_root);
+    Mem_root_array<FullTextIndexInfo> fulltext(m_thd->mem_root);
+    int order = -1, group = -1, distinct = -1;
+    ErrorChecker no_error(m_thd, 0);
+    BuildInterestingOrders(m_thd, &graph, query_block, &orderings, &sort_ahead,
+                           &order, &group, &distinct, &active, &scans,
+                           &fulltext);
+    EXPECT_TRUE(scans.empty());
+    query_block->cleanup(/*full=*/true);
+  }
+}
+
+TEST_F(HypergraphOptimizerTest, MandatoryInnerJoinTableDoesNotOfferAnn) {
+  for (const char *query :
+       {"SELECT t1.x FROM t2 LEFT JOIN t1 ON t1.x=t2.x "
+        "ORDER BY VECTOR_DISTANCE(t1.y,X'0000803F00000040',EUCLIDEAN) FETCH "
+        "APPROXIMATE FIRST 10 ROWS ONLY",
+        "SELECT t1.x FROM t2 STRAIGHT_JOIN t1 ON t1.x=t2.x "
+        "ORDER BY VECTOR_DISTANCE(t1.y,X'0000803F00000040',EUCLIDEAN) FETCH "
+        "APPROXIMATE FIRST 10 ROWS ONLY",
+        "SELECT /*+ JOIN_ORDER(t2,t1) */ t1.x FROM t1 JOIN t2 ON t1.x=t2.x "
+        "ORDER BY VECTOR_DISTANCE(t1.y,X'0000803F00000040',EUCLIDEAN) FETCH "
+        "APPROXIMATE FIRST 10 ROWS ONLY"}) {
+    ClearFakeTables();
+    SCOPED_TRACE(query);
+    auto *vector = new (m_thd->mem_root)
+        Field_vector(8, /*is_nullable_arg=*/false, "y", &my_charset_bin);
+    m_fake_tables["t1"] = new (m_thd->mem_root) Fake_TABLE(
+        new (m_thd->mem_root) Mock_field_long("x", false, false), vector);
+    Query_block *query_block = ParseAndResolve(query, /*nullable=*/false);
+    Fake_TABLE *table = m_fake_tables["t1"];
+    const int key = CreateOrderedIndex({table->field[1]}, HA_VECTOR);
+    table->key_info[key].vector_options.distance =
+        VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+    EXPECT_CALL(table->mock_handler, vector_index_scan_is_supported(key))
+        .Times(0);
+    JoinHypergraph graph(m_thd->mem_root, query_block);
+    bool always_false = false;
+    ASSERT_FALSE(MakeJoinHypergraph(m_thd, &graph, &always_false));
+    LogicalOrderings orderings(m_thd);
+    Mem_root_array<SortAheadOrdering> sort_ahead(m_thd->mem_root);
+    Mem_root_array<ActiveIndexInfo> active(m_thd->mem_root);
+    Mem_root_array<DistanceScanInfo> scans(m_thd->mem_root);
+    Mem_root_array<FullTextIndexInfo> fulltext(m_thd->mem_root);
+    int order = -1, group = -1, distinct = -1;
+    BuildInterestingOrders(m_thd, &graph, query_block, &orderings, &sort_ahead,
+                           &order, &group, &distinct, &active, &scans,
+                           &fulltext);
+    EXPECT_TRUE(scans.empty());
+    query_block->cleanup(/*full=*/true);
+  }
+}
+
+TEST_F(HypergraphOptimizerTest, DistanceScanUsesHandlerCostEstimate) {
+  class DistanceCostHandler : public Mock_HANDLER {
+   public:
+    using Mock_HANDLER::Mock_HANDLER;
+    Distance_scan_cost distance_scan_cost(uint index, ha_rows limit,
+                                          double rows) override {
+      EXPECT_EQ(0, index);
+      EXPECT_EQ(HA_POS_ERROR, limit);
+      EXPECT_DOUBLE_EQ(100.0, rows);
+      ++calls;
+      return {0.25, 1.0, 100.0};
+    }
+    int calls = 0;
+  };
+  Query_block *query_block = ParseAndResolve(
+      "SELECT t1.x FROM t1 ORDER BY ST_DISTANCE(t1.x, POINT(3,7))",
+      /*nullable=*/false);
+  Fake_TABLE *table = m_fake_tables["t1"];
+  auto *hton = new (m_thd->mem_root) Fake_handlerton;
+  hton->flags = HTON_SUPPORTS_DISTANCE_SCAN;
+  testing::NiceMock<DistanceCostHandler> file(hton, table->get_share());
+  table->set_handler(&file);
+  file.change_table_ptr(table, table->get_share());
+  file.stats.records = 100;
+  file.stats.data_file_length = 1e6;
+  CreateOrderedIndex({table->field[0]}, HA_SPATIAL);
+  AccessPath *root = FindBestQueryPlan(m_thd, query_block);
+  ASSERT_NE(nullptr, root);
+  ASSERT_EQ(AccessPath::INDEX_DISTANCE_SCAN, root->type);
+  EXPECT_GT(file.calls, 0);
+  EXPECT_DOUBLE_EQ(0.25, root->init_cost());
+  EXPECT_DOUBLE_EQ(1.0, root->cost());
+  EXPECT_DOUBLE_EQ(100.0, root->num_output_rows());
   query_block->cleanup(/*full=*/true);
 }
 

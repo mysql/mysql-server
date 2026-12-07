@@ -49,6 +49,7 @@
 #include "sql/join_optimizer/make_join_hypergraph.h"
 #include "sql/join_optimizer/optimizer_trace.h"
 #include "sql/join_optimizer/relational_expression.h"
+#include "sql/join_optimizer/vector_index_access.h"
 #include "sql/key.h"
 #include "sql/key_spec.h"
 #include "sql/mem_root_array.h"
@@ -441,56 +442,78 @@ Ordering ReduceFinalOrdering(THD *thd, const LogicalOrderings &orderings,
       Ordering::Elements::Alloc(thd->mem_root, full_ordering.size()));
 }
 
-static void CollectOrderingsFromSpatialIndex(
-    THD *thd, TABLE *table, int key_idx, LogicalOrderings *orderings,
-    Mem_root_array<SpatialDistanceScanInfo> *spatial_indexes) {
-  const KEY_PART_INFO &key_part = table->key_info[key_idx].key_part[0];
-  // The debug_hton_distance_scan check can be removed after the
-  // implementation of WL9440.
+static bool SupportsSpatialDistanceScan(TABLE *table) {
+  // Keep the spatial prototype's test hook until WL9440 implements R-tree
+  // distance scans. Vector support is negotiated separately for each index.
   bool debug_hton_distance_scan = false;
   DBUG_EXECUTE_IF("handlerton_supports_distance_scan",
                   debug_hton_distance_scan = true;);
-  if ((debug_hton_distance_scan ||
-       ha_check_storage_engine_flag(table->file->ht,
-                                    HTON_SUPPORTS_DISTANCE_SCAN))) {
-    Item *item = new Item_field(key_part.field);
+  return debug_hton_distance_scan ||
+         ha_check_storage_engine_flag(table->file->ht,
+                                      HTON_SUPPORTS_DISTANCE_SCAN);
+}
 
-    for (int i = 1; i < orderings->num_items(); ++i) {
-      // We match a distance item with a spatial key.
-      Item *const current_item = orderings->item(i);
-      if (current_item->type() == Item::FUNC_ITEM) {
-        Item_func *const item_func = down_cast<Item_func *>(current_item);
-        // If we find an distance item in m_items then we check the item
-        // against both arguments of the distance item.
-        if (item_func->functype() == Item_func::SP_DISTANCE_FUNC &&
-            item_func->arg_count == 2) {
-          Item *const item_func_arg1 = item_func->arguments()[0];
-          Item *const item_func_arg2 = item_func->arguments()[1];
-          if (item->eq(item_func_arg1) || item->eq(item_func_arg2)) {
-            SpatialDistanceScanInfo index_info;
-            index_info.table = table;
-            index_info.key_idx = key_idx;
-            bool parse_correct = false;
-            if (item_func_arg1->type() == Item::FUNC_ITEM &&
-                !gis::knn_query_to_mbr(thd, item_func_arg1,
-                                       index_info.coordinates)) {
-              parse_correct = true;
-            } else if (item_func_arg2->type() == Item::FUNC_ITEM &&
-                       !gis::knn_query_to_mbr(thd, item_func_arg2,
-                                              index_info.coordinates)) {
-              parse_correct = true;
-            }
-            if (!parse_correct) return;
+/** Copy a distance query into the statement arena. The candidate array can
+move its elements, so their payload must not point into an element or a local
+variable. */
+static const unsigned char *CopyDistanceScanKey(MEM_ROOT *mem_root,
+                                                const void *key,
+                                                size_t length) {
+  auto *copy = mem_root->ArrayAlloc<unsigned char>(length);
+  if (copy == nullptr) return nullptr;
+  memcpy(copy, key, length);
+  return copy;
+}
 
-            OrderElement order_element{i, ORDER_ASC};
-            Ordering::Elements elements{&order_element, 1};
+static void CollectOrderingsFromSpatialIndex(
+    THD *thd, TABLE *table, int key_idx, LogicalOrderings *orderings,
+    Mem_root_array<DistanceScanInfo> *distance_indexes) {
+  if (!SupportsSpatialDistanceScan(table)) {
+    return;
+  }
 
-            index_info.forward_order = orderings->AddOrdering(
-                thd, Ordering(elements, Ordering::Kind::kOrder),
-                /*interesting=*/false,
-                /*used_at_end=*/true, /*homogenize_tables=*/0);
-            spatial_indexes->push_back(index_info);
+  const KEY_PART_INFO &key_part = table->key_info[key_idx].key_part[0];
+  Item *item = new Item_field(key_part.field);
+
+  for (int i = 1; i < orderings->num_items(); ++i) {
+    // We match a distance item with a spatial key.
+    Item *const current_item = orderings->item(i);
+    if (current_item->type() == Item::FUNC_ITEM) {
+      Item_func *const item_func = down_cast<Item_func *>(current_item);
+      // If we find an distance item in m_items then we check the item
+      // against both arguments of the distance item.
+      if (item_func->functype() == Item_func::SP_DISTANCE_FUNC &&
+          item_func->arg_count == 2) {
+        Item *const item_func_arg1 = item_func->arguments()[0];
+        Item *const item_func_arg2 = item_func->arguments()[1];
+        if (item->eq(item_func_arg1) || item->eq(item_func_arg2)) {
+          DistanceScanInfo index_info;
+          index_info.table = table;
+          index_info.key_idx = key_idx;
+          double coordinates[4];
+          bool parse_correct = false;
+          if (item_func_arg1->type() == Item::FUNC_ITEM &&
+              !gis::knn_query_to_mbr(thd, item_func_arg1, coordinates)) {
+            parse_correct = true;
+          } else if (item_func_arg2->type() == Item::FUNC_ITEM &&
+                     !gis::knn_query_to_mbr(thd, item_func_arg2, coordinates)) {
+            parse_correct = true;
           }
+          if (!parse_correct) return;
+
+          index_info.query_key = CopyDistanceScanKey(thd->mem_root, coordinates,
+                                                     sizeof(coordinates));
+          if (index_info.query_key == nullptr) return;
+          index_info.query_key_length = sizeof(coordinates);
+
+          OrderElement order_element{i, ORDER_ASC};
+          Ordering::Elements elements{&order_element, 1};
+
+          index_info.forward_order = orderings->AddOrdering(
+              thd, Ordering(elements, Ordering::Kind::kOrder),
+              /*interesting=*/false,
+              /*used_at_end=*/true, /*homogenize_tables=*/0);
+          distance_indexes->push_back(index_info);
         }
       }
     }
@@ -573,13 +596,101 @@ static IndexOrderingInfo BuildIndexOrderings(
   return ordering;
 }
 
+/** Check that a vector index covers every row needed from its base table.
+
+Vector postings omit SQL NULL. Only base-table filters can justify omitting
+those rows; a predicate applied after an outer join or aggregation cannot.
+The predicates remain attached to the access path for normal evaluation.
+
+@param[in] graph     Join graph containing predicates and their eligibility.
+@param[in] node_idx  Base-table node whose access paths are being considered.
+@param[in] field     Indexed vector field.
+@retval true   The field is NOT NULL or a base-table filter rejects its NULLs.
+@retval false  NULL rows may be needed; use a complete row source and sort.
+*/
+static bool VectorIndexCoversTableRows(const JoinHypergraph &graph,
+                                       unsigned node_idx, const Field *field) {
+  if (!field->is_nullable()) return true;
+
+  for (const Predicate &predicate : graph.filter_predicates()) {
+    if (predicate.total_eligibility_set == TableBitmap(node_idx) &&
+        PredicateRejectsNullVector(predicate.condition, field)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Discover ANN access from the leading ORDER BY, not an index ordering.
+
+The vector index supplies approximate candidates, not the SQL ordering of
+their visible base-row distances. Register the access alternative directly;
+the ordinary ORDER BY machinery still supplies the final survivor sort.
+
+@param[in]      thd              Current session and allocation arena.
+@param[in]      graph            Join graph with resolved table filters.
+@param[in]      query_block      Query whose distance scan is being considered.
+@param[in]      node_idx         Base-table node being considered.
+@param[in]      table            Table containing the vector index.
+@param[in]      key_idx          Vector index number in the table.
+@param[in, out] distance_indexes  Shared spatial/vector distance-scan
+candidates.
+*/
+static void CollectVectorIndexAccess(
+    THD *thd, const JoinHypergraph &graph, Query_block *query_block,
+    unsigned node_idx, TABLE *table, int key_idx,
+    Mem_root_array<DistanceScanInfo> *distance_indexes) {
+  const KEY &key = table->key_info[key_idx];
+  if (key.user_defined_key_parts == 0) {
+    return;
+  }
+
+  const KEY_PART_INFO &key_part = key.key_part[0];
+  if (key_part.field == nullptr ||
+      key_part.field->type() != MYSQL_TYPE_VECTOR) {
+    return;
+  }
+
+  // ANN must drive the join's candidate stream. If this table must be on the
+  // inner side, do not advertise a scan that join planning will reject later:
+  // FORCE INDEX could otherwise eliminate the ordinary table-scan fallback.
+  if (IsBitSet(node_idx, graph.nodes_inner_to_outer_join)) return;
+  for (const JoinPredicate &edge : graph.edges) {
+    if (edge.expr->type == RelationalExpression::STRAIGHT_INNER_JOIN &&
+        IsBitSet(node_idx, edge.expr->right->nodes_in_subtree)) {
+      return;
+    }
+  }
+
+  // Reject incomplete row sources before marking an index scan as available.
+  // FORCE INDEX must still permit a table-scan
+  // fallback when the vector index cannot return required NULL rows.
+  if (!VectorIndexCoversTableRows(graph, node_idx, key_part.field)) {
+    return;
+  }
+
+  const ORDER *order = query_block->join->order.order;
+  if (order == nullptr) return;
+  VectorSearchKey query_key;
+  if (!MatchVectorIndex(thd, query_block, table, key_idx, *order->item,
+                        &query_key))
+    return;
+
+  DistanceScanInfo index_info;
+  index_info.table = table;
+  index_info.key_idx = key_idx;
+  index_info.query_key = query_key.data;
+  index_info.query_key_length = query_key.length;
+  distance_indexes->push_back(index_info);
+}
+
 void BuildInterestingOrders(
     THD *thd, JoinHypergraph *graph, Query_block *query_block,
     LogicalOrderings *orderings,
     Mem_root_array<SortAheadOrdering> *sort_ahead_orderings,
     int *order_by_ordering_idx, int *group_by_ordering_idx,
     int *distinct_ordering_idx, Mem_root_array<ActiveIndexInfo> *active_indexes,
-    Mem_root_array<SpatialDistanceScanInfo> *spatial_indexes,
+    Mem_root_array<DistanceScanInfo> *distance_indexes,
     Mem_root_array<FullTextIndexInfo> *fulltext_searches) {
   JOIN *const join = query_block->join;
 
@@ -753,7 +864,25 @@ void BuildInterestingOrders(
       }
       if (Overlaps(table->key_info[key_idx].flags, HA_SPATIAL)) {
         CollectOrderingsFromSpatialIndex(thd, table, key_idx, orderings,
-                                         spatial_indexes);
+                                         distance_indexes);
+      }
+      if (Overlaps(table->key_info[key_idx].flags, HA_VECTOR)) {
+        // Distance scans provide both row access and ORDER BY candidates.
+        // A hint excluding either use must also exclude implicit ANN, even
+        // when the index remains enabled for another purpose (e.g. GROUP BY).
+        if (!table->keys_in_use_for_query.is_set(key_idx) ||
+            !table->keys_in_use_for_order_by.is_set(key_idx)) {
+          continue;
+        }
+        CollectVectorIndexAccess(thd, *graph, query_block, node_idx, table,
+                                 key_idx, distance_indexes);
+        // Matching may evaluate the query vector and report an SQL error.
+        // Do not try another index (and evaluate it again) after failure.
+        // FindBestQueryPlanInner checks THD before using these partial results.
+        if (thd->is_error()) return;
+        // A vector index supports distance scans only. Do not offer it to
+        // ordinary ref, covering, or key-ordered index access planning.
+        continue;
       }
       ActiveIndexInfo index_info;
       index_info.table = table;

@@ -1,0 +1,159 @@
+SET @saved_memory=@@global.innodb_vector_tab_max_mem_size;
+SET cte_max_recursion_depth=2100;
+CREATE TABLE unpinned_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO unpinned_docs
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2000)
+SELECT i,TO_VECTOR(CONCAT('[',FLOOR((i-1)/20),',0,1]')) FROM seq;
+CREATE VECTOR INDEX vi ON unpinned_docs(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100,encoding=SQ8);
+include/assert.inc [The trained partitioner exceeds the temporary eviction budget]
+SET @q=TO_VECTOR('[50,0,1]');
+SET vector_search_probes=2,vector_search_max_expansion_postings=0,
+vector_search_max_neighbors=10,
+innodb_parallel_read_threads=4;
+SET vector_search_parallel=(2=1);
+SET innodb_parallel_read_threads=IF(2=1,4,1);
+SET vector_search_max_expansion_postings=1000000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [The eviction fixture must execute ANN]
+SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+GET DIAGNOSTICS @sync_conditions=NUMBER;
+include/assert.inc [The reader really reached the pause without a sync timeout]
+SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Eviction must complete while the cursor is still active]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+SET DEBUG_SYNC='now SIGNAL eviction_finished';
+GET DIAGNOSTICS @scan_conditions=NUMBER;
+include/assert.inc [Eviction completed before the paused reader timed out]
+SET DEBUG_SYNC='RESET';
+include/assert.inc [The first group still supplies ten distinct rows after eviction]
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Serving the first group must not reload the partitioner]
+SET DEBUG_SYNC='RESET';
+SET vector_search_max_expansion_postings=1000000;
+SET vector_search_max_neighbors=3000,vector_search_max_expansion_postings=1000000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY;
+include/assert.inc [The eviction fixture must execute ANN]
+SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY) hits;
+SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+GET DIAGNOSTICS @sync_conditions=NUMBER;
+include/assert.inc [The reader really reached the pause without a sync timeout]
+SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Eviction must complete while the cursor is still active]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+SET DEBUG_SYNC='now SIGNAL eviction_finished';
+GET DIAGNOSTICS @scan_conditions=NUMBER;
+include/assert.inc [Eviction completed before the paused reader timed out]
+SET DEBUG_SYNC='RESET';
+include/assert.inc [Unfiltered continuation reaches every row exactly once]
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Unfiltered continuation reloads the evicted partitioner]
+SET DEBUG_SYNC='RESET';
+SET vector_search_max_expansion_postings=1000000;
+SET vector_search_max_neighbors=3000,vector_search_max_expansion_postings=1000000;
+SET vector_search_max_expansion_postings=1000000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY;
+include/assert.inc [The eviction fixture must execute ANN]
+SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY) hits;
+SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+GET DIAGNOSTICS @sync_conditions=NUMBER;
+include/assert.inc [The reader really reached the pause without a sync timeout]
+SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Eviction must complete while the cursor is still active]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+SET DEBUG_SYNC='now SIGNAL eviction_finished';
+GET DIAGNOSTICS @scan_conditions=NUMBER;
+include/assert.inc [Eviction completed before the paused reader timed out]
+SET DEBUG_SYNC='RESET';
+include/assert.inc [Filtered continuation reaches every even row exactly once]
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Filtered continuation reloads the evicted partitioner]
+SET DEBUG_SYNC='RESET';
+SET vector_search_parallel=(1=1);
+SET innodb_parallel_read_threads=IF(1=1,4,1);
+SET vector_search_max_expansion_postings=1000000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [The eviction fixture must execute ANN]
+SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+GET DIAGNOSTICS @sync_conditions=NUMBER;
+include/assert.inc [The reader really reached the pause without a sync timeout]
+SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Eviction must complete while the cursor is still active]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+SET DEBUG_SYNC='now SIGNAL eviction_finished';
+GET DIAGNOSTICS @scan_conditions=NUMBER;
+include/assert.inc [Eviction completed before the paused reader timed out]
+SET DEBUG_SYNC='RESET';
+include/assert.inc [The first group still supplies ten distinct rows after eviction]
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Serving the first group must not reload the partitioner]
+SET DEBUG_SYNC='RESET';
+SET vector_search_max_expansion_postings=1000000;
+SET vector_search_max_neighbors=3000,vector_search_max_expansion_postings=1000000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY;
+include/assert.inc [The eviction fixture must execute ANN]
+SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi)  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY) hits;
+SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+GET DIAGNOSTICS @sync_conditions=NUMBER;
+include/assert.inc [The reader really reached the pause without a sync timeout]
+SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Eviction must complete while the cursor is still active]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+SET DEBUG_SYNC='now SIGNAL eviction_finished';
+GET DIAGNOSTICS @scan_conditions=NUMBER;
+include/assert.inc [Eviction completed before the paused reader timed out]
+SET DEBUG_SYNC='RESET';
+include/assert.inc [Unfiltered continuation reaches every row exactly once]
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Unfiltered continuation reloads the evicted partitioner]
+SET DEBUG_SYNC='RESET';
+SET vector_search_max_expansion_postings=1000000;
+SET vector_search_max_neighbors=3000,vector_search_max_expansion_postings=1000000;
+SET vector_search_max_expansion_postings=1000000;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY;
+include/assert.inc [The eviction fixture must execute ANN]
+SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2001 ROWS ONLY) hits;
+SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+GET DIAGNOSTICS @sync_conditions=NUMBER;
+include/assert.inc [The reader really reached the pause without a sync timeout]
+SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Eviction must complete while the cursor is still active]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+SET DEBUG_SYNC='now SIGNAL eviction_finished';
+GET DIAGNOSTICS @scan_conditions=NUMBER;
+include/assert.inc [Eviction completed before the paused reader timed out]
+SET DEBUG_SYNC='RESET';
+include/assert.inc [Filtered continuation reaches every even row exactly once]
+SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.unpinned_docs' AND index_name='vi';
+include/assert.inc [Filtered continuation reloads the evicted partitioner]
+SET DEBUG_SYNC='RESET';
+DROP TABLE unpinned_docs;
+SET cte_max_recursion_depth=DEFAULT;
+SET DEBUG_SYNC='RESET';
+# IVF_AUX_TABLE cursor survives runtime eviction and reloads only for continuation

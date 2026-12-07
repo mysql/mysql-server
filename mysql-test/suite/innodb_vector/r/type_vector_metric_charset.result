@@ -1,0 +1,40 @@
+SET @origin=TO_VECTOR('[0,0]'),@point=TO_VECTOR('[3,4]');
+# Metric tokens and ordinary string literals are resolved during parsing
+SET NAMES utf8mb4;
+SELECT VECTOR_DISTANCE(@origin,@point,EUCLIDEAN)=5 AS token_metric,
+VECTOR_DISTANCE(@origin,@point,'euclidean')=5 AS literal_metric;
+token_metric	literal_metric
+1	1
+SET NAMES latin1;
+SELECT VECTOR_DISTANCE(@origin,@point,'EUCLIDEAN')=5 AS literal_metric;
+literal_metric
+1
+SET NAMES DEFAULT;
+# Runtime expressions and parameter markers are not metric declarations
+SET @metric=CONVERT('EUCLIDEAN' USING utf16);
+SELECT VECTOR_DISTANCE(@origin,@point,@metric);
+ERROR 42000: Invalid metric syntax
+SELECT VECTOR_DISTANCE(@origin,@point,CONVERT('EUCLIDEAN' USING utf16));
+ERROR 42000: Invalid metric syntax
+SELECT VECTOR_DISTANCE(@origin,@point,_ucs2 0x004500550043004C0049004400450041004E);
+ERROR 42000: Invalid metric syntax
+PREPARE metric_query FROM 'SELECT VECTOR_DISTANCE(@origin,@point,?)';
+ERROR 42000: Invalid metric syntax
+# Both token and literal metrics can select an ANN index
+CREATE TABLE charset_metric(id INT PRIMARY KEY,v VECTOR(2) NOT NULL);
+INSERT INTO charset_metric VALUES (1,TO_VECTOR('[0,0]')),
+(2,TO_VECTOR('[1,0]')),(3,TO_VECTOR('[2,0]'));
+INSERT INTO charset_metric(id,v) WITH RECURSIVE seq(n) AS
+(SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+SELECT n,TO_VECTOR('[10,0]') FROM seq;
+CREATE VECTOR INDEX vi ON charset_metric(v) USING IVF_AUX_TABLE(lists=1);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM charset_metric FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@origin,'euclidean') FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+include/assert.inc [A metric string literal matches the ANN index]
+SELECT id FROM charset_metric FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@origin,EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+id
+1
+2
+DROP TABLE charset_metric;
+SET @origin=NULL,@point=NULL,@metric=NULL,@plan=NULL;

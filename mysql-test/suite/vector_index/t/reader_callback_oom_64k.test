@@ -1,0 +1,4 @@
+# Large dense leaves reach scoring from retrieve() when the buffer fills.
+--let $reader_rows=4000
+--let $reader_lists=1
+--source suite/vector_index/include/reader_callback_oom.inc

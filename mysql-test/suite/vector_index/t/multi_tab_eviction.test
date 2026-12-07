@@ -1,0 +1,56 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+--let $restart_parameters= "restart: --debug=+d,vector_mem_mgmt_test"
+--source include/restart_mysqld.inc
+--let $multi_tab_seed_rows=1000
+--source suite/vector_index/include/multi_tab_seed.inc
+# Existing fake budget: total 100, each index 15, each training 30.
+# Use one sample chunk, as in vector_index_memory_basic: the fake charge is
+# per reservation call, whereas release substitutes 30 once for the total.
+CREATE VECTOR INDEX fifth ON multi_tab(w) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+CREATE VECTOR INDEX sixth ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+--let $assert_text= Building sixth index evicts a sibling instead of replacing it
+let $assert_cond=
+  [SELECT loaded_indexes FROM information_schema.innodb_vector_indexes_memory] = 5 AND
+  [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = 0;
+--source include/assert.inc
+--sorted_result
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE table_name='test.multi_tab';
+# Suppress only the raw ANN candidate ID; score ties make that row unstable.
+--disable_result_log
+SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--enable_result_log
+--let $assert_text= Query reloads the oldest index independently
+let $assert_cond=
+  [SELECT loaded_indexes FROM information_schema.innodb_vector_indexes_memory] = 6 AND
+  [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = 0;
+--source include/assert.inc
+CREATE VECTOR INDEX seventh ON multi_tab(v) USING IVF_AUX_TABLE(distance=DOT,lists=4);
+--let $assert_text= Seventh build evicts enough siblings while keeping all descriptors
+let $assert_cond=
+  [SELECT loaded_indexes FROM information_schema.innodb_vector_indexes_memory] = 5 AND
+  [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = 0;
+--source include/assert.inc
+--let $assert_text= Eviction does not remove persisted index identities
+--let $registered_indexes= `SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab'`
+let $assert_cond= "$registered_indexes" = "7";
+--source include/assert.inc
+--source suite/vector_index/include/multi_tab_check_procedure.inc
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP INDEX sixth ON multi_tab;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;
+--let $assert_text= Dropping parent releases every sibling registration
+let $assert_cond=
+  [SELECT loaded_indexes FROM information_schema.innodb_vector_indexes_memory] = 0 AND
+  [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = 0;
+--source include/assert.inc
+--let $restart_parameters= restart:
+--source include/restart_mysqld.inc
+--enable_query_log
+# Do not carry over existing test's concurrent DDL on separate tables: same-table
+# DDL is serialized by MDL, unrelated to the memory manager's independence.

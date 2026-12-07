@@ -1,0 +1,19 @@
+CREATE TABLE distance_operand_rows(id INT PRIMARY KEY);
+INSERT INTO distance_operand_rows VALUES(1),(2),(3),(4),(5);
+SET @short_a=UNHEX('0000803F'),@short_b=UNHEX('00000000'),
+@long_a=REPEAT(UNHEX('0000803F'),4096),
+@long_b=REPEAT(UNHEX('00000000'),4096);
+CREATE TEMPORARY TABLE distance_operand_results AS
+SELECT id,VECTOR_DISTANCE(
+CASE id WHEN 2 THEN @long_a WHEN 4 THEN NULL ELSE @short_a END,
+CASE id WHEN 2 THEN @long_b ELSE @short_b END,'EUCLIDEAN') AS d
+FROM distance_operand_rows ORDER BY id;
+SELECT COUNT(*),
+SUM(d <=> CASE id WHEN 2 THEN 64 WHEN 4 THEN NULL ELSE 1 END) FROM distance_operand_results
+INTO @assert_count_1,@assert_count_2;
+include/assert.inc [Both operand buffers tolerate grow shrink and NULL within one statement]
+DROP TEMPORARY TABLE distance_operand_results;
+DROP TABLE distance_operand_rows;
+SET @short_a=NULL,@short_b=NULL,@long_a=NULL,@long_b=NULL,
+@a=NULL,@b=NULL,@metric=NULL,@answer=NULL;
+# Distance operand storage does not cache values across rows or executions

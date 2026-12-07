@@ -1,0 +1,103 @@
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_binlog_format_row.inc
+--source include/rpl/init_source_replica.inc
+--connection master
+--let $binlog_start=query_get_value(SHOW BINARY LOG STATUS,Position,1)
+--let $binlog_name=query_get_value(SHOW BINARY LOG STATUS,File,1)
+--let $binlog_datadir=`SELECT @@datadir`
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+ vector_search_max_expansion_postings=0;
+--source suite/vector_index/include/multi_tab_seed.inc
+--source suite/vector_index/include/multi_tab_check_procedure.inc
+CREATE VIEW multi_tab_bytes AS SELECT id,x,HEX(v) AS v_bytes,HEX(w) AS w_bytes,y FROM multi_tab;
+--source include/rpl/sync_to_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+ vector_search_max_expansion_postings=0;
+# Fifth index exists only on replica. It must receive normal applier DML too.
+CREATE VECTOR INDEX replica_only ON multi_tab(w) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+--connection master
+SET SESSION binlog_row_image='FULL';
+UPDATE multi_tab SET v=TO_VECTOR('[-7,-8]') WHERE id=1;
+UPDATE multi_tab SET w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE id=2;
+UPDATE multi_tab SET v=TO_VECTOR('[9,8]'),w=TO_VECTOR('[7,6,5,4,3]') WHERE id=3;
+SET SESSION binlog_row_image='MINIMAL';
+UPDATE multi_tab SET y=y+1 WHERE id=4;
+UPDATE multi_tab SET id=3000 WHERE id=5;
+UPDATE multi_tab SET v=NULL WHERE id=6;
+UPDATE multi_tab SET w=NULL WHERE id=7;
+DELETE FROM multi_tab WHERE id=8;
+INSERT INTO multi_tab VALUES(4000,0,TO_VECTOR('[3,4]'),TO_VECTOR('[1,2,3,4,5]'),NULL,0);
+CALL check_multi_tab();
+--source include/rpl/sync_to_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+ vector_search_max_expansion_postings=0;
+CALL check_multi_tab();
+--let $diff_tables=master:multi_tab_bytes,slave:multi_tab_bytes
+--source include/diff_tables.inc
+--connection slave
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+ WHERE table_name='test.multi_tab' AND index_name='replica_only';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @n,@keys FROM
+ (SELECT id FROM multi_tab FORCE INDEX(replica_only) WHERE w IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @en,@ekeys FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+--echo #  Replica-local sibling receives applier PK NULL INSERT DELETE maintenance
+SELECT COUNT(*), MAX(queries) INTO @rpl_metadata_rows, @after_queries
+FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='replica_only';
+--let $assert_text= Replica-local sibling receives applier PK NULL INSERT DELETE maintenance
+let $assert_cond=
+  [SELECT @rpl_metadata_rows] = 1 AND
+  [SELECT @n] = [SELECT @en] AND
+  [SELECT @keys IS NOT NULL AND @ekeys IS NOT NULL] = 1 AND
+  "[SELECT @keys]" = "[SELECT @ekeys]" AND
+  [SELECT @after_queries] > [SELECT @before_queries];
+--source include/assert.inc
+--let $rpl_server_number=2
+--source include/rpl/restart_server.inc
+--connection slave
+--source include/rpl/start_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+ vector_search_max_expansion_postings=0;
+CALL check_multi_tab();
+--connection master
+DROP INDEX tab_v_cos ON multi_tab;
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8);
+--source include/rpl/sync_to_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+ vector_search_max_expansion_postings=0;
+CALL check_multi_tab();
+--echo #  Replicated sibling recreation leaves replica-local sibling intact
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='multi_tab' AND index_type='VECTOR';
+--let $assert_text= Replicated sibling recreation leaves replica-local sibling intact
+--let $assert_cond= [SELECT @rpl_assert_count] = 5
+--source include/assert.inc
+--connection master
+--exec $MYSQL_BINLOG --base64-output=DECODE-ROWS -vv --start-position=$binlog_start $binlog_datadir/$binlog_name > $MYSQLTEST_VARDIR/tmp/multi-tab-rpl-binlog.txt
+--let $assert_text= Auxiliary rows are not emitted as independent binlog events
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/multi-tab-rpl-binlog.txt
+--let $assert_select=Table_map: .*vector_index_
+--let $assert_count=0
+--source include/assert_grep.inc
+DROP VIEW multi_tab_bytes;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;
+--source include/rpl/sync_to_replica.inc
+--echo #  Replicated parent drop removes replicated and replica-local auxiliaries
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text= Replicated parent drop removes replicated and replica-local auxiliaries
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--remove_file $MYSQLTEST_VARDIR/tmp/multi-tab-rpl-binlog.txt
+--source include/rpl/deinit.inc
+--echo Multi-IVF_AUX_TABLE replication, restart and replica-local sibling checks passed.

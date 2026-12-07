@@ -1,0 +1,1 @@
+--innodb-monitor-enable=single_thread_queries

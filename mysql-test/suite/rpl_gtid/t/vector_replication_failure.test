@@ -1,17 +1,43 @@
-# Test support for replication of Cloudsql Vector columns
-# Replication command failure and retries by SQL thread
+# IVF_AUX_TABLE indexes survive replica thread initialization failures.
+# Queued index drops apply after both threads are restarted successfully.
 
 --source include/have_debug.inc
-
+--source suite/vector_index/include/have_ivf_aux_table.inc
 --source include/rpl/init_source_replica.inc
 
 --connection master
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
-SELECT * FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.innodb_tables WHERE name LIKE 'test/vector_index_%'`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+
 
 # Add suppression for expected warnings in slaves error log
 call mtr.add_suppression("Failed during replica I/O thread initialization");
@@ -26,14 +52,11 @@ RESET REPLICA;
 --let $debug_point= simulate_sql_replica_error_on_init
 --source include/add_debug_point.inc
 
---disable_query_log
 --replace_regex /[0-9]{4}/####/
 eval CHANGE REPLICATION SOURCE TO SOURCE_USER='root',
                         SOURCE_CONNECT_RETRY=1,
                         SOURCE_HOST='127.0.0.1',
                         SOURCE_PORT=$SERVER_MYPORT_1;
---enable_query_log
-
 START REPLICA;
 
 #
@@ -43,18 +66,44 @@ START REPLICA;
 
 # Wait for the SQL thread error
 --let $slave_sql_errno= convert_error(ER_REPLICA_FATAL_ERROR)
---let $show_slave_sql_error= 1
+--let $show_slave_sql_error= 0
 --source include/rpl/wait_for_applier_error.inc
 
 # Wait for the I/O thread error
 --let $slave_io_errno= convert_error(ER_REPLICA_FATAL_ERROR)
---let $show_slave_io_error= 1
+--let $show_slave_io_error= 0
 --source include/rpl/wait_for_receiver_error.inc
 
 --connection master
 DROP INDEX vec_index_1 ON test.t1;
+DROP INDEX second_index ON test.t1;
 
 --connection slave
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.innodb_tables WHERE name LIKE 'test/vector_index_%'`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 # Remove debug points
 --let $debug_point= simulate_io_replica_error_on_init
 --source include/remove_debug_point.inc
@@ -64,14 +113,61 @@ DROP INDEX vec_index_1 ON test.t1;
 --source include/rpl/start_replica.inc
 
 --connection master
-SELECT * FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 
 --source include/rpl/sync_to_replica.inc
 # Vector index on test.t1 table is dropped in replica, since the replication thread is fixed after removing debug_points
-SELECT * FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 
 # Cleanup
 --connection master
 DROP TABLE test.t1;
 
+--source include/rpl/sync_to_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
 --source include/rpl/deinit.inc
+--echo Vector replication startup failure and recovery checks passed.

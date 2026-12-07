@@ -1,0 +1,4 @@
+# Small pages reach scoring through the page-finish callback.
+--let $reader_rows=1000
+--let $reader_lists=4
+--source suite/vector_index/include/reader_callback_oom.inc

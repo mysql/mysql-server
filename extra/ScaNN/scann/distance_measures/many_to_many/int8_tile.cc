@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,9 +20,9 @@
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "scann/distance_measures/many_to_many/int8_tile.cc"
-#include "scann/distance_measures/many_to_many/int8_tile.h"
-
 #include "hwy/foreach_target.h"
+
+#include "scann/distance_measures/many_to_many/int8_tile.h"
 #include "hwy/highway.h"
 
 #if HWY_ONCE

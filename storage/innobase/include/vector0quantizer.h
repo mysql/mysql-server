@@ -4,10 +4,9 @@
 /** @file include/vector0quantizer.h
  Quantizing vector(s) */
 
-#ifndef _INCLUDE_VECTOR0QUANTIZER_H_
-#define _INCLUDE_VECTOR0QUANTIZER_H_
+#pragma once
 
-#include "vector0types.h"
+#include "vector0tab_types.h"
 
 #include "absl/types/span.h"
 
@@ -69,11 +68,6 @@ class VectorQuantizer {
   @param[out]   ret               the quantized vector */
   void quantize(ConstVectorSpan src, QuantizedSpan ret);
 
-  /** Dequantize a vector
-  @param[in]    src               the already quantized vector
-  @param[out]   ret               the dequantized vector */
-  void dequantize(const QuantizedVector& src, Vector& ret);
-
   /** Inverse quantize a vector
   @param[in,out]    vector        the vector to be inverse quantized
   @remarks Inverse quantization is usually applied on a query vector,
@@ -82,7 +76,7 @@ class VectorQuantizer {
                QD1 (quantized datapoint) = M (multipliers) * D1 (datapoint)
                ID2 (inverse quantized) = I (inverse multipliers) * D2
                QD1 * ID2 = D1 * D2, since M * I = 1 */
-  void inverse_quantize(VectorSpan& vector) const;
+  void inverse_quantize(VectorSpan &vector) const;
 
  protected:
   /** Validate if the quantizer has been properly configured
@@ -123,5 +117,3 @@ class VectorQuantizer {
 }; /* VectorQuantizer */
 
 } /* namespace ib_vector */
-
-#endif /* _INCLUDE_VECTOR0QUANTIZER_H_ */

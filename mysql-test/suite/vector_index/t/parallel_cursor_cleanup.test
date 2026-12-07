@@ -1,0 +1,67 @@
+# Exercise the TAB-specific parallel contexts through the common ANN cursor.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+CREATE TABLE tab_parallel_cleanup(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO tab_parallel_cleanup WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON tab_parallel_cleanup(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+
+--connect(victim,localhost,root,,test)
+SET SESSION vector_search_parallel=ON,innodb_parallel_read_threads=4,
+ vector_search_probes=8,
+ vector_search_max_neighbors=500,vector_search_max_expansion_postings=1000000;
+SET @q=TO_VECTOR('[10,10,1]');
+--let $victim_id=`SELECT CONNECTION_ID()`
+EXPLAIN FORMAT=JSON INTO @plan SELECT id
+ FROM tab_parallel_cleanup FORCE INDEX(vi) WHERE MOD(id,2)=0
+ ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text=The cancellation fixture uses the ANN access path
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+
+# This existing hook is reached by the caller after creating parallel worker
+# contexts, before waking them. Reaching it proves this is a parallel scan,
+# rather than relying on the suite's randomized parallel-search test mode.
+# A serial fallback does not reach the signal and must not silently pass.
+SET DEBUG_SYNC='parallel_read_wait_for_kill_query SIGNAL tab_parallel_ready WAIT_FOR tab_parallel_continue TIMEOUT 30';
+--send SELECT id FROM tab_parallel_cleanup FORCE INDEX(vi) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR tab_parallel_ready TIMEOUT 30';
+--replace_result $victim_id <connection_id>
+eval KILL QUERY $victim_id;
+SET DEBUG_SYNC='now SIGNAL tab_parallel_continue';
+--connection victim
+--error ER_QUERY_INTERRUPTED
+--reap
+SET DEBUG_SYNC='RESET';
+
+# Check DDL immediately, before another scan could hide stale cursor state by
+# reinitializing it. The victim connection remains open throughout. Leaked TAB
+# model/table handles or worker contexts must not obstruct dropping the index.
+--connection default
+SET SESSION lock_wait_timeout=5;
+DROP INDEX vi ON tab_parallel_cleanup;
+CREATE VECTOR INDEX vi ON tab_parallel_cleanup(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+
+--connection victim
+--let $assert_text=The interrupted connection can perform a fresh parallel ANN scan
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(MOD(id,2)) INTO @hit_count,@unique_count,@odd_sum FROM (SELECT id FROM tab_parallel_cleanup FORCE INDEX(vi) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+let $assert_cond=
+ [SELECT @hit_count] = 10 AND
+ [SELECT @unique_count] = 10 AND
+ [SELECT @odd_sum] = 0;
+--source include/assert.inc
+--disconnect victim
+--connection default
+DROP TABLE tab_parallel_cleanup;
+SET SESSION lock_wait_timeout=DEFAULT;
+SET DEBUG_SYNC='RESET';
+--enable_result_log
+--enable_query_log
+--echo TAB parallel cancellation releases contexts and permits DDL and cursor reuse.

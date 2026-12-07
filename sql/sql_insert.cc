@@ -1174,8 +1174,8 @@ bool Sql_cmd_insert_base::prepare_inner(THD *thd) {
   assert(select_insert ||
          ((first_query_block_table == nullptr ||
            first_query_block_table->is_derived()) &&
-          select->where_cond() == nullptr && select->group_list.elements == 0 &&
-          select->having_cond() == nullptr && !select->has_limit()));
+          select->where_cond() == nullptr && !select->is_grouped() &&
+          select->having_cond() == nullptr && !select->has_limits()));
 
   // Prepare the lists of columns and values in the statement.
   TABLE *insert_table = nullptr;
@@ -3051,7 +3051,10 @@ int Query_result_create::binlog_show_create_table(THD *thd) {
   result = store_create_info(thd, &tmp_table_list, &query, create_info,
                              /* show_database */ true,
                              /* SHOW CREATE TABLE */ false);
-  assert(result == 0); /* store_create_info() always return 0 */
+  // The caller must abort CREATE ... SELECT if its generated CREATE statement
+  // is incomplete. In particular, do not put a partial definition in the
+  // binlog cache and then proceed to insert rows into the table.
+  if (result) return result;
 
   if (mysql_bin_log.is_open()) {
     DEBUG_SYNC(thd, "create_select_before_write_create_event");

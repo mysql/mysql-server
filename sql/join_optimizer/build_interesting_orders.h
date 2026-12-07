@@ -122,14 +122,19 @@ struct ActiveIndexInfo {
   IndexOrderingInfo mvi_range_ordering;
 };
 
-// A spatial index that we can use in a knn query to get an interesting
-// ordering.
-struct SpatialDistanceScanInfo {
+// A spatial or vector index that can supply distance-scan candidates. Spatial
+// scans and bounded ANN share the query payload plumbing; ANN still needs its
+// survivor limit and final exact-distance sort above this access path.
+struct DistanceScanInfo {
   TABLE *table;
   int key_idx;
+  // Spatial distance ordering. ANN leaves this zero: its approximate posting
+  // scores do not establish SQL ordering of the visible base-row distances.
   LogicalOrderings::StateIndex forward_order = 0;
-  // MBR coordinates to be passed to QUICK_RANGE.
-  double coordinates[4];
+  // Statement-arena-owned query payload, stable across candidate copies and
+  // array growth.
+  const unsigned char *query_key = nullptr;
+  unsigned int query_key_length = 0;
 };
 
 // A full-text index that we can use in the query, either for index lookup or
@@ -147,6 +152,9 @@ struct FullTextIndexInfo {
   said state machine, a list of potential sort-ahead orderings,
   and a list of what indexes we can use to scan each table (including
   what orderings they yield, if they are interesting).
+
+  May report an SQL error and leave partially built output. The caller must
+  check THD::is_error() before using any of the results.
  */
 void BuildInterestingOrders(
     THD *thd, JoinHypergraph *graph, Query_block *query_block,
@@ -154,7 +162,7 @@ void BuildInterestingOrders(
     Mem_root_array<SortAheadOrdering> *sort_ahead_orderings,
     int *order_by_ordering_idx, int *group_by_ordering_idx,
     int *distinct_ordering_idx, Mem_root_array<ActiveIndexInfo> *active_indexes,
-    Mem_root_array<SpatialDistanceScanInfo> *spatial_indexes,
+    Mem_root_array<DistanceScanInfo> *distance_indexes,
     Mem_root_array<FullTextIndexInfo> *fulltext_searches);
 
 // Build an ORDER * that we can give to Filesort. It is only suitable for

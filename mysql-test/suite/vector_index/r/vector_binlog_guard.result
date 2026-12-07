@@ -1,0 +1,11 @@
+include/assert.inc [Statement and MIXED mutations update the intended base rows]
+include/assert.inc [Rollback restores every base row after vector and primary-key mutations]
+include/assert.inc [Rollback preserves vector storage consistency in both formats]
+include/assert.inc [Statement and MIXED mutations update the intended base rows]
+include/assert.inc [Rollback restores every base row after vector and primary-key mutations]
+include/assert.inc [Rollback preserves vector storage consistency in both formats]
+include/assert.inc [Row logging permits scalar vector primary-key delete and insert mutations]
+include/assert.inc [Both base and vector storage remain structurally consistent]
+include/assert_grep.inc [Only the six successful row-logged mutations have base table map events]
+include/assert_grep.inc [Auxiliary vector tables are not binlogged independently]
+Vector index binlog guard and row events verified

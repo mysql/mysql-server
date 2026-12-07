@@ -1,0 +1,6 @@
+--let $assert_text=Logical DD is the sole source of effective vector configuration
+--let $assert_cond=`SELECT COUNT(*)=1 AND SUM(i.type='VECTOR')=1 AND SUM(i.algorithm='IVF_AUX_TABLE')=1 AND SUM(GET_DD_PROPERTY_KEY_VALUE(i.options,'distance')='EUCLIDEAN')=1 AND SUM(i.options REGEXP '(^|;)metric=')=0 AND SUM(GET_DD_PROPERTY_KEY_VALUE(i.options,'encoding') ='SQ8')=1 AND SUM(GET_DD_PROPERTY_KEY_VALUE(i.options,'lists')=$trained_lists)=1 AND SUM(GET_DD_PROPERTY_KEY_VALUE(i.se_private_data,'vector_metadata_version')='1')=1 AND SUM(i.se_private_data REGEXP '(^|;)(vector_index|vector_algorithm|vector_distance|vector_lists|vector_encode)=')=0 FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name='test' AND t.name='dd_options_tab' AND i.name='vi'`
+--source include/assert.inc
+--let $assert_text=IVF_AUX_TABLE private JSON contains no logical options or search defaults
+--let $assert_cond=`SELECT COUNT(*)=1 FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name='test' AND t.name='dd_options_tab' AND i.name='vi' AND GET_DD_PROPERTY_KEY_VALUE(i.se_private_data,'ivf_aux_table_config') NOT REGEXP '"(index_type|distance_measure|num_partitions|vector_dimensions|num_neighbors|num_query_partitions|num_search_tlp)"'`
+--source include/assert.inc

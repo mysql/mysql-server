@@ -1,0 +1,40 @@
+CREATE TABLE t_tab_badpk(id INT, v VECTOR(3)) ENGINE=InnoDB;
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+CREATE TABLE t_tab_badpk(id VARBINARY(8) PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+CREATE TABLE t_tab_badpk(id BIT(8) PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+CREATE TABLE t_tab_badpk(id VARCHAR(3001) CHARACTER SET latin1 PRIMARY KEY,
+v VECTOR(3)) ENGINE=InnoDB;
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t_tab_ddl(id INT PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t_tab_ddl
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']'))
+FROM seq;
+SET SESSION debug='+d,vector_tab_prepare_fail';
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+SET SESSION debug='-d,vector_tab_prepare_fail';
+include/assert.inc [Failed prepare leaves no logical index]
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+RENAME TABLE t_tab_ddl TO t_tab_renamed;
+UPDATE t_tab_renamed SET v=TO_VECTOR('[3,2,1]') WHERE id=16;
+include/assert.inc [Same-schema rename refreshes IVF_AUX_TABLE runtime names]
+RENAME TABLE t_tab_renamed TO t_tab_ddl;
+CREATE DATABASE vector_tab_rename_target;
+RENAME TABLE t_tab_ddl TO vector_tab_rename_target.t_tab_ddl;
+DROP DATABASE vector_tab_rename_target;
+TRUNCATE TABLE t_tab_ddl;
+CREATE VECTOR INDEX vi2 ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+UPDATE t_tab_ddl SET v=TO_VECTOR('[9,8,7]') WHERE id=17;
+include/assert.inc [Second index preserves the existing index]
+DROP INDEX vi ON t_tab_ddl;
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+DROP TABLE t_tab_ddl;
+# Failed preparation, second-index creation and DROP/recreate complete

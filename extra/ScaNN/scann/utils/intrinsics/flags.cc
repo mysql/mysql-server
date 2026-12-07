@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -14,7 +15,10 @@
 
 #include "scann/utils/intrinsics/flags.h"
 
+#if defined(__linux__)
 #include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "hwy/highway.h"
 #include "hwy/targets.h"
@@ -59,7 +63,7 @@ bool should_use_amx = should_use_avx512_vnni &&
                       port::TestCPUFeature(port::AMX_TILE);
 
 bool TryEnableAmx() {
-#ifdef __x86_64__
+#if defined(__x86_64__) && defined(__linux__)
 
   constexpr int ARCH_REQ_XCOMP_PERM = 0x1023;
   constexpr int XFEATURE_XTILEDATA = 18;

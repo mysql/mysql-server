@@ -4,11 +4,11 @@
 /** @file vector/vector0quantizer.cc
  Quantizing vector(s) */
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cmath>
 
-#include <vector0types.h>
+#include "vector0tab_types.h"
 /* Chose to use KMeans's quantization API here for a few reasons:
      1. the VectorQuantizer interface does not have namespace polution
      2. the KMeans's implementation has rich features and has been fine tuned
@@ -57,22 +57,16 @@ void VectorQuantizer::quantize(ConstVectorSpan src, QuantizedSpan ret) {
   ut_a(is_configured());
 
   switch (m_type) {
-  case IndexType::TREE_SQ :
-    quantize_scalar_int8(src, ret);
-    break;
-  default :
-    ut_a(false);
-    break;
+    case IndexType::TREE_SQ:
+      quantize_scalar_int8(src, ret);
+      break;
+    default:
+      ut_a(false);
+      break;
   }
 }
 
-/** Dequantize a vector
-@param[in]      src               the already quantized vector
-@param[out]     ret               the dequantized vector */
-void VectorQuantizer::dequantize(const QuantizedVector& src, Vector& ret) {
-}
-
-void VectorQuantizer::inverse_quantize(VectorSpan& vector) const {
+void VectorQuantizer::inverse_quantize(VectorSpan &vector) const {
   ut_a(m_dim == vector.size());
   ut_a(is_configured());
   for (size_t i = 0; i < m_dim; i++) {
@@ -82,12 +76,12 @@ void VectorQuantizer::inverse_quantize(VectorSpan& vector) const {
 
 /** Validate if the quantizer has been properly configured
 @return true if necessary configurations are in place for quantization */
-bool VectorQuantizer::is_configured() const{
+bool VectorQuantizer::is_configured() const {
   switch (m_type) {
-  case IndexType::TREE_SQ :
-    return !m_multipliers.empty() && !m_inv_multipliers.empty();
-  default :
-    return true;
+    case IndexType::TREE_SQ:
+      return !m_multipliers.empty() && !m_inv_multipliers.empty();
+    default:
+      return true;
   }
 }
 
@@ -140,9 +134,8 @@ bool VectorQuantizer::multipliers_match_test() {
 @param[out]     ret               the quantized vector */
 void VectorQuantizer::quantize_scalar_int8(ConstVectorSpan src,
                                            QuantizedSpan ret) {
-  kmeans_wrapper::ScalarQuantizeFloatDatapoint(src.data(), m_dim,
-                                              m_multipliers.data(), ret.data());
+  kmeans_wrapper::ScalarQuantizeFloatDatapoint(
+      src.data(), m_dim, m_multipliers.data(), ret.data());
 }
 
 } /* namespace ib_vector */
-

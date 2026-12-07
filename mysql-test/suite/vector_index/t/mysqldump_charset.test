@@ -1,0 +1,26 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET NAMES utf8mb4;
+CREATE DATABASE vector_dump_charset;
+CREATE TABLE vector_dump_charset.`café``x`
+ (id INT PRIMARY KEY, v VECTOR(1) NOT NULL);
+INSERT INTO vector_dump_charset.`café``x` WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',IF(i=1,0,1000+i),']')) FROM seq;
+CREATE VECTOR INDEX `vié` ON vector_dump_charset.`café``x`(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+
+--echo # latin1 dump identifiers and UTF-8 SHOW CREATE definitions must agree
+--exec $MYSQL_DUMP --default-character-set=latin1 --set-gtid-purged=OFF --skip-comments --hex-blob vector_dump_charset > $MYSQLTEST_VARDIR/tmp/vector_dump_charset.sql
+DROP DATABASE vector_dump_charset;
+CREATE DATABASE vector_dump_charset;
+--exec $MYSQL vector_dump_charset < $MYSQLTEST_VARDIR/tmp/vector_dump_charset.sql
+SELECT COUNT(*) AS restored_rows FROM vector_dump_charset.`café``x`;
+SELECT index_name,index_type FROM information_schema.statistics
+ WHERE table_schema='vector_dump_charset' AND index_name='vié';
+SET SESSION vector_search_probes=4;
+SELECT id FROM vector_dump_charset.`café``x` FORCE INDEX(`vié`)
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+DROP DATABASE vector_dump_charset;
+SET SESSION vector_search_probes=DEFAULT;
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_dump_charset.sql

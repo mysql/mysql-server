@@ -86,6 +86,11 @@ class Loader {
   @return DB_SUCCESS or error code. */
   [[nodiscard]] dberr_t build_all() noexcept;
 
+  /** Whether the shared scan created any index builders. */
+  [[nodiscard]] bool has_builders() const noexcept {
+    return !m_builders.empty();
+  }
+
   /** Add a task to the task queue.
   @param[in] task               Task to add. */
   void add_task(Task task) noexcept;

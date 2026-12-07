@@ -88,7 +88,7 @@ namespace jdv {
     return true;
   }
 
-  if (sl->has_limit()) {
+  if (sl->has_limits()) {  // Query block has OFFSET and/or LIMIT
     my_error(ER_JDV_INVALID_DEFINITION_LIMIT_NOT_SUPPORTED, MYF(0),
              object_name);
     return true;

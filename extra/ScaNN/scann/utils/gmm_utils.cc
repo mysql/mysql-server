@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -1048,7 +1049,10 @@ bool IsStdIota(ConstSpan<DatapointIndex> indices) {
 
 }  // namespace
 
-__attribute__((no_sanitize("float-divide-by-zero"))) SCANN_OUTLINE Status
+#if !defined(_MSC_VER) || defined(__clang__)
+__attribute__((no_sanitize("float-divide-by-zero")))
+#endif
+ SCANN_OUTLINE Status
 GmmUtils::ComputeKmeansClustering(
     const DatasetView& dataset, const int32_t num_clusters,
     DenseDataset<double>* final_centers,
@@ -1064,7 +1068,10 @@ GmmUtils::ComputeKmeansClustering(
                                  kmeans_opts);
 }
 
-__attribute__((no_sanitize("float-divide-by-zero"))) SCANN_OUTLINE Status
+#if !defined(_MSC_VER) || defined(__clang__)
+__attribute__((no_sanitize("float-divide-by-zero")))
+#endif
+ SCANN_OUTLINE Status
 GmmUtils::ComputeKmeansClustering(
     GmmUtilsImplInterface* impl, const int32_t num_clusters,
     DenseDataset<double>* final_centers,

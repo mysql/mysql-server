@@ -45,7 +45,7 @@ class RTree_inserter;
 
 /** Context for copying cluster index row for the index to being created. Moved
  * from .cc file to this .h file.
-*/
+ */
 struct Copy_ctx {
   /** Constructor.
   @param[in] row                Row to copy.
@@ -307,6 +307,12 @@ struct Builder {
 
   using Allocator = ut::allocator<Thread_ctx *>;
   using Thread_ctxs = std::vector<Thread_ctx *, Allocator>;
+
+  /** Allocate per-worker conversion state. The returned context owns
+  key_buffer; on failure the caller retains and deletes the buffer. Called
+  once per scan worker, not once per source row. */
+  [[nodiscard]] virtual Thread_ctx *create_thread_context(
+      size_t id, Key_sort_buffer *key_buffer) noexcept;
 
   /** Create the tasks to merge Sort the file before we load the file into
   the Btree index.

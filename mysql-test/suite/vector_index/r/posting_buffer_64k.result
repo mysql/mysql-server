@@ -1,0 +1,27 @@
+SET SESSION cte_max_recursion_depth=5000;
+SET SESSION vector_search_probes=1;
+SET SESSION vector_search_max_neighbors=4000;
+SET SESSION vector_search_max_expansion_postings=0;
+CREATE TABLE posting_buffer (id INT PRIMARY KEY, v VECTOR(1) NOT NULL)
+ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO posting_buffer
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000)
+SELECT i, TO_VECTOR(CONCAT('[',i/4000,']')) FROM n;
+CREATE VECTOR INDEX vi ON posting_buffer(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+SET @q=TO_VECTOR('[0]');
+# Serial scan processes all bufferfuls in each page
+SET SESSION vector_search_parallel=OFF;
+SELECT COUNT(*) AS found FROM
+(SELECT id FROM posting_buffer FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 4000 ROWS ONLY) AS neighbors;
+found
+4000
+# Parallel scan uses the same bounded posting buffer
+SET SESSION vector_search_parallel=ON;
+SELECT COUNT(*) AS found FROM
+(SELECT id FROM posting_buffer FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 4000 ROWS ONLY) AS neighbors;
+found
+4000
+DROP TABLE posting_buffer;

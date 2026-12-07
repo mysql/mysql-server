@@ -1,25 +1,27 @@
 // Copyright (c) 2026, Oracle and/or its affiliates.
 // Copyright 2026 Google LLC
 
-/** @file include/kmeans0persist.h
+/** @file include/vector0persist.h
  Interface definition for KMeans index persistence */
 
-#ifndef _INCLUDE_VECTOR0PERSIST_H_
-#define _INCLUDE_VECTOR0PERSIST_H_
+#pragma once
 
 #include <memory>
 
-#include "vector0types.h"
+#include "vector0tab_types.h"
 
 #include <db0err.h>
 #include <que0que.h>
 
 namespace ib_vector {
 
-class VectorIndex;
+class KMeansIndex;
 
 /** Type of persistence */
-enum class PersistType { SIMPLE, PAGED, };
+enum class PersistType {
+  SIMPLE,
+  PAGED,
+};
 
 /** Interface for KMeans index persistence.
 This class defines the interface for persist related APIs.
@@ -39,10 +41,10 @@ class VectorPersist {
   // Disable copy/move since the persist configurations can be quite dynamic,
   // therefore only meaningful during the exact moment when persitence happens.
   // Moving & copying expose risks of stale data/configurations.
-  VectorPersist(const VectorPersist&&) = delete;
-  VectorPersist(const VectorPersist&) = delete;
-  VectorPersist& operator = (VectorPersist&) = delete;
-  VectorPersist& operator = (VectorPersist&&) = delete;
+  VectorPersist(const VectorPersist &&) = delete;
+  VectorPersist(const VectorPersist &) = delete;
+  VectorPersist &operator=(VectorPersist &) = delete;
+  VectorPersist &operator=(VectorPersist &&) = delete;
 
   /** Persist the index
   @return DB_SUCCESS or error code */
@@ -62,26 +64,22 @@ class VectorPersist {
            of the creation steps can take quite amount of time (such as
            training, building, reloading, etc).
 
-           With option 2), the return object is KMeans native. Making it strongly
-           typed hinders us in
-               a. keeping track of different KMeans indexes (vary based on cfg)
-               b. introducing name conflicts between some KMeans library dependencies and mysql
-           Therefore, returning (void*) is picked as an easy alternative. */
-  virtual std::pair<dberr_t, void*> load() = 0;
-
-  /** Sync up with the mutation on vector data (of base table)
-  @param[in]    thr             query thread that mutates the base table
-  @return DB_SUCCESS or error code */
-  virtual dberr_t sync_mutation(que_thr_t* thr) = 0;
+           With option 2), the return object is KMeans native. Making it
+  strongly typed hinders us in a. keeping track of different KMeans indexes
+  (vary based on cfg) b. introducing name conflicts between some KMeans library
+  dependencies and mysql Therefore, returning (void*) is picked as an easy
+  alternative. */
+  virtual std::pair<dberr_t, void *> load() = 0;
 
   /** Factory method to create a Persister object
-  @param[in]    type            persistence type, which decides the ipml
+  @tparam T                    persistence type selecting the implementation
+  @tparam Args                 types of implementation-specific arguments
   @param[in]    index           the index to be persisted
   @param[in]    args            implementation specific arguments
-  @return A base pointer pointing to a concrete object based on type */
-  template<PersistType T, typename... Args>
-  static std::shared_ptr<VectorPersist>
-  create(VectorIndex* index, Args... args);
+  @return a persister for the selected type, or nullptr if unsupported */
+  template <PersistType T, typename... Args>
+  static std::shared_ptr<VectorPersist> create(KMeansIndex *index,
+                                               Args... args);
 
   /** Check if persistence is avaiable for a certain index type
   @param[in]    type            type of the index
@@ -89,7 +87,7 @@ class VectorPersist {
   static bool persistable(IndexType type) {
     bool persistable = false;
     switch (type) {
-      case IndexType::TREE_SQ :
+      case IndexType::TREE_SQ:
         persistable = true;
         break;
       default:
@@ -100,5 +98,3 @@ class VectorPersist {
 };
 
 } /* namespace ib_vector */
-
-#endif /* _INCLUDE_VECTOR0PERSIST_H_ */

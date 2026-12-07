@@ -1,346 +1,393 @@
 # Copyright 2026 Google LLC
-
---source include/elide_costs.inc
---source include/have_debug.inc
-use test;
-
-# reset status for KNN fallback counters
-flush status;
-
---let $table_name=t1
---let $dimensions=3
---let $rows=1000
---let $deterministic=1
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
---echo Initial Data inserted
-
---echo # verify fallback to KNN before index is created
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT i, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') app FROM t1 ORDER BY app LIMIT 10;
-SELECT i, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') app FROM t1 ORDER BY app LIMIT 10;
-SELECT i, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 WHERE i BETWEEN 3 and 6 LIMIT 10;
-
---echo # create vector index
-create vector index vec_index on t1(j) distance_measure=l2_squared;
-
---echo # KNN fallback warning in the event of ANN failure from the storage layer
-SET SESSION debug='+d,vector_index_unusable';
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
-SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
-# TODO: this does not push a warning
---replace_regex $elide_costs_and_time_and_row_estimate
-explain analyze SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-SET SESSION debug='-d,vector_index_unusable';
-
-# test bad query vector
---error ER_VECTOR_QUERY_DIMENSION_MISMATCH
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60]'), 'distance_measure=l2_squared') LIMIT 10;
-
-SELECT i, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') dist1, APPROX_DISTANCE(j, string_to_vector('[10, 60,1000]'), 'distance_measure=l2_squared') dist2  FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 10,60]'), 'distance_measure=l2_squared') LIMIT 2;
-
---echo # missing limit (using outer limit to prevent long results)
-SELECT * FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared')) as sub LIMIT 10;
---replace_regex $elide_costs_and_time_and_row_estimate
-explain analyze SELECT * FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared')) as sub LIMIT 10;
-
---echo # too large limit (using outer limit to prevent long results)
-SELECT * FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10001) as sub LIMIT 10;
-
-show global status like '%cloudsql_vector_knn_fallback%';
-
---echo # verify NEAREST TO no longer works
--- error ER_PARSE_ERROR
-explain format=tree SELECT i FROM t1 WHERE NEAREST(j) TO (string_to_vector('[60,60,60]'), 'distance_measure=l2_squared');
-
---echo # verify num_neighbors is not supported
--- error ER_INVALID_OPTION_KEY
-SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'num_neighbors=2,distance_measure=l2_squared') FROM t1 LIMIT 10;
-
--- echo "Positive test cases"
-
--- echo "Verify distance measure is required"
---error ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT
-explain format=tree SELECT i,
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist,
-       APPROX_DISTANCE(j, string_to_vector('[60, 60,60]')) approx_dist FROM t1 LIMIT 10;
-
---error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i,
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist,
-       APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'num_leaves_to_search=10') approx_dist FROM t1 LIMIT 10;
-
-# explain SELECT list
---replace_regex $elide_costs
-explain format=tree SELECT i,
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist,
-       APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'num_leaves_to_search=10, distance_measure=l2_squared') approx_dist FROM t1 LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i,
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist,
-       APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'num_leaves_to_search=10, DISTANCE_MEASURE=l2_squared') approx_dist FROM t1 LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i,
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist,
-       APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'num_leaves_to_search=10, DISTANCE_MEASURE=L2_SQUARED') approx_dist FROM t1 LIMIT 10;
-
---echo "Verify ANN with different distance measures falls back to KNN"
---replace_regex $elide_costs
-explain format=tree SELECT i,
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist,
-       APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=cosine') approx_dist FROM t1 LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 LIMIT 10;
-
-# WHERE condition
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 15 LIMIT 10;
-
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 15 LIMIT 10;
-
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 15 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 LIMIT 10;
-
-# ORDER BY clause
---replace_regex $elide_costs
-explain format=tree SELECT i, vector_to_string(j),
-       vector_distance(j, string_to_vector('[60, 60,60]')) dist FROM t1
-ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 WHERE i < 60 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 WHERE i = 59 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 20;
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 2;
-
---echo "other column in order by"
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared'), i LIMIT 10;
-
---echo "other column in order by with DESC"
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared'), i DESC LIMIT 10;
-
---echo "DESC order by"
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') DESC LIMIT 10;
-
-# aggregations
---replace_regex $elide_costs
-explain format=tree SELECT i % 10 as remainder, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY remainder, j LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i % 10 as remainder, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY remainder, j LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT i % 10 as remainder, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY remainder, j ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i % 10 as remainder, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY remainder, j ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT i, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY i LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT i, APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY i LIMIT 10;
-
---replace_regex $elide_costs
-explain format=tree SELECT COUNT(*), APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY i, j LIMIT 10;
---replace_regex $elide_costs
-explain format=tree SELECT COUNT(*), APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY i, j LIMIT 10;
-
---echo "select list and order by, same ANN search"
---replace_regex $elide_costs
-explain format=tree SELECT  APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "select list and order by, different ANN search"
---replace_regex $elide_costs
-explain format=tree SELECT  APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[900,900,900]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "select list and where, same ANN search"
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT  APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 LIMIT 10;
-
---echo "select list, where, and order by, same ANN search"
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT  APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "where and order by, same ANN search"
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "where and order by, different ANN search (seems like where takes precendence)"
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 ORDER BY APPROX_DISTANCE(j, string_to_vector('[160, 160,160]'), 'distance_measure=l2_squared') LIMIT 10;
-
---let $table_name=t2
---let $dimensions=3
---let $rows=1000
---let $deterministic=1
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
---echo Initial Data inserted
-
---echo # create vector index
-create vector index vec_index2 on t2(j) distance_measure=l2_squared;
-
---echo "order by with join"
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1, t2 where t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1, t2 where t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "order by with join"
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1 INNER JOIN t2 on t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1 INNER JOIN t2 on t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "order by with join"
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1 LEFT OUTER JOIN t2 ON t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "order by with join"
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1 RIGHT JOIN t2 ON t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree select t1.i, t2.i from t1 RIGHT JOIN t2 ON t1.i = t2.i ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
-
---echo "join on ANN condition"
---error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree select t1.i, t2.i from t1 INNER JOIN t2 ON APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') = APPROX_DISTANCE(t2.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "selecting ANN with join"
---replace_regex $elide_costs
-explain format=tree select APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared'), APPROX_DISTANCE(t2.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') from t1 INNER JOIN t2 ON t1.i = t2.i LIMIT 10;
-
---echo "Equality on primary key"
---replace_regex $elide_costs
-explain format=tree select APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') from t1  WHERE t1.i = 1 LIMIT 10;
-select APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') from t1  WHERE t1.i = 1 LIMIT 10;
---replace_regex $elide_costs
-explain format=tree select vector_to_string(t1.j) from t1  WHERE t1.i = 1 ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-select vector_to_string(t1.j) from t1  WHERE t1.i = 1 ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
---replace_regex $elide_costs
-explain format=tree select APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') from t1  WHERE t1.i = 1 ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-select APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') from t1  WHERE t1.i = 1 ORDER BY APPROX_DISTANCE(t1.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo "join with where clause"
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree select t1.i, t2.i from t1, t2 where APPROX_DISTANCE(t2.j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') > 0 LIMIT 10;
-
---echo "subquery with order by"
---replace_regex $elide_costs
-explain format=tree SELECT * FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 5) as t;
-
-
---replace_regex $elide_costs
-explain format=tree SELECT (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 1) as sub1, (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 10,60]'), 'distance_measure=l2_squared') LIMIT 1) as sub2 FROM t1;
---replace_regex $elide_costs
-explain format=tree SELECT * FROM (SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10) as t LIMIT 5;
-
---echo "query with second table as query vector (not supported)"
---error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT *
-FROM t1 AS q, LATERAL (
-    SELECT *, approx_distance(t2.j, q.j, 'distance_measure=l2_squared') AS dist
-FROM t2
-WHERE t2.i != 4
-LIMIT 2) as dist;
-
---echo "subquery with select list"
---replace_regex $elide_costs
-explain format=tree SELECT * FROM (SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 LIMIT 10) as t;
---replace_regex $elide_costs
-explain format=tree SELECT ((SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 LIMIT 1));
---echo "subquery with where condition"
-
--- error ER_UNABLE_TO_EXECUTE_ANN
-SELECT * FROM (SELECT i FROM t1 where APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 LIMIT 10) as t LIMIT 10;
-
--- error ER_UNABLE_TO_EXECUTE_ANN
-SELECT (SELECT i FROM t1 where APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 LIMIT 1);
-
---error ER_UNABLE_TO_EXECUTE_ANN
-CREATE TABLE t3 as SELECT * FROM t1 WHERE i < 60 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-
--- echo "Negative test cases"
-
---echo # KNN fallback warning in the event of ANN failure from the storage layer
-SET SESSION debug='+d,vector_index_unusable';
---replace_regex $elide_costs
-explain format=tree SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
-SET SESSION debug='-d,vector_index_unusable';
-
-# HAVING condition
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i, j FROM t1 GROUP BY i HAVING APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 LIMIT 10;
-
-# GROUP BY list
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 10;
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT sum(t2.i), t2.j, approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') as app from t2, t1 GROUP BY t2.j, app LIMIT 4;
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') FROM t1 GROUP BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') + APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 10;
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT sum(t2.i), t2.j, ceil(approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')) as app from t2, t1 GROUP BY t2.j, app LIMIT 4;
-
-
-# Non-select statement
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 2;
-
-# Non-column first argument
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(string_to_vector('[60, 60,60]'), string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 2;
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(string_to_vector('[60, 60,60]'), j, 'distance_measure=l2_squared') LIMIT 2;
-
-# Non-vector type first argument
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(i, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') LIMIT 2;
-
-# Wrong vector dimensions
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60]'), 'distance_measure=l2_squared') LIMIT 2;
+# Common SQL query-shape coverage. Plan assertions are paired with execution
+# and backend query counters: EXPLAIN alone does not establish actual ANN use.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $syntax_hypergraph= `SELECT FIND_IN_SET('hypergraph_optimizer=on',@@optimizer_switch)>0`
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[60,60,60]');
+CREATE TABLE t1(i INT PRIMARY KEY,j VECTOR(3));
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+
+# No index
+--let $shape_label=No index
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 WHERE j IS NOT NULL ORDER BY d,i FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+--let $assert_text=Exact search identifies the nearest pair and reports original float distances
+SELECT COUNT(*),SUM(i),SUM(d)
+INTO @nearest_rows,@nearest_id_sum,@nearest_distance_sum
+FROM (SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') d FROM t1 ORDER BY d,i FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @nearest_rows] = 3 AND [SELECT @nearest_id_sum] = 177 AND
+  [SELECT ABS(@nearest_distance_sum-(SQRT(2)+2*SQRT(5)))<1e-10] = 1;
+--source include/assert.inc
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ANALYZE TABLE t1;
+
+# Eligible ANN
+--let $shape_label=Eligible ANN
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Nullable rows need exact fallback
+--let $shape_label=Nullable rows need exact fallback
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Explicit index exclusion
+--let $shape_label=Explicit index exclusion
+--let $shape_query=SELECT i FROM t1 IGNORE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Omitting the metric gives the same plan as specifying EUCLIDEAN
+EXPLAIN FORMAT=JSON INTO @explicit_plan SELECT i FROM t1 WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+EXPLAIN FORMAT=JSON INTO @omitted_plan SELECT i FROM t1 WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text=Omitted and explicit metrics choose the same ANN access
+let $assert_cond=
+  [SELECT JSON_SEARCH(@omitted_plan,"one","index_distance_scan") IS NOT NULL] =
+  [SELECT JSON_SEARCH(@explicit_plan,"one","index_distance_scan") IS NOT NULL];
+--source include/assert.inc
+--let $assert_text=Omitting the metric gives the same plan as specifying EUCLIDEAN
+let $assert_cond=
+  [SELECT JSON_EXTRACT(@omitted_plan,"$.query_plan") = JSON_EXTRACT(@explicit_plan,"$.query_plan")] = 1;
+--source include/assert.inc
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+--disable_result_log
+SELECT i FROM t1 WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--enable_result_log
+--let $assert_text=Omitted metric executes the planned access
+let $assert_cond=
+  [SELECT COALESCE(SUM(queries),0)>@shape_before FROM information_schema.innodb_vector_indexes] =
+  [SELECT JSON_SEARCH(@omitted_plan,"one","index_distance_scan") IS NOT NULL];
+--source include/assert.inc
+
+# Metric mismatch uses exact cosine
+--let $shape_label=Metric mismatch uses exact cosine
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'COSINE') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Metric alias and case
+--let $shape_label=Metric alias and case
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'eUcLiDeAn') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Field may be second argument
+--let $shape_label=Field may be second argument
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(@q,j,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Only a SELECT expression
+--let $shape_label=Only a SELECT expression
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# PK range without distance ordering
+--let $shape_label=PK range without distance ordering
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 WHERE i BETWEEN 3 AND 6 FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Unbounded SQL uses ordinary base-table access, never an exact IVF_AUX_TABLE mode.
+--let $shape_label=Unbounded IVF_AUX_TABLE query uses base-table access
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN')
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+--let $shape_label=Unlimited LIMIT sentinel uses base-table access
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 18446744073709551615 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+--let $shape_label=Large finite LIMIT remains legal
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10001 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Different SELECT and ORDER expressions
+--let $shape_label=Different SELECT and ORDER expressions
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d,VECTOR_DISTANCE(j,STRING_TO_VECTOR('[10,60,1000]'),'EUCLIDEAN') AS other_d FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[60,10,60]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 2 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Distance predicate without ordering
+--let $shape_label=Distance predicate without ordering
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 WHERE VECTOR_DISTANCE(j,@q,'EUCLIDEAN')<15 FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Distance predicate and ordering
+--let $shape_label=Distance predicate and ordering
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL AND VECTOR_DISTANCE(j,@q,'EUCLIDEAN')<15 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Different predicate and ORDER distances
+--let $shape_label=Different predicate and ORDER distances
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL AND VECTOR_DISTANCE(j,@q,'EUCLIDEAN')<15 ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[160,160,160]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 2 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# PK range with distance ordering
+--let $shape_label=PK range with distance ordering
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL AND i<60 ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Primary key equality
+--let $shape_label=Primary key equality
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 WHERE i=1 ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Additional tie key ,i
+--let $shape_label=Additional tie key ,i
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Additional tie key ,i DESC
+--let $shape_label=Additional tie key ,i DESC
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN'),i DESC FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Descending distance
+--let $shape_label=Descending distance
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') DESC FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# OFFSET requires exact fallback
+--let $shape_label=OFFSET requires exact fallback
+--let $shape_query=SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') OFFSET 2 ROWS FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# DISTINCT requires exact fallback
+--let $shape_label=DISTINCT requires exact fallback
+--let $shape_query=SELECT DISTINCT VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Grouping primary key
+--let $shape_label=Grouping primary key
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 WHERE j IS NOT NULL GROUP BY i ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Grouping distance
+--let $shape_label=Grouping distance
+--let $shape_query=SELECT VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d,COUNT(*) FROM t1 WHERE j IS NOT NULL GROUP BY d ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# HAVING distance
+--let $shape_label=HAVING distance
+--let $shape_query=SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 WHERE j IS NOT NULL GROUP BY i HAVING d<10 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Aggregate distance expression
+--let $shape_label=Aggregate distance expression
+--let $shape_query=SELECT SUM(i),CEIL(VECTOR_DISTANCE(j,@q,'EUCLIDEAN')) AS d FROM t1 WHERE j IS NOT NULL GROUP BY d ORDER BY d FETCH APPROXIMATE FIRST 4 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Window function
+--let $shape_label=Window function
+--let $shape_query=SELECT i,ROW_NUMBER() OVER (ORDER BY i) AS rn FROM t1 WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+CREATE TABLE t2(i INT PRIMARY KEY,j VECTOR(3));
+INSERT INTO t2 SELECT * FROM t1;
+CREATE VECTOR INDEX vec_index2 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+
+# INNER JOIN
+--let $shape_label=INNER JOIN
+--let $shape_query=SELECT t1.i AS a,t2.i AS b FROM t1 FORCE INDEX(vec_index) INNER JOIN t2 ON t1.i=t2.i WHERE t1.j IS NOT NULL ORDER BY VECTOR_DISTANCE(t1.j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# LEFT JOIN
+--let $shape_label=LEFT JOIN
+--let $shape_query=SELECT t1.i AS a,t2.i AS b FROM t1 FORCE INDEX(vec_index) LEFT JOIN t2 ON t1.i=t2.i WHERE t1.j IS NOT NULL ORDER BY VECTOR_DISTANCE(t1.j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+# Google's original scenario requires ANN on the preserved side. Both
+# optimizers must retain that capability, not merely return ordinary rows.
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# RIGHT JOIN
+--let $shape_label=RIGHT JOIN
+--let $shape_query=SELECT t1.i AS a,t2.i AS b FROM t1 RIGHT JOIN t2 ON t1.i=t2.i WHERE t1.j IS NOT NULL ORDER BY VECTOR_DISTANCE(t1.j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Comma join
+# As in the explicit INNER JOIN above, reject nullable vector values so the
+# ordinary SQL NULL-first ordering does not require exact fallback.
+--let $shape_label=Comma join
+--let $shape_query=SELECT t1.i AS a,t2.i AS b FROM t1 FORCE INDEX(vec_index),t2 WHERE t1.i=t2.i AND t1.j IS NOT NULL ORDER BY VECTOR_DISTANCE(t1.j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Distance join condition
+--let $shape_label=Distance join condition
+--let $shape_query=SELECT t1.i AS a,t2.i AS b FROM t1 INNER JOIN t2 ON VECTOR_DISTANCE(t1.j,@q,'EUCLIDEAN')=VECTOR_DISTANCE(t2.j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Distance SELECT expressions in join
+--let $shape_label=Distance SELECT expressions in join
+--let $shape_query=SELECT VECTOR_DISTANCE(t1.j,@q,'EUCLIDEAN') AS a,VECTOR_DISTANCE(t2.j,@q,'EUCLIDEAN') AS b FROM t1 INNER JOIN t2 ON t1.i=t2.i FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Join with distance filter
+--let $shape_label=Join with distance filter
+--let $shape_query=SELECT t1.i AS a,t2.i AS b FROM t1,t2 WHERE VECTOR_DISTANCE(t2.j,@q,'EUCLIDEAN')>0 FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Materialized ANN subquery
+--let $shape_label=Materialized ANN subquery
+--let $shape_query=SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Outer limit over ANN subquery
+--let $shape_label=Outer limit over ANN subquery
+--let $shape_query=SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits LIMIT 5
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Scalar ANN subquery
+--let $shape_label=Scalar ANN subquery
+--let $shape_query=SELECT (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS nearest
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Derived SELECT expression
+--let $shape_label=Derived SELECT expression
+--let $shape_query=SELECT * FROM (SELECT VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Scalar exact subquery
+--let $shape_label=Scalar exact subquery
+--let $shape_query=SELECT (SELECT VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 WHERE i=1) AS d
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Derived distance predicate
+--let $shape_label=Derived distance predicate
+--let $shape_query=SELECT * FROM (SELECT i FROM t1 WHERE VECTOR_DISTANCE(j,@q,'EUCLIDEAN')<10 FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits LIMIT 10
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+
+# Correlated query vector
+--let $shape_label=Correlated query vector
+--let $shape_query=SELECT q.i,hits.i AS neighbor,hits.d FROM t1 q,LATERAL (SELECT t2.i,VECTOR_DISTANCE(t2.j,q.j,'EUCLIDEAN') AS d FROM t2 WHERE t2.i<>4 ORDER BY d FETCH APPROXIMATE FIRST 2 ROWS ONLY) hits WHERE q.i<=2
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
 
 # NULL query vector
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(j, NULL, 'distance_measure=l2_squared') LIMIT 2;
+--let $shape_label=NULL query vector
+--let $shape_query=SELECT i FROM t1 WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,NULL,'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 2 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
 
-# NULL search options
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), NULL) LIMIT 2;
+# Actual returned scores and ordering are checked with a cursor, without a
+# second sort hiding an incorrect order. Membership itself remains approximate.
+delimiter |;
+CREATE PROCEDURE verify_scores()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE row_id INT;
+ DECLARE score,previous DOUBLE DEFAULT -1;
+ DECLARE seen INT DEFAULT 0;
+ DECLARE c CURSOR FOR SELECT i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d
+  FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ score_loop: LOOP
+  FETCH c INTO row_id,score;
+  IF finished THEN LEAVE score_loop; END IF;
+  IF row_id IS NULL OR score IS NULL OR ABS(score-SQRT(3*POW(row_id-59,2)+2))>1e-10 OR score<previous THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Wrong original-float score or result order';
+  END IF;
+  SET previous=score,seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>10 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing ANN survivors'; END IF;
+END|
+delimiter ;|
+SET @before_scores=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+CALL verify_scores();
+--let $assert_text=Score cursor actually used ANN
+let $assert_cond=
+  [SELECT SUM(queries) FROM information_schema.innodb_vector_indexes] >
+  [SELECT @before_scores];
+--source include/assert.inc
+DROP PROCEDURE verify_scores;
 
-# Incorrect search options
--- ERROR ER_UNABLE_TO_EXECUTE_ANN
-INSERT INTO t1 SELECT * FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'foo=bar') LIMIT 2;
+# Non-SELECT statements use exact execution and preserve ordinary SQL behavior.
+SET @before_copy=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+CREATE TABLE t3 AS SELECT i,j FROM t1 WHERE i<60
+ ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text=CREATE SELECT keeps exact nearest membership
+SELECT COUNT(*),MIN(i),MAX(i) INTO @t3_rows,@t3_min_i,@t3_max_i FROM t3;
+let $assert_cond=
+  [SELECT @t3_rows] = 10 AND [SELECT @t3_min_i] = 50 AND [SELECT @t3_max_i] = 59;
+--source include/assert.inc
+DELETE FROM t3;
+INSERT INTO t3 SELECT i,j FROM t1 ORDER BY VECTOR_DISTANCE(@q,j,'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+--let $assert_text=INSERT SELECT uses exact distance even with field second
+SELECT COUNT(*),SUM(i) INTO @t3_rows,@t3_id_sum FROM t3;
+let $assert_cond=
+  [SELECT @t3_rows] = 3 AND [SELECT @t3_id_sum] = 177;
+--source include/assert.inc
+--let $assert_text=Data-changing statements did not invoke ANN
+let $assert_cond=
+  [SELECT SUM(queries) FROM information_schema.innodb_vector_indexes] =
+  [SELECT @before_copy];
+--source include/assert.inc
 
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 LIMIT 10;
-
--- error ER_UNABLE_TO_EXECUTE_ANN
-explain format=tree SELECT i FROM t1 WHERE APPROX_DISTANCE(j, string_to_vector('[60, 60,60]'), 'distance_measure=l2_squared') < 10 LIMIT 10;
-
---echo # cleanup
-drop index vec_index on t1;
-drop index vec_index2 on t2;
-DROP TABLE t1;
-DROP TABLE t2;
+# Raw vector grouping is accepted by the inherited server implementation.
+# It must not use ANN, and must retain all distinct vector values.
+--let $shape_label=Grouping raw vector values
+--let $shape_query=SELECT COUNT(*),VECTOR_DISTANCE(j,@q,'EUCLIDEAN') AS d FROM t1 GROUP BY j ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Grouping raw vector values retains the entire population
+SELECT COUNT(*),SUM(n) INTO @group_count,@grouped_rows
+FROM (SELECT COUNT(*) AS n FROM t1 GROUP BY j) groups_by_vector;
+let $assert_cond=
+  [SELECT @group_count] = 1000 AND [SELECT @grouped_rows] = 1000;
+--source include/assert.inc
+--error ER_DIMENSION_UNSUPPORTED
+INSERT INTO t3 SELECT i,j FROM t1
+ ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[60,60]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+--let $assert_text=Failed INSERT SELECT preserves its destination
+SELECT COUNT(*),SUM(i) INTO @t3_rows,@t3_id_sum FROM t3;
+let $assert_cond=
+  [SELECT @t3_rows] = 3 AND [SELECT @t3_id_sum] = 177;
+--source include/assert.inc
+--error ER_PARSE_ERROR
+SELECT i FROM t1 WHERE NEAREST(j) TO (@q,'EUCLIDEAN');
+DROP TABLE t3,t2,t1;
+SET SESSION vector_search_probes=DEFAULT;
+--enable_result_log
+--enable_query_log
+--echo # Common query shapes, exact fallback, ANN execution and original-float scores verified

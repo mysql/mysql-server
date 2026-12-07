@@ -16,7 +16,7 @@ set d3 = d3 + 1;
 end while;
 end |
 # Test Case 1: Use outfile and load data with vector-type column
-CREATE TABLE t1(id int PRIMARY KEY, emb vector(3) USING varbinary);
+CREATE TABLE t1(id int PRIMARY KEY, emb vector(3));
 SELECT * INTO OUTFILE 'MYSQLTEST_VARDIR/tmp/t1' CHARACTER SET binary FIELDS TERMINATED BY ',' LINES TERMINATED BY '\r\n'
 FROM t1;
 DELETE FROM t1;
@@ -34,7 +34,7 @@ id	vector_to_string(emb)
 9	[9.00000e+00,1.00000e+01,1.10000e+01]
 10	[1.00000e+01,1.10000e+01,1.20000e+01]
 # Test Case 2: Use mysqldump and recreate table with vector-type column
-CREATE TABLE t2(id int PRIMARY KEY, emb vector(3) USING varbinary);
+CREATE TABLE t2(id int PRIMARY KEY, emb vector(3));
 CALL fill_vector_table('t2', 10);
 SELECT id, vector_to_string(emb) FROM t2;
 id	vector_to_string(emb)

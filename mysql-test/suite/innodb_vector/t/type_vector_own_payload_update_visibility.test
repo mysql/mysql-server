@@ -1,0 +1,73 @@
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t_tab(id INT PRIMARY KEY,payload INT NOT NULL,v VECTOR(3),
+  plain_payload INT NOT NULL DEFAULT 0,
+  KEY payload_key(payload)) ENGINE=InnoDB;
+INSERT INTO t_tab(id,payload,v) WITH RECURSIVE seq(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+  SELECT i,0,TO_VECTOR(IF(i=12,NULL,'[1,0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON t_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+--connect(reader,localhost,root,,test)
+SET SESSION transaction_isolation='REPEATABLE-READ';
+SET vector_search_probes=1,vector_search_max_neighbors=5000;
+SET @q=TO_VECTOR('[0,0,0]');
+--connect(writer,localhost,root,,test)
+--let $table= t_tab
+--echo # $table: own payload writes expose current vector values
+--connection reader
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+eval SELECT COUNT(*) AS snapshot_rows FROM $table FORCE INDEX(PRIMARY)
+  WHERE v IS NOT NULL;
+--connection writer
+eval INSERT INTO $table(id,payload,v) VALUES(2050,0,TO_VECTOR('[2,0,0]'));
+eval INSERT INTO $table(id,payload,v) VALUES(2051,0,TO_VECTOR('[2,0,0]'));
+eval UPDATE $table SET v=TO_VECTOR('[2,0,0]') WHERE id=12;
+--connection reader
+SAVEPOINT before_own_write;
+eval UPDATE $table SET payload=1 WHERE id IN (12,2050);
+# An ordinary secondary index agrees that both own-write rows are visible.
+eval SELECT GROUP_CONCAT(id ORDER BY id) AS own_rows FROM $table
+  FORCE INDEX(payload_key) WHERE payload=1;
+eval SELECT COUNT(*) INTO @base_count FROM $table FORCE INDEX(PRIMARY)
+  WHERE v IS NOT NULL;
+eval EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM $table FORCE INDEX(vi)
+  WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY;
+--let $assert_text= Own-payload regression must use a vector distance scan
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+eval SELECT COUNT(*),SUM(id IN (12,2050)) INTO @ann_count,@own_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi) WHERE v IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Full-list ANN includes both current-read rows made visible by own writes
+--let $assert_cond= [SELECT @base_count=2049 AND @ann_count=@base_count AND @own_count=2] = 1
+--source include/assert.inc
+# Also exercise the update fast path with no changed indexed column.
+eval UPDATE $table SET plain_payload=1 WHERE id=2051;
+eval SELECT COUNT(*),SUM(id IN (12,2050,2051)) INTO @ann_count,@own_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi) WHERE v IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= An update of an unindexed payload also publishes an own-visible posting
+--let $assert_cond= [SELECT @ann_count=2050 AND @own_count=3] = 1
+--source include/assert.inc
+ROLLBACK TO SAVEPOINT before_own_write;
+eval SELECT COUNT(*) INTO @ann_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi) WHERE v IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= Rolling back own writes restores the old snapshot's vector membership
+--let $assert_cond= [SELECT @ann_count=2047] = 1
+--source include/assert.inc
+ROLLBACK;
+eval SELECT COUNT(*) INTO @ann_count FROM
+  (SELECT id FROM $table FORCE INDEX(vi) WHERE v IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+--let $assert_text= A fresh view sees the committed foreign changes
+--let $assert_cond= [SELECT @ann_count=2050] = 1
+--source include/assert.inc
+--disconnect reader
+--disconnect writer
+--connection default
+DROP TABLE t_tab;
+--enable_query_log

@@ -1,0 +1,34 @@
+CREATE TABLE metric_vocabulary(id INT PRIMARY KEY,v VECTOR(2) NOT NULL);
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=L2,lists=1);
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance='l2',lists=1);
+ALTER TABLE metric_vocabulary ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=' L2 ',lists=1);
+CREATE TABLE metric_inline(id INT PRIMARY KEY,v VECTOR(2),
+VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=L2,lists=1));
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=MANHATTAN,lists=1);
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN_SQUARED,lists=1);
+CREATE VECTOR INDEX vi ON metric_vocabulary(v)
+USING IVF_AUX_TABLE(distance=MANHATTAN,distance=EUCLIDEAN,lists=1);
+include/assert.inc [Rejected definitions leave no vector index behind]
+INSERT INTO metric_vocabulary(id,v) WITH RECURSIVE seq(n) AS
+(SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+SELECT n,TO_VECTOR('[3,4]') FROM seq;
+CREATE VECTOR INDEX vi ON metric_vocabulary(v) USING IVF_AUX_TABLE(distance=' eUcLiDeAn ',lists=1);
+DELETE FROM metric_vocabulary;
+SET @ddl='CREATE TABLE `metric_vocabulary` (
+  `id` int NOT NULL,
+  `v` vector(2) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=1, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+include/assert.inc [SHOW uses only the canonical EUCLIDEAN spelling]
+FLUSH TABLES metric_vocabulary;
+INSERT INTO metric_vocabulary VALUES (1,TO_VECTOR('[3,4]'));
+SET @vocabulary_distance=NULL;
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'EUCLIDEAN') INTO @vocabulary_distance FROM metric_vocabulary;
+include/assert.inc [Canonical metric retains Euclidean scoring after reopen]
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'L2') FROM metric_vocabulary;
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'MANHATTAN') FROM metric_vocabulary;
+SELECT VECTOR_DISTANCE(v,TO_VECTOR('[0,0]'),'EUCLIDEAN_SQUARED') FROM metric_vocabulary;
+DROP TABLE metric_vocabulary;
+SET @ddl=NULL;
+# Canonical metric vocabulary and backend support remain separate

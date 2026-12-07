@@ -1,0 +1,48 @@
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=10;
+CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(3),body TEXT);
+INSERT INTO t WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')),'searchable payload' FROM n;
+CREATE VECTOR INDEX vi ON t(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+SET @table_id=(SELECT table_id FROM information_schema.innodb_tables WHERE name='test/t');
+SET @aux_id=(SELECT table_id FROM information_schema.innodb_tables WHERE name LIKE 'test/vector_index_%');
+CREATE FULLTEXT INDEX ft ON t(body);
+ALTER TABLE t ADD FULLTEXT INDEX ft(body),ALGORITHM=INPLACE,LOCK=SHARED;
+include/assert.inc [Rejected implicit rebuild preserves the published base and auxiliary identities]
+include/assert.inc [Rejected implicit rebuild leaves no fulltext index]
+UPDATE t SET v=STRING_TO_VECTOR('[9,8,7]') WHERE id=20;
+include/assert.inc [Rejected implicit rebuild preserves posting maintenance]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t FORCE INDEX(vi) WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [ANN survives rejected implicit FTS rebuild plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t FORCE INDEX(vi) WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [ANN survives rejected implicit FTS rebuild actual ANN execution]
+ALTER TABLE t DROP INDEX vi,ADD FULLTEXT INDEX ft(body),ALGORITHM=INPLACE,LOCK=SHARED;
+Warnings:
+Warning	124	InnoDB rebuilding table to add column FTS_DOC_ID
+include/assert.inc [Dropping IVF_AUX_TABLE permits the implicit FTS rebuild]
+include/assert.inc [Dropping IVF_AUX_TABLE removes its auxiliary storage]
+DROP TABLE t;
+CREATE TABLE t(id INT PRIMARY KEY,FTS_DOC_ID BIGINT UNSIGNED NOT NULL,
+v VECTOR(3),body TEXT,UNIQUE KEY FTS_DOC_ID_INDEX(FTS_DOC_ID));
+INSERT INTO t WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')),'searchable payload' FROM n;
+CREATE VECTOR INDEX vi ON t(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+SET @table_id=(SELECT table_id FROM information_schema.innodb_tables WHERE name='test/t');
+SET @aux_id=(SELECT table_id FROM information_schema.innodb_tables WHERE name LIKE 'test/vector_index_%');
+CREATE FULLTEXT INDEX ft ON t(body);
+include/assert.inc [Pre-existing FTS_DOC_ID permits fulltext creation without rebuilding IVF_AUX_TABLE]
+include/assert.inc [New FULLTEXT index finds the original population]
+INSERT INTO t VALUES(1005,1005,STRING_TO_VECTOR('[1,2,3]'),'searchable payload');
+include/assert.inc [FULLTEXT maintenance coexists with IVF_AUX_TABLE]
+DELETE FROM t WHERE id=1005;
+include/assert.inc [Auxiliary structure survives non-rebuilding FULLTEXT creation and DML]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t FORCE INDEX(vi) WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [ANN coexists with a fulltext index plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t FORCE INDEX(vi) WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [ANN coexists with a fulltext index actual ANN execution]
+DROP TABLE t;
+SET SESSION vector_search_probes=DEFAULT;
+# Implicit FTS rebuild rejected for surviving IVF_AUX_TABLE; supported coexistence and cleanup verified

@@ -1,0 +1,36 @@
+CREATE TABLE candidate_vectors(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO candidate_vectors WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX tab_index ON candidate_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET SESSION vector_search_probes=4,
+vector_search_max_expansion_postings=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM candidate_vectors FORCE INDEX(tab_index) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+include/assert.inc [Valid compatible query retains the vector plan]
+DELETE FROM candidate_vectors;
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Metric mismatch preserves empty exact evaluation]
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) DESC FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Descending order preserves empty exact evaluation]
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) OFFSET 1 ROWS FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [OFFSET preserves empty exact evaluation]
+SET SESSION transaction_isolation='READ-UNCOMMITTED';
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Unsupported scan isolation preserves empty exact evaluation]
+SET SESSION transaction_isolation='REPEATABLE-READ';
+INSERT INTO candidate_vectors VALUES(1,TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Metric mismatch preserves empty exact evaluation]
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) DESC FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Descending order preserves empty exact evaluation]
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) OFFSET 1 ROWS FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [OFFSET preserves empty exact evaluation]
+SET SESSION transaction_isolation='READ-UNCOMMITTED';
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM candidate_vectors FORCE INDEX(tab_index) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Unsupported scan isolation preserves empty exact evaluation]
+SET SESSION transaction_isolation='REPEATABLE-READ';
+SELECT id FROM candidate_vectors FORCE INDEX(tab_index) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT id FROM candidate_vectors FORCE INDEX(tab_index) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) DESC FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT id FROM candidate_vectors FORCE INDEX(tab_index) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+DROP TABLE candidate_vectors;
+Rejected vector candidates preserve scalar evaluation and real errors.

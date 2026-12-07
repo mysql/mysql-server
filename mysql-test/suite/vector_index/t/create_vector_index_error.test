@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 # Test error code paths for vector index creation
 
 # DD entries are only visible in debug build
@@ -11,6 +13,7 @@ call mtr.add_suppression("Failed to scan table and build index");
 call mtr.add_suppression("Failed to persist partitioner to sub_table");
 
 # Initial data
+--let $_training_before= `SELECT training_memory FROM information_schema.innodb_vector_indexes_memory`
 --let $table_name=t1
 --let $index_name=t1_j
 --let $dimensions=3
@@ -20,63 +23,88 @@ call mtr.add_suppression("Failed to persist partitioner to sub_table");
 --source include/vector_data_generate.inc
 --exec $MYSQL test < "$vector_data_file" 2>&1
 --remove_file $vector_data_file
+# Keep the identity even after DROP, so orphan checks do not depend on the
+# parent still being present in INFORMATION_SCHEMA.
+--let $_vector_parent_id= `SELECT table_id FROM information_schema.innodb_tables WHERE name='test/t1'`
+--let $_table_id_in_hex_= `SELECT LPAD(HEX($_vector_parent_id),16,'0')`
 
 #  TODO: The following three tests are upstream hooks in the parallel ddl code.
 #  They do work sometimes, but not always. Sometimes the build succceeds
 #  without hitting the debug hooks. We should investigate and fix flakiness.
 #--eval SET SESSION debug='+d,ddl_write_failure';
 #--error ER_TEMP_FILE_WRITE_FAILURE
-#--eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+#--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 #--source suite/vector_index/include/assert_no_vector_index.inc
 #--eval SET SESSION debug='-d,ddl_write_failure';
 #
 #--eval SET SESSION debug='+d,ddl_tmpfile_fail';
 #--error ER_VECTOR_INDEX_CREATE_SE_ERROR
-#--eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+#--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 #--source suite/vector_index/include/assert_no_vector_index.inc
 #--eval SET SESSION debug='-d,ddl_tmpfile_fail';
 #
 #--eval SET SESSION debug='+d,ddl_btree_build_oom';
 #--error ER_VECTOR_INDEX_CREATE_SE_ERROR
-#--eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+#--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 #--source suite/vector_index/include/assert_no_vector_index.inc
 #--eval SET SESSION debug='-d,ddl_btree_build_oom';
 #
---eval SET SESSION debug='+d,vector_index_invalid_ddl';
---error ER_VECTOR_INDEX_INCOMPATIBLE_CREATE_DDL
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+# FLAT is recognized by common SQL option validation, but IVF_AUX_TABLE requires SQ8.
+# This must reach backend validation before checking for leftover DD objects.
+--error ER_WRONG_USAGE
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=FLAT,lists=10);
 --source suite/vector_index/include/assert_no_vector_index.inc
---eval SET SESSION debug='-d,vector_index_invalid_ddl';
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc
 
---eval SET SESSION debug='+d,vector_index_sub_table_err';
---error 1030
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval SET SESSION debug='+d,vector_tab_prepare_fail';
+--error ER_NOT_SUPPORTED_YET
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source suite/vector_index/include/assert_no_vector_index.inc
---eval SET SESSION debug='-d,vector_index_sub_table_err';
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc
+--eval SET SESSION debug='-d,vector_tab_prepare_fail';
 
 --eval SET SESSION debug='+d,vector_index_cfg_err';
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source suite/vector_index/include/assert_no_vector_index.inc
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc
 --eval SET SESSION debug='-d,vector_index_cfg_err';
 
 --eval SET SESSION debug='+d,vector_index_scan_err';
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source suite/vector_index/include/assert_no_vector_index.inc
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc
 --eval SET SESSION debug='-d,vector_index_scan_err';
 
 --eval SET SESSION debug='+d,vector_index_train_err';
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source suite/vector_index/include/assert_no_vector_index.inc
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc
 --eval SET SESSION debug='-d,vector_index_train_err';
 
 --eval SET SESSION debug='+d,vector_index_persist_err';
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source suite/vector_index/include/assert_no_vector_index.inc
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc
 --eval SET SESSION debug='-d,vector_index_persist_err';
 
 DROP TABLE t1;
 --source suite/vector_index/include/assert_no_vector_index.inc
+--let $assert_text= Failed index creation releases its training reservation
+--let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = $_training_before
+--source include/assert.inc

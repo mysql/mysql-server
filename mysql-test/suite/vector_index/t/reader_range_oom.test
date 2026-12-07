@@ -1,0 +1,60 @@
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+--let $include_silent=1
+--let $assert_text=Reader parallelism is not randomized by test mode
+--let $assert_cond= `SELECT @@global.innodb_vector_tab_test_mode = 0`
+--source include/assert.inc
+SET SESSION innodb_parallel_read_threads=4;
+SET SESSION vector_search_probes=4;
+SET SESSION vector_search_max_neighbors=100;
+SET SESSION vector_search_max_expansion_postings=0;
+CREATE TABLE reader_ranges (id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO reader_ranges WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON reader_ranges(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET @q=TO_VECTOR('[10,10,1]');
+
+# Fail while a range owns a page latch, while it owns the index latch, and
+# while it owns the reader queue mutex. Each failure must release all three.
+--let $parallel=2
+while ($parallel)
+{
+  --dec $parallel
+  eval SET SESSION vector_search_parallel=$parallel;
+  --let $phase=3
+  while ($phase)
+  {
+    --let $hook=vector_tab_fail_range_cursor
+    if ($phase == 2)
+    {
+      --let $hook=vector_tab_fail_range_context
+    }
+    if ($phase == 1)
+    {
+      --let $hook=parallel_reader_enqueue_oom
+    }
+    eval SET SESSION debug='+d,$hook';
+    --error ER_GET_ERRMSG
+    SELECT id FROM reader_ranges FORCE INDEX(vi)
+     ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+    eval SET SESSION debug='-d,$hook';
+    SELECT COUNT(*) INTO @found FROM
+     (SELECT id FROM reader_ranges FORCE INDEX(vi)
+      ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+    --let $assert_text=Range allocation failure does not poison later scans
+    --let $assert_cond= `SELECT @found = 10`
+    --source include/assert.inc
+    # Replacing the index also checks that no failed reader retains its latch.
+    DROP INDEX vi ON reader_ranges;
+    CREATE VECTOR INDEX vi ON reader_ranges(v)
+     USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+    --dec $phase
+  }
+}
+DROP TABLE reader_ranges;
+--let $include_silent=0
+--echo Range allocation failures release page/index latches and the queue mutex

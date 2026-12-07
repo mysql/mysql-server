@@ -1,5 +1,11 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--disable_query_log
+SET @saved_optimizer_switch=@@session.optimizer_switch;
+SET SESSION vector_search_max_expansion_postings=0;
+--enable_query_log
+
 use test;
 
 delimiter |;
@@ -23,9 +29,21 @@ delimiter ;|
 
 --echo # create connections
 --connect (con_1,localhost,root)
+--disable_query_log
+SET SESSION vector_search_max_expansion_postings=0;
+--enable_query_log
 --connect (con_2,localhost,root)
+--disable_query_log
+SET SESSION vector_search_max_expansion_postings=0;
+--enable_query_log
 --connect (con_3,localhost,root)
+--disable_query_log
+SET SESSION vector_search_max_expansion_postings=0;
+--enable_query_log
 --connect (con_4,localhost,root)
+--disable_query_log
+SET SESSION vector_search_max_expansion_postings=0;
+--enable_query_log
 connection default;
 
 --echo ######## Testing READ COMMITTED isolation level ########
@@ -34,24 +52,50 @@ CREATE TABLE t1 (id int PRIMARY KEY, emb vector(3));
 CALL fill_vector_table('t1', 1000);
 --enable_query_log
 
---eval CREATE VECTOR INDEX vec_index ON t1(emb) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=cosine NUM_LEAVES=10
+--eval CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(encoding=SQ8,distance=COSINE,lists=10)
 
--- echo # isolation level SERIALIZABLE is not supported with ANN
-SET GLOBAL TRANSACTION ISOLATION LEVEL SERIALIZABLE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
-
-SET GLOBAL TRANSACTION ISOLATION LEVEL REPEATABLE READ;
-
-SET GLOBAL TRANSACTION_ISOLATION=SERIALIZABLE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
-
-SET GLOBAL TRANSACTION_ISOLATION="REPEATABLE-READ";
-
+--echo # SERIALIZABLE uses exact search under the common contract
+# Keep transaction/search SQL visible while omitting potentially tied row IDs.
+--disable_result_log
 SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+# EXPLAIN deliberately ignores locking clauses (PT_locking_clause). Verify
+# actual execution using the ANN counter and a conflicting base-row lock.
+SET @locking_queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+START TRANSACTION;
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL
+ ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),'COSINE'),id FETCH APPROXIMATE FIRST 15 ROWS ONLY FOR UPDATE;
+--connection con_1
+START TRANSACTION;
+--error ER_LOCK_NOWAIT
+SELECT id FROM t1 WHERE id=1 FOR UPDATE NOWAIT;
+ROLLBACK;
+--connection default
+--let $assert_text=FOR UPDATE bypasses the auxiliary ANN scan
+SELECT queries INTO @locking_queries_after FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+let $assert_cond=
+  [SELECT @locking_queries_after] = [SELECT @locking_queries];
+--source include/assert.inc
+ROLLBACK;
+START TRANSACTION;
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL
+ ORDER BY VECTOR_DISTANCE(emb,STRING_TO_VECTOR('[1,2,3]'),'COSINE'),id FETCH APPROXIMATE FIRST 15 ROWS ONLY FOR SHARE;
+--connection con_1
+START TRANSACTION;
+--error ER_LOCK_NOWAIT
+SELECT id FROM t1 WHERE id=1 FOR UPDATE NOWAIT;
+ROLLBACK;
+--connection default
+--let $assert_text=FOR SHARE bypasses the auxiliary ANN scan
+SELECT queries INTO @locking_queries_after FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+let $assert_cond=
+  [SELECT @locking_queries_after] = [SELECT @locking_queries];
+--source include/assert.inc
+ROLLBACK;
+--enable_result_log
+--enable_query_log
 
 -- echo # isolation level READ COMMITTED for default connection
 SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
@@ -64,54 +108,63 @@ SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
 START TRANSACTION;
 INSERT INTO t1 VALUES (1001, string_to_vector('[1.0, 2.0, 3.0]'));
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection default
 --echo # Verify we can't see the uncommitted change
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 COMMIT;
 
 --connection default
 --echo # Verify we can see the change in APPROX now that txn is committed
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 --echo # -- Update multiple rows in t1
 START TRANSACTION;
 UPDATE t1 SET emb = string_to_vector('[1.0, 2.0, 3.0]') WHERE id > 990;
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection default
 --echo # Verify we can't see the uncommitted change
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 COMMIT;
 
 --connection default
 --echo # Verify we can see the change in APPROX now that txn is committed
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 --echo # -- delete multiple rows in t1
 START TRANSACTION;
 DELETE FROM t1 where id > 990 and id < 1000;
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection default
 --echo # Verify we can't see the uncommitted change
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 COMMIT;
 
 --connection default
 --echo # Verify we can see the change in APPROX now that txn is committed
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 -- echo ######## Testing READ UNCOMMITTED isolation level ########
 -- echo # isolation level READ UNCOMMITTED for default connection
@@ -125,57 +178,69 @@ SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 START TRANSACTION;
 INSERT INTO t1 VALUES (2000, string_to_vector('[1.0, 2.0, 3.0]'));
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection default
 --echo # Verify we can see the uncommitted change
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 ROLLBACK;
 
 --echo # Verify we can't see the change after rollback
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 --connection default
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 --echo # -- Update multiple rows in t1
 START TRANSACTION;
 UPDATE t1 SET emb = string_to_vector('[1.0, 2.0, 3.0]') WHERE id > 200 and id < 210;
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection default
 --echo # Verify we can see the uncommitted change
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 ROLLBACK;
 
 --echo # Verify we can't see the change after rollback
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 --connection default
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 --echo # -- delete multiple rows in t1
 START TRANSACTION;
 DELETE FROM t1 where id > 999;
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection default
 --echo # Verify we can see the uncommitted change
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --connection con_1
 ROLLBACK;
 
 --echo # Verify we can't see the change after rollback
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 --connection default
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo ######## Testing REPEATABLE READ (default) isolation level ########
 --echo # We'll work with three connections: con_2, con_3, con_4
@@ -210,35 +275,43 @@ SELECT id from t1 where id > 2500;
 connection con_3;
 INSERT INTO t1 VALUES (5000, string_to_vector('[1.0, 2.0, 3.0]'));
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Verify we can't see the change in con_2 and con_4
 connection con_2;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Commit changes
 connection con_3;
 COMMIT;
 
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Verify we can't see the change in con_2 and con_4
 connection con_2;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Start new transactions in con_2 and con_4
 --echo # we should be able to see the changes in these connections
 connection con_2;
 COMMIT;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
 COMMIT;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 connection con_2;
 START TRANSACTION;
@@ -256,41 +329,49 @@ SELECT id from t1 where id > 2500;
 connection con_3;
 UPDATE t1 SET emb = string_to_vector('[1.0, 2.0, 3.0]') WHERE id > 980;
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Verify we can't see the change in con_2 and con_4
 connection con_2;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Commit changes
 connection con_3;
 COMMIT;
 
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Verify we can't see the change in con_2 and con_4
 connection con_2;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Start new transactions in con_2 and con_4
 --echo # we should be able to see the changes in these connections
 connection con_2;
 COMMIT;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
 COMMIT;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 connection con_2;
 START TRANSACTION;
 SELECT id from t1 where id > 2500;
 
-connection con_3; 
+connection con_3;
 START TRANSACTION;
 SELECT id from t1 where id > 2500;
 
@@ -302,73 +383,43 @@ SELECT id from t1 where id > 2500;
 connection con_3;
 DELETE FROM t1 where id > 980 and id < 1000;
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Verify we can't see the change in con_2 and con_4
 connection con_2;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Commit changes
 connection con_3;
 COMMIT;
 
 --echo # changes should be visible in modifying transaction
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Verify we can't see the change in con_2 and con_4
 connection con_2;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 --echo # Start new transactions in con_2 and con_4
 --echo # we should be able to see the changes in these connections
 connection con_2;
 COMMIT;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 connection con_4;
 COMMIT;
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15;
-
-select queries from information_schema.innodb_vector_indexes where index_name = 'vec_index';
-
---echo ######## Testing locking reads are rejected with ANN ########
-connection default;
-SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR UPDATE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR SHARE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 LOCK IN SHARE MODE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR UPDATE NOWAIT;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR SHARE SKIP LOCKED;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR UPDATE OF t1;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR SHARE OF t1;
-
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR UPDATE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR SHARE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 LOCK IN SHARE MODE;
-
-SET SESSION cloudsql_vector_iterative_filtering = OFF;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR UPDATE;
---error ER_UNABLE_TO_EXECUTE_ANN
-SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR SHARE;
-SET SESSION cloudsql_vector_iterative_filtering = DEFAULT;
-
---error ER_UNABLE_TO_EXECUTE_ANN
-PREPARE lock_stmt FROM "SELECT id FROM t1 ORDER BY approx_distance(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'distance_measure=cosine'), id LIMIT 15 FOR UPDATE";
+--source suite/vector_index/include/assert_isolation_cosine_plan.inc
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1.0, 2.0, 3.0]'), 'COSINE'), id FETCH APPROXIMATE FIRST 15 ROWS ONLY;
 
 select queries from information_schema.innodb_vector_indexes where index_name = 'vec_index';
 
@@ -377,3 +428,12 @@ select queries from information_schema.innodb_vector_indexes where index_name = 
 connection default;
 DROP TABLE t1;
 DROP procedure fill_vector_table;
+
+--disable_query_log
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET SESSION optimizer_switch=@saved_optimizer_switch;
+--disconnect con_1
+--disconnect con_2
+--disconnect con_3
+--disconnect con_4
+--enable_query_log

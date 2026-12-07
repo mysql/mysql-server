@@ -657,7 +657,7 @@ bool Sql_cmd_select::prepare_inner(THD *thd) {
 
   Query_expression *const unit = lex->unit;
   Query_block *parameters = unit->global_parameters();
-  if (!parameters->has_limit()) {
+  if (!parameters->has_limits()) {
     parameters->m_use_select_limit = true;
   }
 
@@ -1934,7 +1934,8 @@ void JOIN::reset() {
 
   // clang-format off
   query_expression()->offset_limit_cnt = (ha_rows)(
-      query_block->offset_limit ? query_block->offset_limit->val_uint() : 0ULL);
+      query_block->result_offset() != nullptr
+          ? query_block->result_offset()->val_uint() : 0ULL);
   // clang-format on
 
   group_sent = false;
@@ -2736,8 +2737,7 @@ store_key::store_key(THD *thd, Field *field_arg, uchar *ptr, uchar *null,
                      uint length, Item *item_arg)
     : item(item_arg) {
   if (field_arg->type() == MYSQL_TYPE_BLOB ||
-      field_arg->type() == MYSQL_TYPE_GEOMETRY
-      || field_arg->type() == MYSQL_TYPE_VECTOR) {
+      field_arg->type() == MYSQL_TYPE_GEOMETRY) {
     /*
       Key segments are always packed with a 2 byte length prefix.
       See mi_rkey for details.
@@ -5180,8 +5180,34 @@ bool JOIN::add_sorting_to_table(uint idx, ORDER_with_src *sort_order,
     // Switch to the right slice if applicable, so that we fetch out the correct
     // items from order_arg.
     const Switch_ref_item_slice slice_switch(this, tab->ref_item_slice);
+    Mem_root_array<TABLE *> sort_tables(thd->mem_root);
+    // qep_tab puts primary input tables first and intermediate tables after
+    // them. This distinction matters for the two ANN sort routes selected by
+    // JOIN::optimize() and assembled by create_root_access_path_for_join().
+    //
+    // With ORDER BY distance, tags.label, the direct sort is attached to the
+    // first QEP_TAB but executes after the complete join and K-survivor limit.
+    // It must preserve each joined row's fields (or row IDs) from ALL inputs;
+    // restoring just the document would lose which tag belonged to that row.
+    //
+    // With SELECT ..., RAND() AS s ORDER BY distance, s, expressions are first
+    // evaluated into temporary fields. The sort is attached to that temporary
+    // QEP_TAB instead (idx >= primary_tables). Its saved fields, including s,
+    // are the payload to preserve; using the original tables here would lose
+    // those evaluated values. The else branch therefore supplies only the
+    // temporary table. This also applies when STREAM constructs one temporary
+    // row at a time, without materializing the whole intermediate result.
+    if (m_vector_access_path != nullptr && primary_tables > 1 &&
+        idx < primary_tables) {
+      assert(idx == 0 && !sort_before_group);
+      for (uint i = 0; i < primary_tables; ++i) {
+        if (sort_tables.push_back(qep_tab[i].table())) return true;
+      }
+    } else if (sort_tables.push_back(tab->table())) {
+      return true;
+    }
     tab->filesort = new (thd->mem_root)
-        Filesort(thd, {tab->table()}, keep_buffers, sort_order->order,
+        Filesort(thd, std::move(sort_tables), keep_buffers, sort_order->order,
                  HA_POS_ERROR, /*remove_duplicates=*/false, force_sort_rowids,
                  /*unwrap_rollup=*/sort_before_group);
     tab->filesort_pushed_order = sort_order->order;

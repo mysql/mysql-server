@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 # Test error code paths for vector index creation
 
 --source include/have_debug.inc
@@ -16,53 +18,57 @@
 --source include/vector_data_generate.inc
 --exec $MYSQL test < "$vector_data_file" 2>&1
 --remove_file $vector_data_file
+# Keep the identity even after DROP, so orphan checks do not depend on the
+# parent still being present in INFORMATION_SCHEMA.
+--let $_vector_parent_id= `SELECT table_id FROM information_schema.innodb_tables WHERE name='test/t1'`
+--let $_table_id_in_hex_= `SELECT LPAD(HEX($_vector_parent_id),16,'0')`
 
---eval SET SESSION debug='+d,vector_index_invalid_ddl_crash';
+--eval SET SESSION debug='+d,vector_tab_before_prepare_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 
---eval SET SESSION debug='+d,vector_index_sub_table_crash';
+--eval SET SESSION debug='+d,vector_tab_after_auxiliary_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 
---eval SET SESSION debug='+d,vector_index_sub_table_crash';
+--eval SET SESSION debug='+d,vector_tab_prepare_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 
 --eval SET SESSION debug='+d,vector_index_cfg_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 
 --eval SET SESSION debug='+d,vector_index_scan_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 
 --eval SET SESSION debug='+d,vector_index_train_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 
 --eval SET SESSION debug='+d,vector_index_persist_crash';
 --source include/expect_crash.inc
 --error 2013
---eval CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
 --source include/start_mysqld.inc
 --source suite/vector_index/include/assert_no_vector_index.inc
 

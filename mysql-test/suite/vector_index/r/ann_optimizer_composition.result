@@ -1,0 +1,158 @@
+SET @saved_explain=@@explain_json_format_version;
+SET explain_json_format_version=2;
+SET vector_search_probes=4,vector_search_parallel=OFF,
+vector_search_max_expansion_postings=1000000;
+CREATE TABLE ann_composition(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_composition VALUES
+(1,TO_VECTOR('[0,0,0]')),(3,TO_VECTOR('[20,0,0]')),
+(5,TO_VECTOR('[40,0,0]')),(7,TO_VECTOR('[60,0,0]'));
+INSERT INTO ann_composition WITH RECURSIVE seq(n) AS
+(SELECT 1001 UNION ALL SELECT n+1 FROM seq WHERE n<2000)
+SELECT n,TO_VECTOR('[0,100,0]') FROM seq;
+CREATE VECTOR INDEX vi ON ann_composition(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+DELETE FROM ann_composition WHERE id=7;
+INSERT INTO ann_composition VALUES
+(2,TO_VECTOR('[10,0,0]')),(4,TO_VECTOR('[30,0,0]')),(6,TO_VECTOR('[50,0,0]'));
+INSERT INTO ann_composition SELECT id+10,v FROM ann_composition WHERE id<=6;
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(id),SUM(d) INTO @rows,@sum,@scores FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [The explicit subset contains both keys of the five closest vector values]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id,d FROM (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(id),SUM(d) INTO @rows,@sum,@scores FROM (SELECT id,d FROM (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Derived-table syntax retains the same explicit nearest subset]
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits ORDER BY MOD(id,3),d LIMIT 6;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @rows,@keys FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits ORDER BY MOD(id,3),d LIMIT 6) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Non-distance-leading order selects the requested six rows within the ANN subset]
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits ORDER BY ROUND(d,-2),id DESC LIMIT 6;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @rows,@keys FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits ORDER BY ROUND(d,-2),id DESC LIMIT 6) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Wrapped distance ordering retains the outer tie-key semantics]
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits ORDER BY d DESC,id LIMIT 6;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @rows,@keys FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT id,d FROM hits ORDER BY d DESC,id LIMIT 6) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Descending outer sort does not silently change the inner nearest-neighbor request]
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT d,COUNT(*) AS n FROM hits GROUP BY d;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(n),MIN(n),MAX(n) INTO @groups,@rows,@smallest,@largest FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT d,COUNT(*) AS n FROM hits GROUP BY d) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Grouping aggregates exactly the ten selected neighbors]
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT d,COUNT(*) AS n FROM hits GROUP BY d HAVING d>=20 ORDER BY d DESC LIMIT 10;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(n),SUM(d) INTO @groups,@rows,@scores FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT d,COUNT(*) AS n FROM hits GROUP BY d HAVING d>=20 ORDER BY d DESC LIMIT 10) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [HAVING filters groups after the explicit ANN boundary]
+EXPLAIN FORMAT=JSON INTO @plan WITH a AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 2 ROWS ONLY), b AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[50,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY) SELECT a.id AS aid,b.id AS bid,10*a.d-b.d AS score FROM a CROSS JOIN b;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(aid),SUM(bid),SUM(score) INTO @rows,@sum_a,@sum_b,@scores FROM (WITH a AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 2 ROWS ONLY), b AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[50,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY) SELECT a.id AS aid,b.id AS bid,10*a.d-b.d AS score FROM a CROSS JOIN b) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Two explicit ANN inputs retain independent membership and scalar distance arithmetic]
+CREATE TABLE ann_composition_other(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_composition_other VALUES
+(1,TO_VECTOR('[0,0,0]')),(3,TO_VECTOR('[20,0,0]')),
+(5,TO_VECTOR('[40,0,0]')),(7,TO_VECTOR('[60,0,0]'));
+INSERT INTO ann_composition_other SELECT id,v FROM ann_composition WHERE id>=1001;
+CREATE VECTOR INDEX vi_other ON ann_composition_other(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+DELETE FROM ann_composition_other WHERE id=7;
+INSERT INTO ann_composition_other SELECT id,v FROM ann_composition WHERE id<1001 AND id NOT IN (1,3,5);
+EXPLAIN FORMAT=JSON INTO @plan WITH a AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 2 ROWS ONLY), b AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition_other FORCE INDEX(vi_other) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[50,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY) SELECT a.id AS aid,b.id AS bid,10*a.d-b.d AS score FROM a CROSS JOIN b;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(aid),SUM(bid),SUM(score) INTO @rows,@sum_a,@sum_b,@scores FROM (WITH a AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 2 ROWS ONLY), b AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition_other FORCE INDEX(vi_other) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[50,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY) SELECT a.id AS aid,b.id AS bid,10*a.d-b.d AS score FROM a CROSS JOIN b) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Two indexed tables retain independent ANN inputs and scalar distance arithmetic]
+DROP TABLE ann_composition_other;
+CREATE TABLE ann_composition_aux(seq INT PRIMARY KEY,k INT NOT NULL,KEY(k));
+INSERT INTO ann_composition_aux SELECT id,id FROM ann_composition WHERE id<=16 AND id<>3;
+INSERT INTO ann_composition_aux VALUES(100,2);
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT hits.id,aux.seq FROM hits LEFT JOIN ann_composition_aux aux ON hits.id=aux.k;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(seq IS NULL),SUM(id=2) INTO @rows,@missing,@fanout FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT hits.id,aux.seq FROM hits LEFT JOIN ann_composition_aux aux ON hits.id=aux.k) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [Outer join of the ANN subset preserves unmatched rows and legitimate fanout]
+EXPLAIN FORMAT=JSON INTO @plan WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT hits.id,aux.k FROM hits RIGHT JOIN ann_composition_aux aux ON hits.id=aux.k;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [Each explicit ANN subset has its own access path]
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes WHERE index_name IN ('vi','vi_other'));
+SELECT COUNT(*),SUM(id IS NULL),GROUP_CONCAT(IF(id IS NULL,k,NULL) ORDER BY k) INTO @rows,@missing,@keys FROM (WITH hits AS (SELECT id,VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d FROM ann_composition FORCE INDEX(vi) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT hits.id,aux.k FROM hits RIGHT JOIN ann_composition_aux aux ON hits.id=aux.k) output_rows;
+include/assert.inc [Each explicit ANN subset executes IVF_AUX_TABLE exactly once]
+include/assert.inc [An explicit subset on the nullable side exposes only its intentionally absent matches]
+SELECT COUNT(*),SUM(base.id IS NULL) INTO @rows,@missing FROM ann_composition base
+RIGHT JOIN ann_composition_aux aux ON base.id=aux.k;
+include/assert.inc [Joining the complete base relation has no missing matches]
+DROP TABLE ann_composition_aux,ann_composition;
+SET explain_json_format_version=@saved_explain;
+SET vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT;
+# Explicit ANN subsets compose with projection, sorting, grouping, HAVING and outer joins

@@ -1,0 +1,8 @@
+# restart: --debug=+d,vector_mem_mgmt_test
+include/assert.inc [The outer runtime is READY and the inner runtime needs loading]
+include/assert.inc [Both materialized inputs must use ANN]
+include/assert.inc [Plan inspection has not loaded the second runtime early]
+include/assert.inc [Both two-row inputs produce all four join rows]
+include/assert.inc [The inner ANN actually ran and loaded its runtime]
+include/assert.inc [The active outer runtime was actually evicted while its cursor survived]
+# A nested ANN input can evict another live cursor runtime

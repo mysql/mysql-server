@@ -1,0 +1,81 @@
+SET cte_max_recursion_depth=2100;
+SET vector_search_probes=2,vector_search_max_expansion_postings=1000000,
+vector_search_max_neighbors=3000;
+CREATE TABLE partition_order_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO partition_order_docs
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2050)
+SELECT i,TO_VECTOR(CONCAT('[',100*FLOOR((i-1)/410),',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON partition_order_docs(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=5,encoding=SQ8);
+SET @q=TO_VECTOR('[100,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+include/assert.inc [Continuation coverage must use ANN even with a large LIMIT]
+SET vector_search_parallel=(2=1);
+SET innodb_parallel_read_threads=IF(2=1,4,1);
+SELECT queries INTO @before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Every list must be reachable without spending the allowance on repeated lists]
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [A small LIMIT still returns its four nearest candidates]
+SELECT queries INTO @after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+include/assert.inc [Both searches must actually execute the vector backend]
+SET vector_search_parallel=(1=1);
+SET innodb_parallel_read_threads=IF(1=1,4,1);
+SELECT queries INTO @before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Every list must be reachable without spending the allowance on repeated lists]
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [A small LIMIT still returns its four nearest candidates]
+SELECT queries INTO @after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+include/assert.inc [Both searches must actually execute the vector backend]
+DELETE FROM partition_order_docs WHERE id<=820;
+SET @q=TO_VECTOR('[0,0,0]');
+SET vector_search_parallel=(2=1);
+SET innodb_parallel_read_threads=IF(2=1,4,1);
+SELECT queries INTO @before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [An empty first probe group must not end the search]
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Continuation must still exhaust all remaining lists exactly once]
+SELECT queries INTO @after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+include/assert.inc [Both sparse searches must execute the vector backend]
+SET vector_search_parallel=(1=1);
+SET innodb_parallel_read_threads=IF(1=1,4,1);
+SELECT queries INTO @before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [An empty first probe group must not end the search]
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+(SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Continuation must still exhaust all remaining lists exactly once]
+SELECT queries INTO @after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.partition_order_docs' AND index_name='vi';
+include/assert.inc [Both sparse searches must execute the vector backend]
+DROP TABLE partition_order_docs;
+SET cte_max_recursion_depth=DEFAULT,vector_search_probes=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT,
+vector_search_parallel=DEFAULT,
+innodb_parallel_read_threads=DEFAULT;
+# IVF_AUX_TABLE partition-order continuation passed

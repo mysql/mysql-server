@@ -1,0 +1,46 @@
+# Essential vector options must survive SHOW in ANSI mode; the definition
+# must own its options after DD reopen, and SHOW must propagate allocation errors.
+--source include/have_debug.inc
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE show_tab(id BIGINT PRIMARY KEY,v VECTOR(3));
+INSERT INTO show_tab
+ WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']')) FROM seq;
+CREATE VECTOR INDEX vi ON show_tab(v) USING IVF_AUX_TABLE(lists=4);
+--let $do_not_echo_parameters=1
+--source include/restart_mysqld.inc
+--let $mode_no=0
+while ($mode_no < 3)
+{
+  SET sql_mode='';
+  if ($mode_no == 1)
+  {
+    SET sql_mode='ANSI';
+  }
+  if ($mode_no == 2)
+  {
+    SET sql_mode='ANSI,NO_BACKSLASH_ESCAPES';
+  }
+  --let $ddl=query_get_value(SHOW CREATE TABLE show_tab, Create Table, 1)
+  eval SET @ddl='$ddl';
+  --let $assert_text=IVF_AUX_TABLE SHOW retains mandatory algorithm and effective options
+  SET @expected_clause=' USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)';
+  let $assert_cond= [SELECT LOCATE(@expected_clause,@ddl)] > 0;
+  --source include/assert.inc
+  # IVF_AUX_TABLE does not build an index on an empty table. Check parsing here;
+  # populated CREATE/reopen is covered above and in effective-options tests.
+  PREPARE tab_ddl FROM @ddl;
+  DEALLOCATE PREPARE tab_ddl;
+  --inc $mode_no
+}
+SET sql_mode=DEFAULT;
+SET debug='+d,vector_definition_show_oom';
+--disable_result_log
+--error ER_OUT_OF_RESOURCES
+SHOW CREATE TABLE show_tab;
+--enable_result_log
+SET debug='-d,vector_definition_show_oom';
+DROP TABLE show_tab;
+--enable_query_log
+--echo # Vector SHOW is parseable in normal and ANSI modes and propagates errors

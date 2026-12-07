@@ -54,6 +54,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0trx.h"
 #include "trx0undo.h"
 #include "ut0mem.h"
+#include "vector0interface.h"
 
 dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
                                     const dict_index_t *index, mem_heap_t *heap,
@@ -242,6 +243,12 @@ dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
 
     dfield_copy(dfield, dfield2);
 
+    if (index->is_vector() && i == 0 && flag == ROW_BUILD_VECTOR_KEY) {
+      dfield_set_data(dfield, nullptr, 0);
+      dfield_get_type(dfield)->mtype = DATA_MISSING;
+      continue;
+    }
+
     if (!index->is_clustered()) {
       /* Fields based on virtual columns in secondary indexes are
       not themselves virtual */
@@ -251,6 +258,44 @@ dtuple_t *row_build_index_entry_low(const dtuple_t *row, const row_ext_t *ext,
     if (dfield_is_null(dfield)) {
       continue;
     }
+
+#ifndef UNIV_HOTBACKUP
+    if (index->is_vector() && i == 0 && dfield_is_ext(dfield2)) {
+      DBUG_EXECUTE_IF("vector_forbid_maintenance_lob_read", ut_error;);
+      // A logical vector entry carries the complete raw value, not a B-tree
+      // ordering prefix. The ordinary row_ext cache may contain only 3072
+      // bytes even when the vector is larger. Reuse that cache when complete;
+      // otherwise read the whole value while the caller protects the base row.
+      ulint cached_length = 0;
+      const byte *cached =
+          ext ? row_ext_lookup(ext, dict_col_get_no(index->table, col),
+                               &cached_length)
+              : nullptr;
+      if (cached == field_ref_zero) {
+        return nullptr;
+      }
+      if (cached != nullptr &&
+          cached_length == index->vector_index->metadata().byte_length()) {
+        dfield_set_data(dfield, cached, cached_length);
+      } else {
+        if (lob::ref_t(dfield2->blobref()).is_null()) {
+          return nullptr;
+        }
+        const auto *clustered = ext ? ext->index : index->table->first_index();
+        auto *data = lob::btr_copy_externally_stored_field(
+            nullptr, clustered, &len, nullptr,
+            static_cast<const byte *>(dfield_get_data(dfield2)),
+            dict_table_page_size(index->table), dfield_get_len(dfield2),
+            dict_index_is_sdi(clustered), heap);
+        if (data == nullptr) {
+          return nullptr;
+        }
+        dfield_set_data(dfield, data, len);
+      }
+      continue;
+    }
+
+#endif /* !UNIV_HOTBACKUP */
 
     if ((!ind_field || ind_field->prefix_len == 0) &&
         (!dfield_is_ext(dfield) || index->is_clustered())) {
@@ -492,7 +537,7 @@ static inline dtuple_t *row_build_low(ulint type, const dict_index_t *index,
       col = col_table->get_col(col_no);
 
       ut_ad(n_ext_cols > 0);
-      if (col->ord_part) {
+      if (col->needs_ordering_undo) {
         /* We will have to fetch prefixes of
         externally stored columns that are
         referenced by column prefixes. */

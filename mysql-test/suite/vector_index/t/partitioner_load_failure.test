@@ -1,0 +1,48 @@
+# A rejected serialized model must never become a ready runtime.
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CALL mtr.add_suppression("Failed to reload vector index");
+CALL mtr.add_suppression("Vector index marked corrupted");
+CREATE TABLE load_failure(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO load_failure WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM seq;
+CREATE VECTOR INDEX vi ON load_failure(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+--source include/restart_mysqld.inc
+--disable_query_log
+--disable_result_log
+SELECT index_memory INTO @memory_before
+ FROM information_schema.innodb_vector_indexes_memory;
+# An exception after opening the auxiliary table must release its reference,
+# the runtime latch and the memory reservation. The next load can then retry.
+SET SESSION debug='+d,vector_tab_fail_reload_allocation';
+--error ER_GET_ERRMSG
+SELECT id FROM load_failure FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[10,1,1]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SET SESSION debug='-d,vector_tab_fail_reload_allocation';
+--let $assert_text=An interrupted reload releases its memory reservation
+--let $assert_cond= `SELECT index_memory = @memory_before FROM information_schema.innodb_vector_indexes_memory`
+--source include/assert.inc
+SET SESSION debug='+d,vector_tab_reject_loaded_partitioner';
+--error ER_GET_ERRMSG
+SELECT id FROM load_failure FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[10,1,1]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SET SESSION debug='-d,vector_tab_reject_loaded_partitioner';
+--let $assert_text=A rejected partitioner releases its memory reservation
+--let $assert_cond= `SELECT index_memory = @memory_before FROM information_schema.innodb_vector_indexes_memory`
+--source include/assert.inc
+--let $assert_text=Failed partitioner reconstruction marks the index unusable
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name="test/load_failure" AND a.corrupted<>0] = 1;
+--source include/assert.inc
+--let $assert_text=Base rows remain readable without the broken index
+let $assert_cond= [SELECT COUNT(*) FROM load_failure IGNORE INDEX(vi)] = 1000;
+--source include/assert.inc
+DROP INDEX vi ON load_failure;
+DROP TABLE load_failure;
+--let $assert_text=Dropping the failed index does not release the reservation twice
+--let $assert_cond= `SELECT index_memory = @memory_before FROM information_schema.innodb_vector_indexes_memory`
+--source include/assert.inc
+--enable_result_log
+--enable_query_log
+--echo Rejected partitioner load is handled without publishing a ready runtime.

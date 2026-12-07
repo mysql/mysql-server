@@ -3,33 +3,136 @@ Warnings:
 Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
 Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
 [connection master]
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 include/rpl/sync_to_replica.inc
-SELECT * FROM information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
-vec_index_1	test.t1	TREE_SQ	3	L2_SQUARED	Ready	INDEX_READY_TO_USE	10	10	0	0	443
+# Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+include/assert.inc [Only admitted base tables have vector definitions]
+# Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [Auxiliary storage follows admitted base tables]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
 call mtr.add_suppression("Failed during replica I/O thread initialization");
 call mtr.add_suppression("Replica SQL.*Failed during replica thread initialization.* MY-013117");
 include/rpl/stop_replica.inc
 RESET REPLICA;
 # Adding debug point 'simulate_io_replica_error_on_init' to @@GLOBAL.debug
 # Adding debug point 'simulate_sql_replica_error_on_init' to @@GLOBAL.debug
+CHANGE REPLICATION SOURCE TO SOURCE_USER='root',
+SOURCE_CONNECT_RETRY=1,
+SOURCE_HOST='127.0.0.1',
+SOURCE_PORT=####0;
 Warnings:
 Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
 Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
 START REPLICA;
 include/rpl/wait_for_applier_error.inc [errno=13117]
-Last_SQL_Error = 'Fatal error: Failed during replica thread initialization'
 include/rpl/wait_for_receiver_error.inc [errno=13117]
-Last_IO_Error = 'Fatal error: Failed during replica I/O thread initialization '
 DROP INDEX vec_index_1 ON test.t1;
+DROP INDEX second_index ON test.t1;
+# Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+include/assert.inc [Only admitted base tables have vector definitions]
+# Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [Auxiliary storage follows admitted base tables]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
 # Removing debug point 'simulate_io_replica_error_on_init' from @@GLOBAL.debug
 # Removing debug point 'simulate_sql_replica_error_on_init' from @@GLOBAL.debug
 include/rpl/start_replica.inc
-SELECT * FROM information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
+# Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+include/assert.inc [Only admitted base tables have vector definitions]
+# Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [Auxiliary storage follows admitted base tables]
 include/rpl/sync_to_replica.inc
-SELECT * FROM information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
+# Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+include/assert.inc [Only admitted base tables have vector definitions]
+# Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [Auxiliary storage follows admitted base tables]
 DROP TABLE test.t1;
+include/rpl/sync_to_replica.inc
+# Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+include/assert.inc [Only admitted base tables have vector definitions]
+# Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [Auxiliary storage follows admitted base tables]
 include/rpl/deinit.inc
+Vector replication startup failure and recovery checks passed.

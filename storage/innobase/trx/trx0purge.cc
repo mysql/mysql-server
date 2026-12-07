@@ -1986,6 +1986,7 @@ ulint trx_purge(ulint n_purge_threads, /*!< in: number of purge tasks
        thr = UT_LIST_GET_NEXT(thrs, thr)) {
     purge_node_t *node = static_cast<purge_node_t *>(thr->child);
     node->free_lob_pages();
+    ut_ad(!node->debug_has_lob_pages());
   }
 
   // LOB purge has already cleared the owning references before queuing these

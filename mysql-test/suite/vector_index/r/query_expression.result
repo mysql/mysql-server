@@ -1,0 +1,67 @@
+SET vector_search_probes=1,
+vector_search_parallel=OFF,vector_search_max_expansion_postings=0;
+CREATE TABLE ann_expr(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_expr WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',IF(i IN (17,29),i,127),',0,0]')) FROM n;
+CREATE VECTOR INDEX vi ON ann_expr(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1);
+SET @x=17;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(CONCAT('[',@x,',0,0]')),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [A valid execution-constant expression is eligible for ANN]
+SELECT id INTO @ann FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(CONCAT('[',@x,',0,0]')),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT id INTO @ordinary FROM ann_expr IGNORE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(CONCAT('[',@x,',0,0]')),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [ANN and ordinary access use the same expression value]
+SELECT id INTO @ann FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,IF(@x=17,TO_VECTOR('[17,0,0]'),TO_VECTOR('invalid')),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT id INTO @ordinary FROM ann_expr IGNORE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,IF(@x=17,TO_VECTOR('[17,0,0]'),TO_VECTOR('invalid')),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Conditional query-vector evaluation preserves its short circuit]
+PREPARE ann_expr_ps FROM 'SELECT id INTO @ann FROM ann_expr FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(CONCAT("[",@x,",0,0]")),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY';
+SET @x='invalid';
+EXECUTE ann_expr_ps;
+ERROR HY000: Data cannot be converted to a valid vector: '[invalid,0,0]'
+SELECT id FROM ann_expr IGNORE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(CONCAT('[',@x,',0,0]')),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+ERROR HY000: Data cannot be converted to a valid vector: '[invalid,0,0]'
+SET @x=29;
+EXECUTE ann_expr_ps;
+include/assert.inc [An expression error does not poison a subsequent prepared execution]
+DEALLOCATE PREPARE ann_expr_ps;
+CREATE FUNCTION ann_expr_text() RETURNS VARCHAR(100) DETERMINISTIC NO SQL
+BEGIN
+SET @ann_expr_calls=COALESCE(@ann_expr_calls,0)+1;
+IF @ann_expr_error THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='query-vector expression error';
+END IF;
+RETURN '[29,0,0]';
+END|
+SET @ann_expr_calls=0,@ann_expr_error=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(ann_expr_text()),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [EXPLAIN does not call the function]
+include/assert.inc [A function with effects does not select an ANN path]
+SELECT id INTO @ann FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(ann_expr_text()),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [SELECT evaluates the function and returns the correct row]
+SET @ann_expr_calls=0;
+SELECT id INTO @ordinary FROM ann_expr IGNORE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(ann_expr_text()),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Forced ordinary access has the same result and visible side effect]
+SET @ann_expr_error=1;
+SET @ann_expr_calls=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(ann_expr_text()),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [EXPLAIN does not execute a stored function that would raise an error]
+include/assert.inc [The failing function expression does not select an ANN path]
+SELECT id FROM ann_expr FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(ann_expr_text()),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+ERROR 45000: query-vector expression error
+SELECT id FROM ann_expr IGNORE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR(ann_expr_text()),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+ERROR 45000: query-vector expression error
+DROP FUNCTION ann_expr_text;
+DROP TABLE ann_expr;
+# Query-vector expressions preserve values, errors, short circuits and function effects

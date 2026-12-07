@@ -1,9 +1,9 @@
 !include ../my.cnf
 
 [mysqld]
-cloudsql_vector=ON
-
+innodb_vector_tab_test_mode=ON
+binlog_format=ROW
 
 [ENV]
-MASTER_MYPORT=    @mysqld.1.port
-REPLICA_MYPORT=   @mysqld.2.port
+MASTER_MYPORT= @mysqld.1.port
+REPLICA_MYPORT= @mysqld.2.port

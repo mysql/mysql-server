@@ -442,18 +442,19 @@ in the read view of the current transaction.
                                                size_t n_threads,
                                                bool check_keys, ulint *n_rows);
 
-/**  Scans an clustered index for CHECK TABLE.
-If CHECK TABLE; Checks that the index contains entries in an ascending order,
+/** Scans a clustered index for CHECK TABLE.
+Checks that the index contains entries in ascending order,
 unique constraint is not broken, and calculates the number of index entries
 in the read view of the current transaction.
 @param[in]     trx                 the transaction handle
 @param[in]     index               Index to scan.
-@param[in]     n_threads           Maximum threads to use for the scan
+@param[in]     n_threads           Worker slots already reserved with
+                                  Parallel_reader::available_threads();
+ownership passes to this function. Zero scans synchronously.
 @param[out]    n_rows              Number of entries seen in consistent read.
-@param[in]     strict_error_checks Error out for any corruption if true.
 @return DB_SUCCESS or other error **/
-dberr_t parallel_check_table(
-    trx_t *trx, dict_index_t *index, size_t n_threads, ulint *n_rows);
+dberr_t parallel_check_table(trx_t *trx, dict_index_t *index, size_t n_threads,
+                             ulint *n_rows);
 
 /** Initialize this module */
 void row_mysql_init(void);

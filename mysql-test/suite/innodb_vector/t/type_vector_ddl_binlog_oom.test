@@ -1,0 +1,42 @@
+# A failure to render a CREATE statement for the binary log must abort the DDL,
+# leave no table behind, and append no incomplete statement to the binary log.
+--source include/have_debug.inc
+--source include/have_innodb_16k.inc
+--source include/have_log_bin.inc
+
+SET @saved_debug=@@session.debug;
+SET @saved_binlog_format=@@session.binlog_format;
+SET @saved_gipk=@@session.sql_generate_invisible_primary_key;
+SET SESSION binlog_format=ROW;
+
+# A temporary source is not replicated under RBR, so CREATE LIKE must serialize
+# the destination. Temporary tables cannot have vector indexes; use the existing
+# generic serialization-failure hook to exercise its failure and recovery behavior.
+CREATE TEMPORARY TABLE tmp_source (id INT PRIMARY KEY) ENGINE=InnoDB;
+--let $before= query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+SET SESSION debug='+d,sim_acq_fail_in_store_ci';
+--error ER_DA_UNKNOWN_ERROR_NUMBER
+CREATE TABLE oom_like LIKE tmp_source;
+SET SESSION debug=@saved_debug;
+--let $after= query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--disable_query_log
+eval SET @binlog_unchanged=($before=$after);
+--enable_query_log
+SELECT @binlog_unchanged AS no_binlog_event;
+if ($before != $after)
+{
+  --die Failed CREATE LIKE changed the binary log
+}
+SELECT COUNT(*) AS remaining_tables FROM information_schema.tables
+ WHERE table_schema=DATABASE() AND table_name='oom_like';
+if (`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='oom_like'`)
+{
+  --die Failed CREATE LIKE left its table behind
+}
+CREATE TABLE oom_like LIKE tmp_source;
+DROP TABLE oom_like;
+DROP TEMPORARY TABLE tmp_source;
+
+SET SESSION sql_generate_invisible_primary_key=@saved_gipk;
+SET SESSION binlog_format=@saved_binlog_format;
+--echo # CREATE serialization failures roll back without binary-log events

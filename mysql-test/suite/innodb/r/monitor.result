@@ -240,6 +240,8 @@ index_page_merge_successful	disabled
 index_page_reorg_attempts	disabled
 index_page_reorg_successful	disabled
 index_page_discards	disabled
+index_vector_long_chain_operations	disabled
+index_vector_split_density_limited	disabled
 adaptive_hash_searches	disabled
 adaptive_hash_searches_btree	disabled
 adaptive_hash_pages_added	disabled

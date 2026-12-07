@@ -1,23 +1,40 @@
 # Copyright 2026 Google LLC
-
-use test;
-create table t1 (id int primary key, embeddings vector(4));
-
---echo # Insert rows with incompatible dimensions
---error ER_VECTOR_DATA_DIMENSION_MISMATCH
-insert into t1 values (1, string_to_vector('[1.2, 2.0, -0.8]'));
---error ER_VECTOR_DATA_DIMENSION_MISMATCH
-insert into t1 values (1, string_to_vector('[1.2]'));
-
-insert into t1 values (1, string_to_vector('[1.2, 2.0, -0.8, 54]'));
-
---echo # Update a row with incompatible dimensions
---error ER_VECTOR_DATA_DIMENSION_MISMATCH
-update t1 set embeddings = string_to_vector('[1.2, 2.0, -0.8]') where id = 1;
+# Common VECTOR(n) is a maximum dimension. A trained IVF_AUX_TABLE requires exactly
+# n coordinates. Cover both contracts, including atomic INSERT ... SELECT.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET @saved_mode=@@session.sql_mode;
+SET SESSION sql_mode='STRICT_ALL_TABLES';
+CALL mtr.add_suppression('IVF_AUX_TABLE training vector has 8 bytes; expected 12');
+CALL mtr.add_suppression('Failed to scan table and build index');
+CREATE TABLE t1(id INT PRIMARY KEY, embeddings VECTOR(4));
+INSERT INTO t1 VALUES(1,STRING_TO_VECTOR('[1.2,2,-0.8]')),
+                     (2,STRING_TO_VECTOR('[1.2]')),
+                     (3,STRING_TO_VECTOR('[1.2,2,-0.8,54]'));
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[1.2,2]') WHERE id=3;
+--let $assert_text=Unindexed vector columns accept shorter INSERT and UPDATE values
+SELECT COUNT(*), SUM(OCTET_LENGTH(CAST(embeddings AS BINARY))) FROM t1
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 3 AND
+  [SELECT @assert_count_2] = 24;
+--source include/assert.inc
+--error ER_DATA_TOO_LONG
+INSERT INTO t1 VALUES(4,STRING_TO_VECTOR('[1,2,3,4,5]'));
+--error ER_DATA_TOO_LONG
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[1,2,3,4,5]') WHERE id=1;
+--error ER_DATA_TOO_LONG
+INSERT INTO t1 VALUES(5,STRING_TO_VECTOR('[1,2,3,4]')),
+                     (6,STRING_TO_VECTOR('[1,2,3,4,5]'));
+--let $assert_text=Oversized values reject the entire statement without changing earlier rows
+SELECT COUNT(*), MAX(id), SUM(OCTET_LENGTH(CAST(embeddings AS BINARY))) FROM t1
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 3 AND
+  [SELECT @assert_count_2] = 3 AND
+  [SELECT @assert_count_3] = 24;
+--source include/assert.inc
 
 --let $table_name=t2
---let $index_name=t2_idx
---let $column_name=j
 --let $dimensions=3
 --let $rows=1000
 --let $deterministic=1
@@ -25,26 +42,73 @@ update t1 set embeddings = string_to_vector('[1.2, 2.0, -0.8]') where id = 1;
 --source include/vector_data_generate.inc
 --exec $MYSQL test < "$vector_data_file" 2>&1
 --remove_file $vector_data_file
+CREATE TABLE t3(i INT PRIMARY KEY, j BLOB);
+INSERT INTO t3 SELECT i,CAST(j AS BINARY) FROM t2;
+INSERT INTO t3 VALUES(1001,STRING_TO_VECTOR('[1.2,2]'));
+DELETE FROM t2;
+INSERT INTO t2 SELECT * FROM t3 ORDER BY i;
+--let $assert_text=Bulk copy into an unindexed column accepts the shorter value
+SELECT COUNT(*), SUM(OCTET_LENGTH(CAST(j AS BINARY))=8) FROM t2
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1001 AND
+  [SELECT @assert_count_2] = 1;
+--source include/assert.inc
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+CREATE VECTOR INDEX vi ON t2(j) USING IVF_AUX_TABLE(lists=10);
+--let $assert_text=Index creation rejects the mismatched populated column
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t2' AND index_name='vi'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+DELETE FROM t2 WHERE i=1001;
+CREATE VECTOR INDEX vi ON t2(j) USING IVF_AUX_TABLE(lists=10);
+START TRANSACTION;
+INSERT INTO t2 VALUES(30000,NULL);
+--error ER_GET_ERRNO
+INSERT INTO t2 SELECT i+10000,j FROM t3 ORDER BY i;
+--let $assert_text=Indexed INSERT SELECT rolls back its 1000 valid prefix rows but preserves prior transaction work
+SELECT COUNT(*), SUM(i=30000), SUM(i BETWEEN 10001 AND 11001) FROM t2
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1001 AND
+  [SELECT @assert_count_2] = 1 AND
+  [SELECT @assert_count_3] = 0;
+--source include/assert.inc
+ROLLBACK;
+--let $assert_text=Explicit rollback removes the earlier transaction's NULL row
+SELECT COUNT(*), SUM(i=30000) FROM t2
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1000 AND
+  [SELECT @assert_count_2] = 0;
+--source include/assert.inc
+# CHECK TABLE implicitly commits, so keep it after the transaction assertions.
+--let $check_message= query_get_value(CHECK TABLE t2, Msg_text, 1)
+--let $assert_text=Auxiliary index remains consistent after failed bulk copy
+--let $assert_cond= "$check_message" = "OK"
+--source include/assert.inc
+UPDATE t3 SET j=STRING_TO_VECTOR('[1.2,2,3]') WHERE i=1001;
+INSERT INTO t2 SELECT i+10000,j FROM t3 ORDER BY i;
+--let $assert_text=Corrected bulk copy successfully maintains all indexed rows
+SELECT COUNT(*), SUM(i=30000), SUM(i BETWEEN 10001 AND 11001) FROM t2
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 2001 AND
+  [SELECT @assert_count_2] = 0 AND
+  [SELECT @assert_count_3] = 1001;
+--source include/assert.inc
+--let $check_message= query_get_value(CHECK TABLE t2, Msg_text, 1)
+--let $assert_text=Auxiliary index remains consistent after successful bulk copy
+--let $assert_cond= "$check_message" = "OK"
+--source include/assert.inc
 
---echo # Table has compatible dimensions except for the last row
-create table t3(i int primary key, j blob);
-insert into t3 select * from t2;
-insert into t3 values (1001, string_to_vector('[1.2, 2.0]'));
-
-delete from t2;
---echo # Insert rows with incompatible dimensions from another table
---error ER_VECTOR_DATA_DIMENSION_MISMATCH
-insert into t2 select * from t3;
-
-select vector_to_string(j) from t2 where i in (1000, 999, 998, 997);
-
---echo # Bulk insert rows with compatible dimensions
+# Retain both original 8000-row bulk generator cases. A short value is legal
+# before indexing, but cannot silently enter the backend's training data.
 --let $table_name=t4
---let $index_name=t4_idx
---let $column_name=j
---let $dimensions=3
 --let $rows=8000
---let $deterministic=1
 --let $bulk=1
 --let $add_one_less_dimension=0
 --let $vector_data_table= $table_name
@@ -53,17 +117,47 @@ select vector_to_string(j) from t2 where i in (1000, 999, 998, 997);
 --source include/vector_data_generate.inc
 --exec $MYSQL test < "$vector_data_file" 2>&1
 --remove_file $vector_data_file
-select vector_to_string(j) from t4 where i in (8000, 7999, 7998, 7997);
-
---echo # Bulk insert rows with incompatible dimensions (one row has one less dimension)
---let $add_one_less_dimension=1
+--let $assert_text=All full-dimensional bulk values were stored
+SELECT COUNT(*), MIN(OCTET_LENGTH(CAST(j AS BINARY))), MAX(OCTET_LENGTH(CAST(j AS BINARY))) FROM t4
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8000 AND
+  [SELECT @assert_count_2] = 12 AND
+  [SELECT @assert_count_3] = 12;
+--source include/assert.inc
 --let $table_name=t5
+--let $add_one_less_dimension=1
 --let $vector_data_table= $table_name
 --let $vector_data_bulk= $bulk
 --let $vector_data_short_row= $add_one_less_dimension
 --source include/vector_data_generate.inc
---error 1
 --exec $MYSQL test < "$vector_data_file" 2>&1
 --remove_file $vector_data_file
-
-drop table t1, t2, t3, t4, t5;
+--let $assert_text=The second bulk dataset contains exactly its intended shorter row
+SELECT COUNT(*), SUM(OCTET_LENGTH(CAST(j AS BINARY))=8), SUM(i=7999 AND OCTET_LENGTH(CAST(j AS BINARY))=8) FROM t5
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8000 AND
+  [SELECT @assert_count_2] = 1 AND
+  [SELECT @assert_count_3] = 1;
+--source include/assert.inc
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+CREATE VECTOR INDEX vi ON t5(j) USING IVF_AUX_TABLE(lists=10);
+--let $assert_text=The failed larger build preserves all base rows and no logical index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT (SELECT COUNT(*) FROM t5)=8000 AND (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t5' AND index_name='vi')=0] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+UPDATE t5 SET j=STRING_TO_VECTOR('[7999,8000,8001]') WHERE i=7999;
+CREATE VECTOR INDEX vi ON t5(j) USING IVF_AUX_TABLE(lists=10);
+--let $check_message= query_get_value(CHECK TABLE t5, Msg_text, 1)
+--let $assert_text=The larger build succeeds after correcting its one malformed row
+--let $assert_cond= "$check_message" = "OK"
+--source include/assert.inc
+DROP TABLE t1,t2,t3,t4,t5;
+SET SESSION sql_mode=@saved_mode;
+--enable_result_log
+--enable_query_log
+--echo # Column maximum dimensions, IVF_AUX_TABLE exact dimensions and atomic bulk mutations verified

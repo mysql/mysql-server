@@ -1,4 +1,9 @@
+# After reopen, logical values come from authoritative DD options. CONFIG
+# therefore labels them C (configured), rather than retaining the previous
+# default/generated history. Effective values and search behavior must match.
 # Copyright 2026 Google LLC
+
+--source suite/vector_index/include/have_ivf_aux_table.inc
 
 #
 # vector_index.persistence_metadata_basic
@@ -12,7 +17,7 @@
 ### check index's dist_measure configuration
 
 # cosine distance
-create vector index v1 on t1(j) distance_measure=cosine;
+create vector index v1 on t1(j) using IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -20,14 +25,14 @@ select config from information_schema.innodb_all_vector_indexes;
 --source include/restart_mysqld.inc
 
 --replace_column 1 x
-select i from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=cosine") limit 1;
+select i from t1 FORCE INDEX(v1) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1,1]'), "COSINE") FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
 drop index v1 on t1;
 
 # l2_squared distance
-create vector index v1 on t1(j) distance_measure=l2_squared;
+create vector index v1 on t1(j) using IVF_AUX_TABLE(distance=EUCLIDEAN);
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -35,14 +40,14 @@ select config from information_schema.innodb_all_vector_indexes;
 --source include/restart_mysqld.inc
 
 --replace_column 1 x
-select i from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared") limit 1;
+select i from t1 FORCE INDEX(v1) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1,1]'), "EUCLIDEAN") FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
 drop index v1 on t1;
 
-# dot_product distance
-create vector index v1 on t1(j) distance_measure=dot_product;
+# dot product distance
+create vector index v1 on t1(j) using IVF_AUX_TABLE(distance=DOT);
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -50,7 +55,7 @@ select config from information_schema.innodb_all_vector_indexes;
 --source include/restart_mysqld.inc
 
 --replace_column 1 x
-select i from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=dot_product") limit 1;
+select i from t1 FORCE INDEX(v1) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1,1]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -60,7 +65,7 @@ drop index v1 on t1;
 ### check index's num_leaves configuration
 
 # default setting
-create vector index v1 on t1(j) distance_measure=cosine;
+create vector index v1 on t1(j) using IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -68,14 +73,14 @@ select config from information_schema.innodb_all_vector_indexes;
 --source include/restart_mysqld.inc
 
 --replace_column 1 x
-select i from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=cosine") limit 1;
+select i from t1 FORCE INDEX(v1) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1,1]'), "COSINE") FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
 drop index v1 on t1;
 
 # customized num_leaves
-create vector index v1 on t1(j) distance_measure=l2_squared num_leaves=11;
+create vector index v1 on t1(j) using IVF_AUX_TABLE(distance=EUCLIDEAN,lists=11);
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -83,7 +88,7 @@ select config from information_schema.innodb_all_vector_indexes;
 --source include/restart_mysqld.inc
 
 --replace_column 1 x
-select i from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared") limit 1;
+select i from t1 FORCE INDEX(v1) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1,1]'), "EUCLIDEAN") FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 select index_name, state from information_schema.innodb_vector_indexes;
 select config from information_schema.innodb_all_vector_indexes;
 
@@ -92,4 +97,3 @@ drop index v1 on t1;
 
 ### clean up
 drop table t1;
-

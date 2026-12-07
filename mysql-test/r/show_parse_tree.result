@@ -1648,6 +1648,7 @@ Show_parse_tree
                       "type": "Item_uint"
                     }
                   ],
+                  "approximate": false,
                   "is_offset_first": false
                 }
               ]
@@ -1668,6 +1669,7 @@ Show_parse_tree
               "type": "Item_uint"
             }
           ],
+          "approximate": false,
           "is_offset_first": true
         }
       ]

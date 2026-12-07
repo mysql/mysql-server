@@ -1,0 +1,43 @@
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+--let $include_silent=1
+--let $assert_text=Reader parallelism is not randomized by test mode
+--let $assert_cond= `SELECT @@global.innodb_vector_tab_test_mode = 0`
+--source include/assert.inc
+SET SESSION innodb_parallel_read_threads=1;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=4;
+SET SESSION vector_search_max_neighbors=100;
+SET SESSION vector_search_max_expansion_postings=0;
+
+# These small postings fit together on a single 64 KiB leaf. Four centroids
+# therefore have range boundaries inside that page, not just at supremum.
+# Scan all four so the test is independent of centroid IDs and query ordering.
+CREATE TABLE reader_final (id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO reader_final WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON reader_final(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET @q=TO_VECTOR('[10,10,1]');
+
+# Unlike the three allocation hooks, this fails only the callback reached
+# after the traversal loop. The scan-local error must be updated there too.
+# Requiring this injected error also verifies that the fixture reached that
+# final callback: physical-page boundary callbacks do not use this hook.
+SET SESSION debug='+d,parallel_reader_final_page_callback_oom';
+--error ER_GET_ERRMSG
+SELECT id FROM reader_final FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SET SESSION debug='-d,parallel_reader_final_page_callback_oom';
+SELECT COUNT(*) INTO @found FROM
+ (SELECT id FROM reader_final FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+--let $assert_text=A final-page callback error permits a successful retry
+--let $assert_cond= `SELECT @found = 10`
+--source include/assert.inc
+DROP TABLE reader_final;
+--let $include_silent=0
+--echo Final-page callback errors reach both the scan and reader error states

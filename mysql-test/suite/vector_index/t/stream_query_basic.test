@@ -1,72 +1,124 @@
 # Copyright 2026 Google LLC
 
-#
-# vector_index.stream_query_basic
-
 --source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--disable_query_log
+SET SESSION cte_max_recursion_depth=10001;
+SET SESSION innodb_parallel_read_threads=1;
+# This test checks streaming over populated lists, not parallel training.
+# ScaNN uses a fixed seed, but concurrent training-data readers can append the
+# same vectors in different orders. That can leave a list empty and invalidate
+# the sparse hook's expected 50 results. Keep training input order stable here;
+# the candidate counts, cached-fetch checks and search-budget checks below stay
+# unchanged. Parallel build/search behavior has separate tests.
+SET SESSION innodb_ddl_threads=1;
+SET vector_search_max_expansion_postings=1000000, vector_search_max_neighbors=500,
+    vector_search_probes=100;
+CREATE TABLE t1(i INT PRIMARY KEY, j VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t1 WITH RECURSIVE seq(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10000)
+  SELECT i,TO_VECTOR(CONCAT('[',MOD(i,97)/96,',',MOD(i,101)/100,',',
+                            MOD(i,103)/102,']')) FROM seq;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100);
+--let $assert_text= Streaming fixture has 100 lists so smaller groups leave work available
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(num_leaves)=100 FROM information_schema.innodb_vector_indexes WHERE table_name="test.t1" AND index_name="vec_index" AND state="INDEX_READY_TO_USE"] = 1;
+--source include/assert.inc
+SET @q=TO_VECTOR('[0.1,0.2,0.3]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index)
+  WHERE j IS NOT NULL AND MOD(i,2)=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= Filtered streaming query uses IVF_AUX_TABLE through the common scan
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
 
+SELECT COUNT(*) AS one_result FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) candidates;
+# Leave 83 lists available: an unwanted second group must be observable, not
+# prevented merely because the first group exhausted all lists.
+SET vector_search_probes=17;
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+            WHERE name='single_thread_queries');
+SELECT COUNT(*) AS filtered_results FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL AND MOD(i,2)=0
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+--let $assert_text= Filtered continuation drains cached candidates without rescanning
+let $assert_cond= [SELECT count-@scans FROM information_schema.innodb_metrics WHERE name="single_thread_queries"] = 1;
+--source include/assert.inc
 
-### prepare the tables
+# Restore Google's dense ten-list case through the common cursor. Returning
+# ten cached candidates must require only one scan, with 90 lists still unused.
+SET vector_search_probes=10;
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+            WHERE name='single_thread_queries');
+SELECT COUNT(*) AS dense_ten_list_results FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+--let $assert_text= Dense ten-list group supplies ten cached results with one scan
+let $assert_cond= [SELECT count-@scans FROM information_schema.innodb_metrics WHERE name="single_thread_queries"] = 1;
+--source include/assert.inc
 
---let $table_name=t1
---let $dimensions=3
---let $rows=10000
---let $deterministic=0
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
+# The real common cursor replaces the removed forced/infinite SQL iterator
+# hooks. Keep Google's backend hook: successive scans yield 0,1,0,1,... rows.
+# The hook discards results after scanning, so real eligible postings still
+# can overflow H. Retain all 10000 when testing exhaustion of every list.
+SET vector_search_probes=100,vector_search_max_neighbors=10000;
+SET SESSION debug='+d,vector_stream_query_simulate_sparse_partitions';
+SELECT COUNT(*) AS empty_first_batch FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
 
-create vector index vec_index on t1(j) distance_measure=l2_squared;
+SET vector_search_probes=1;
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+            WHERE name='single_thread_queries');
+SELECT COUNT(*) AS exhausted_all_lists FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10000 ROWS ONLY) candidates;
+--let $assert_text= Empty batches continue until all 100 lists have been scanned
+let $assert_cond= [SELECT count-@scans FROM information_schema.innodb_metrics WHERE name="single_thread_queries"] = 100;
+--source include/assert.inc
 
-select * from information_schema.innodb_vector_indexes;
+SET vector_search_probes=10;
+SELECT COUNT(*) AS ten_list_batches FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10000 ROWS ONLY) candidates;
 
+SET vector_search_probes=1,vector_search_max_neighbors=10,
+    vector_search_max_expansion_postings=0;
+SET SESSION debug='-d,vector_stream_query_simulate_sparse_partitions';
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+            WHERE name='single_thread_queries');
+SELECT COUNT(*) AS first_group_is_populated FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) candidates;
+--let $assert_text= Budget fixture has a populated first group
+let $assert_cond= [SELECT count-@scans FROM information_schema.innodb_metrics WHERE name="single_thread_queries"] = 1;
+--source include/assert.inc
 
-### test the basic stream query
+SET vector_search_max_neighbors=11;
+SELECT COUNT(*) INTO @first_group_count FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 11 ROWS ONLY) candidates;
+--let $assert_text= The first group has more than ten eligible postings
+let $assert_cond= [SELECT @first_group_count] = 11;
+--source include/assert.inc
+SET vector_search_max_neighbors=10,vector_search_max_expansion_postings=1000000;
+SET SESSION debug='+d,vector_stream_query_simulate_sparse_partitions';
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+            WHERE name='single_thread_queries');
+# This group has more eligible postings than H. Clearing its retained output
+# in the debug hook must not undo that overflow or allow expansion.
+SELECT COUNT(*) AS exhausted_candidate_budget FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) candidates;
+--let $assert_text= Considered proposals stop continuation after the first populated group
+let $assert_cond= [SELECT count-@scans FROM information_schema.innodb_metrics WHERE name="single_thread_queries"] = 1;
+--source include/assert.inc
 
-# this flag forces stream_id to be 1
-set session debug='+d,vector_force_stream_query';
-
-# the forced stream query scans 100 partitions and will give 1 result in one go
-select if (i > 20000, 'ERROR', '6~7~~') as `what?` from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared") limit 1;
-
-
-### test the basic stream query with multiple calls (same stream_id)
-
-set session debug='-d,vector_force_stream_query';
-# this flag makes SQL layer calling storage layer until HA_ANN_EXHAUSTED
-set session debug='+d,vector_infinite_stream_query';
-
-# this index has 100 partitions, by default 1 query uses all 100 partitions in
-# one go (sub_table scan) to get the requested 10 results
-select if (i > 20000, 'ERROR', '6~7~~') as `what?` from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared") limit 10;
-
-# even the search partition is limited to 10, they still have enough data to
-# return the requested 10 results, without the need of a 2nd sub_table scan
-select if (i > 20000, 'ERROR', '6~7~~') as `what?` from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared, num_leaves_to_search=10") limit 10;
-
-
-### test the stream query on sparse partitions
-
-# this flag makes the storage layer return 1 (odd-th scan) or 0 (even-th)
-# results, to simulate a sparse partitions (e.g., a table that has most of its
-# rows deleted later after the index is created)
-set session debug='+d,vector_stream_query_simulate_sparse_partitions';
-
-# one scan will use all 100 partitions and return 0 results
-select if (i > 20000, 'ERROR', '6~7~~') as `what?` from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared") limit 10;
-
-# each scan only targets 1 partition therefore the total possible results are
-# (((100/1)/2) = 50). This validates that the NOT_ENOUGH_DATA_FOUND is returned
-# when the total number  of results reaches the limit (in 10 iteratiions)
-# cloudsql_vector_iterative_filtering_max_neighbors
-select if (i > 20000, 'ERROR', '6~7~~') as `what?` from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared, num_leaves_to_search=1") limit 10;
-
-# only 5 results are to be returned from the total 10 scans (100/10 = 10), which
-# validates that the NOT_ENOUGH_DATA_FOUND is returned when there is no more
-# partitions to scan
-select if (i > 20000, 'ERROR', '6~7~~') as `what?` from t1 order by approx_distance(j, string_to_vector('[1,1,1]'), "distance_measure=l2_squared, num_leaves_to_search=10") limit 10;
-
-
-### clean up
-drop table t1;
+SET SESSION debug='-d,vector_stream_query_simulate_sparse_partitions';
+SET vector_search_probes=100,vector_search_max_neighbors=500,
+    vector_search_max_expansion_postings=1000000;
+SELECT COUNT(*) AS subsequent_query FROM
+  (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+DROP TABLE t1;
+--enable_query_log

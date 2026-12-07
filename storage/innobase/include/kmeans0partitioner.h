@@ -4,14 +4,13 @@
 /** @file include/kmeans0partitioner.h
  KMeans partitioner wrapper */
 
-#ifndef _INCLUDE_KMEANS0PARTITIONER_H_
-#define _INCLUDE_KMEANS0PARTITIONER_H_
+#pragma once
 
 #include <memory>
 #include <string>
 
-#include "vector0types.h"
 #include "kmeans0types.h"
+#include "vector0tab_types.h"
 
 namespace ib_vector {
 
@@ -45,20 +44,21 @@ class KMeansPartitioner {
   /** Assign a KMeans native partitioner to this wrapper class
   @param[in]    part              the KMeans native partitioner
   @return this reference for syntax only */
-  KMeansPartitioner& operator = (std::shared_ptr<Partitioner> part) {
+  KMeansPartitioner &operator=(std::shared_ptr<Partitioner> part) {
     set(part);
     return *this;
   }
 
-  std::shared_ptr<Partitioner> operator -> () const { return m_partitioner; }
+  std::shared_ptr<Partitioner> operator->() const { return m_partitioner; }
 
   /** Cast this object to a (void) pointer type
   @return the address of the underlying KMeans partitioner object.
   @remarks This is designed for sanity check, e.g.
            KMeansPartitioner p1(native_kmeans_partitioner), p2;
            ut_ad(p1 && !p2); */
-  operator const void* () const {
-    return reinterpret_cast<const void*>(m_partitioner.get()); }
+  operator const void *() const {
+    return reinterpret_cast<const void *>(m_partitioner.get());
+  }
 
   // api
 
@@ -67,14 +67,14 @@ class KMeansPartitioner {
   @param[out]   result            id(s) of the partition(s) dp is mapped to
   @param[in]    num_results       override of the number of results, or 0
                                   if no overriding */
-  index_err_t tokenize(const VectorDatapointPtr& dp, Partitions* result,
+  index_err_t tokenize(const VectorDatapointPtr &dp, Partitions *result,
                        uint32_t num_results = 0);
 
   // modidifers
 
   /** Get the inner raw partitioner object
   @return the raw pointer */
-  Partitioner* get() { return m_partitioner ? m_partitioner.get() : nullptr; }
+  Partitioner *get() { return m_partitioner ? m_partitioner.get() : nullptr; }
 
   /** Release the internal KMeans partitioner object */
   void release() { m_partitioner = nullptr; }
@@ -97,6 +97,3 @@ class KMeansPartitioner {
 };
 
 } /* namespace ib_vector */
-
-#endif /* _INCLUDE_KMEANS0PARTITIONER_H_ */
-

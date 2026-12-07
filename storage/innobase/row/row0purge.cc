@@ -64,6 +64,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0rseg.h"
 #include "trx0trx.h"
 #include "trx0undo.h"
+#include "vector0interface.h"
 
 /*************************************************************************
 IMPORTANT NOTE: Any operation that generates redo MUST check that there
@@ -308,6 +309,8 @@ index tree.  Does not try to buffer the delete.
     dict_index_t *index,   /*!< in: index */
     const dtuple_t *entry) /*!< in: index entry */
 {
+  ut_ad(!index->is_vector());
+
   btr_pcur_t pcur;
   btr_cur_t *btr_cur;
   bool success = true;
@@ -433,6 +436,8 @@ if possible.
                               entry
                             */
 {
+  ut_ad(!index->is_vector());
+
   mtr_t mtr;
   btr_pcur_t pcur;
   ulint mode;
@@ -582,6 +587,8 @@ static inline void row_purge_remove_sec_if_poss(
     dict_index_t *index,   /*!< in: index */
     const dtuple_t *entry) /*!< in: index entry */
 {
+  ut_ad(!index->is_vector());
+
   ulint n_tries = 0;
 
   /*    fputs("Purge: Removing secondary record\n", stderr); */
@@ -650,6 +657,50 @@ static inline void row_purge_remove_multi_sec_if_poss(purge_node_t *node,
   }
 }
 
+/** Purge the posting incarnation retired by an eligible undo record.
+Uncommitted indexes are populated by locked backfill. Otherwise, use the exact
+clustered-key reference stored before the modifying operation. This does not
+need vector bytes in the partial historical row, including undo from before the
+index existed. Exact locator absence makes those older deletions harmless.
+Native purge eligibility and the exact deleting operation identify the target.
+Do not test whether any current clustered-row version still has the same value:
+A -> B -> A must purge the old A posting without removing or retaining it merely
+because the new A exists.
+@param[in, out] node   Row purge node positioned on the vector index.
+@return true if purged, already absent, or inapplicable; false on backend error.
+*/
+static bool row_purge_remove_vector_if_poss(purge_node_t *node) {
+  dict_index_t *index = node->index;
+  ut_ad(index->is_vector());
+  if (!index->is_committed()) {
+    return true;
+  }
+  /* modifier_trx_id and roll_ptr identify the deleting operation. trx_id
+  instead belongs to the previous clustered-row image in this undo record. */
+  // Recovery ownership belongs to the backend. A corrupt native index must
+  // retain its obligation; an auxiliary-table backend has no base-row purge
+  // work, even when its logical vector index is marked unusable.
+  const auto result =
+      index->vector_index
+          ? index->vector_index->purge_deleted_entry(
+                node->ref, {node->modifier_trx_id, node->roll_ptr})
+          : innobase_vector_op_result::ERROR;
+  if (result == innobase_vector_op_result::CORRUPTION ||
+      result == innobase_vector_op_result::ERROR) {
+    // Native purge must not acknowledge corrupt/uninterpretable history or
+    // disguise it as transient resource pressure. Like fatal native undo,
+    // stop with the undo obligation still recoverable.
+    ib::fatal(UT_LOCATION_HERE)
+        << "Vector purge "
+        << (result == innobase_vector_op_result::CORRUPTION
+                ? "corruption"
+                : "invalid operation")
+        << " for index " << index->id << ", rollback pointer "
+        << node->roll_ptr;
+  }
+  return innobase_vector_op_succeeded(result);
+}
+
 /** Purges a delete marking of a record.
  @retval true if the row was not found, or it was successfully removed
  @retval false the purge needs to be suspended because of
@@ -663,7 +714,7 @@ static inline void row_purge_remove_multi_sec_if_poss(purge_node_t *node,
 
   while (node->index != nullptr) {
     /* skip corrupted secondary index */
-    dict_table_skip_corrupt_index(node->index);
+    dict_table_skip_corrupt_index(node->index, /*skip_vector=*/false);
 
     row_purge_skip_uncommitted_virtual_index(node->index);
 
@@ -671,8 +722,13 @@ static inline void row_purge_remove_multi_sec_if_poss(purge_node_t *node,
       break;
     }
 
-    if (node->index->type != DICT_FTS && !dict_index_is_vector(node->index)) {
-      if (node->index->is_multi_value()) {
+    if (node->index->type != DICT_FTS) {
+      if (node->index->is_vector()) {
+        if (!row_purge_remove_vector_if_poss(node)) {
+          mem_heap_free(heap);
+          return false;
+        }
+      } else if (node->index->is_multi_value()) {
         row_purge_remove_multi_sec_if_poss(node, heap, false);
       } else {
         dtuple_t *entry = row_build_index_entry_low(
@@ -695,11 +751,13 @@ static inline void row_purge_remove_multi_sec_if_poss(purge_node_t *node,
  marked record if that record contained an externally stored field.
 @param[in] thr query thread
 @param[in] node row purge node
-@param[in] undo_rec record to purge */
-static void row_purge_upd_exist_or_extern_func(IF_DEBUG(const que_thr_t *thr, )
-                                                   purge_node_t *node,
-                                               trx_undo_rec_t *undo_rec) {
+@param[in] undo_rec record to purge
+@return true if purge completed, false if it should be retried */
+[[nodiscard]] static bool row_purge_upd_exist_or_extern_func(
+    IF_DEBUG(const que_thr_t *thr, ) purge_node_t *node,
+    trx_undo_rec_t *undo_rec) {
   mem_heap_t *heap;
+  bool purged = true;
 
   ut_ad(!node->table->skip_alter_undo);
 
@@ -713,7 +771,7 @@ static void row_purge_upd_exist_or_extern_func(IF_DEBUG(const que_thr_t *thr, )
   while (node->index != nullptr) {
     bool non_mv_upd = false;
 
-    dict_table_skip_corrupt_index(node->index);
+    dict_table_skip_corrupt_index(node->index, /*skip_vector=*/false);
 
     row_purge_skip_uncommitted_virtual_index(node->index);
 
@@ -725,15 +783,24 @@ static void row_purge_upd_exist_or_extern_func(IF_DEBUG(const que_thr_t *thr, )
     que_thr_t *thr = nullptr;
 #endif
 
-    if (dict_index_is_vector(node->index)) {
-      node->index = node->index->next();
-      continue;
-    }
-
-    if (row_upd_changes_ord_field_binary(
+    /* A vector posting can acquire a new MVCC lifetime without changing its
+    value (an own-write visibility refresh). The exact operation token makes
+    purge_deleted_entry a no-op for indexes which this undo record did not
+    touch. */
+    if (node->index->is_vector() ||
+        row_upd_changes_ord_field_binary(
             node->index, node->update, thr, nullptr, nullptr,
             (node->index->is_multi_value() ? &non_mv_upd : nullptr))) {
-      if (node->index->is_multi_value()) {
+      if (node->index->is_vector()) {
+        if (!row_purge_remove_vector_if_poss(node)) {
+          // Keep the undo obligation, but still purge its LOB references.
+          // Another worker may already have destroyed this LOB and queued
+          // its first page for freeing at the end of the batch. Leaving an
+          // old partial-update reference live would make replay unsafe.
+          purged = false;
+          break;
+        }
+      } else if (node->index->is_multi_value()) {
         row_purge_remove_multi_sec_if_poss(node, heap, !non_mv_upd);
       } else {
         /* Build the older version of the index entry */
@@ -830,12 +897,14 @@ skip_secondaries:
       mtr_commit(&mtr);
     }
   }
+
+  return purged;
 }
 
-inline void row_purge_upd_exist_or_extern(const que_thr_t *thr [[maybe_unused]],
+inline bool row_purge_upd_exist_or_extern(const que_thr_t *thr [[maybe_unused]],
                                           purge_node_t *node,
                                           trx_undo_rec_t *undo_rec) {
-  row_purge_upd_exist_or_extern_func(IF_DEBUG(thr, ) node, undo_rec);
+  return row_purge_upd_exist_or_extern_func(IF_DEBUG(thr, ) node, undo_rec);
 }
 
 /** Parses the row reference and other info in a modify undo log record.
@@ -933,7 +1002,7 @@ try_again:
       dict_sys_mutex_exit();
 
       if (node->table != nullptr) {
-        if (node->table->is_fts_aux() || node->table->is_vector_sub_table) {
+        if ((node->table->is_fts_aux() || node->table->is_vector_sub_table)) {
           table_id_t parent_id = node->table->parent_id;
 
           dd_table_close(node->table, thd, &node->mdl, false);
@@ -997,8 +1066,9 @@ try_again:
         node->table = nullptr;
 
       } else {
-        bool is_aux = node->table->is_fts_aux() ||
-          node->table->is_vector_sub_table;
+        bool is_aux =
+            (node->table->is_fts_aux() || node->table->is_vector_sub_table);
+
         dd_table_close(node->table, thd, &node->mdl, false);
         if (is_aux && node->parent) {
           dd_table_close(node->parent, thd & node->parent_mdl, false);
@@ -1029,8 +1099,8 @@ try_again:
       dd_table_close(node->table, thd, &node->mdl, false);
       node->table = nullptr;
     } else {
-      bool is_aux = node->table->is_fts_aux() ||
-          node->table->is_vector_sub_table;
+      bool is_aux =
+          (node->table->is_fts_aux() || node->table->is_vector_sub_table);
       dd_table_close(node->table, thd, &node->mdl, false);
       if (is_aux && node->parent) {
         dd_table_close(node->parent, thd, &node->parent_mdl, false);
@@ -1058,8 +1128,8 @@ try_again:
       }
       node->table = nullptr;
     } else {
-      bool is_aux = node->table->is_fts_aux() ||
-          node->table->is_vector_sub_table;
+      bool is_aux =
+          (node->table->is_fts_aux() || node->table->is_vector_sub_table);
       dd_table_close(node->table, thd, &node->mdl, false);
       if (is_aux && node->parent) {
         dd_table_close(node->parent, thd, &node->parent_mdl, false);
@@ -1128,7 +1198,11 @@ try_again:
     case TRX_UNDO_UPD_EXIST_REC:
       DBUG_EXECUTE_IF("innodb_purge_sleep_12",
                       std::this_thread::sleep_for(std::chrono::seconds(5)););
-      row_purge_upd_exist_or_extern_func(IF_DEBUG(thr, ) node, undo_rec);
+      purged =
+          row_purge_upd_exist_or_extern_func(IF_DEBUG(thr, ) node, undo_rec);
+      if (!purged) {
+        break;
+      }
       MONITOR_INC(MONITOR_N_UPD_EXIST_EXTERN);
       break;
   }
@@ -1152,8 +1226,8 @@ try_again:
       dd_table_close(node->table, thd, &node->mdl, false);
       node->table = nullptr;
     } else {
-      bool is_aux = node->table->is_fts_aux() ||
-          node->table->is_vector_sub_table;
+      bool is_aux =
+          (node->table->is_fts_aux() || node->table->is_vector_sub_table);
       dd_table_close(node->table, thd, &node->mdl, false);
       if (is_aux && node->parent) {
         dd_table_close(node->parent, thd, &node->parent_mdl, false);

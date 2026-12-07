@@ -40,6 +40,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "row0types.h"
 #include "trx0types.h"
 #include "univ.i"
+#include "vector0types.h"
 
 /** Checks if foreign key constraint fails for an index entry. Sets shared locks
  which lock either the success or the failure of the constraint. NOTE that
@@ -85,13 +86,16 @@ optimistic or pessimistic descent down the index tree.
 BTR_NO_UNDO_LOG_FLAG) and a duplicate can't occur.
 @param[in] dup_chk_only If true, just do duplicate check and return. don't
 execute actual insert.
+@param[out] vector_context Optional exact clustered mutation identity for
+subsequent vector secondary-index maintenance.
 @retval DB_SUCCESS on success
 @retval DB_LOCK_WAIT on lock wait when !(flags & BTR_NO_LOCKING_FLAG)
 @retval DB_FAIL if retry with BTR_MODIFY_TREE is needed
 @return error code */
 [[nodiscard]] dberr_t row_ins_clust_index_entry_low(
     uint32_t flags, ulint mode, dict_index_t *index, ulint n_uniq,
-    dtuple_t *entry, que_thr_t *thr, bool dup_chk_only);
+    dtuple_t *entry, que_thr_t *thr, bool dup_chk_only,
+    innobase_vector_mutation_context *vector_context = nullptr);
 
 /** Tries to insert an entry into a secondary index. If a record with exactly
 the same fields is found, the other record is necessarily marked deleted.
@@ -137,9 +141,9 @@ dberr_t row_ins_index_entry_set_vals(const dict_index_t *index, dtuple_t *entry,
     dict_index_t *index, /*!< in: clustered index */
     dtuple_t *entry,     /*!< in/out: index entry to insert */
     que_thr_t *thr,      /*!< in: query thread */
-    bool dup_chk_only);
-/*!< in: if true, just do duplicate check
-and return. don't execute actual insert. */
+    bool dup_chk_only, /*!< in: only check for duplicates, without inserting */
+    innobase_vector_mutation_context *vector_context = nullptr);
+/*!< out: optional exact mutation identity for vector secondary indexes */
 /** Inserts an entry into a secondary index. Tries first optimistic,
  then pessimistic descent down the tree. If the entry matches enough
  to a delete marked record, performs the insert by updating or delete
@@ -149,9 +153,9 @@ and return. don't execute actual insert. */
     dict_index_t *index, /*!< in: secondary index */
     dtuple_t *entry,     /*!< in/out: index entry to insert */
     que_thr_t *thr,      /*!< in: query thread */
-    bool dup_chk_only);
-/*!< in: if true, just do duplicate check
-and return. don't execute actual insert. */
+    bool dup_chk_only, /*!< in: only check for duplicates, without inserting */
+    const innobase_vector_mutation_context *vector_context = nullptr);
+/*!< in: clustered mutation identity; required for transactional vector DML */
 /** Inserts a row to a table. This is a high-level function used in
  SQL execution graphs.
  @return query thread to run next or NULL */
@@ -188,6 +192,11 @@ struct ins_node_t {
   /** When there is a lock wait error, this remembers current position of
   the multi-value field, before which the values have been inserted */
   uint32_t ins_multi_val_pos;
+
+  /** Identity of the clustered insertion's undo record. Keep it across
+  secondary-index lock waits: another secondary index can execute a foreign
+  key cascade and advance the transaction's undo counter before vector DML. */
+  innobase_vector_mutation_context vector_context;
 
   ulint magic_n;
 };

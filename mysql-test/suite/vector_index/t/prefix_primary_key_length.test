@@ -1,0 +1,31 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+--echo # The auxiliary key contains the short indexed prefix of a wide column
+CREATE TABLE prefix_length(p VARCHAR(4000) CHARACTER SET latin1 NOT NULL,
+ v VECTOR(1) NOT NULL, PRIMARY KEY(p(10))) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO prefix_length WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT CONCAT(LPAD(i,10,'0'),'-old'),
+        TO_VECTOR(CONCAT('[',IF(i=1,0,1000+i),']')) FROM seq;
+CREATE VECTOR INDEX vi ON prefix_length(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET SESSION vector_search_probes=4;
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes
+ WHERE index_name='vi');
+SELECT p FROM prefix_length FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT queries>@before AS used_vector_index
+ FROM information_schema.innodb_vector_indexes WHERE index_name='vi';
+UPDATE prefix_length SET p='0000000001-new' WHERE p='0000000001-old';
+SELECT p FROM prefix_length FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+DROP TABLE prefix_length;
+
+--echo # A genuinely wide indexed key still exceeds the auxiliary-key budget
+CREATE TABLE wide_key(p VARCHAR(3001) CHARACTER SET latin1 NOT NULL,
+ v VECTOR(1) NOT NULL, PRIMARY KEY(p)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON wide_key(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+DROP TABLE wide_key;
+SET SESSION vector_search_probes=DEFAULT;

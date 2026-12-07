@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 # Testing CREATE ... SELECT and CREATE ... LIKE
 
 use test;
@@ -8,9 +10,9 @@ use test;
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
 
-CREATE VECTOR INDEX vec_index ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product NUM_LEAVES=10;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8,lists=10);
 
---error ER_VECTOR_INDEX_DURING_CREATE_TABLE
+--error ER_NOT_SUPPORTED_YET
 CREATE TABLE t2 LIKE t1;
 
 CREATE TABLE t2 AS SELECT * FROM t1;

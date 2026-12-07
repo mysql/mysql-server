@@ -1,0 +1,37 @@
+SET SESSION innodb_parallel_read_threads=1,innodb_ddl_threads=1;
+CREATE TABLE cache_cancel(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO cache_cancel WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi_cache_cancel ON cache_cancel(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+SET SESSION innodb_parallel_read_threads=1;
+SET vector_search_parallel=OFF,vector_search_probes=1,
+vector_search_max_neighbors=500,vector_search_max_expansion_postings=1000000;
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT id FROM cache_cancel FORCE INDEX(vi_cache_cancel)
+WHERE id=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [The cached-candidate cancellation fixture uses ANN]
+SET DEBUG_SYNC='innodb_vector_before_clustered_lookup SIGNAL cache_ready WAIT_FOR cache_continue TIMEOUT 30';
+SELECT id FROM cache_cancel FORCE INDEX(vi_cache_cancel) WHERE id=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SET DEBUG_SYNC='now WAIT_FOR cache_ready TIMEOUT 30';
+KILL QUERY <connection_id>;
+SET DEBUG_SYNC='now SIGNAL cache_continue';
+ERROR 70100: Query execution was interrupted
+SET DEBUG_SYNC='RESET';
+SET SESSION lock_wait_timeout=5;
+DROP INDEX vi_cache_cancel ON cache_cancel;
+CREATE VECTOR INDEX vi_cache_cancel ON cache_cancel(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+SET @found=NULL;
+SELECT id INTO @found FROM cache_cancel FORCE INDEX(vi_cache_cancel)
+WHERE id=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [The interrupted connection can drain a fresh candidate cache]
+DROP TABLE cache_cancel;
+SET SESSION lock_wait_timeout=DEFAULT;
+SET DEBUG_SYNC='RESET';
+Cached candidate cancellation permits DDL and cursor reuse.

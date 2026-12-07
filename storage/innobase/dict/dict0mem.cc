@@ -51,6 +51,8 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "read0read_view_interface.h"
 #include "rem0rec.h"
 #include "ut0crc32.h"
+#include "vector0common.h"
+#include "vector0interface.h"
 #endif /* !UNIV_HOTBACKUP */
 
 #include <iostream>
@@ -774,6 +776,9 @@ void dict_mem_index_free(dict_index_t *index) /*!< in: index */
   ut_ad(index);
   ut_ad(index->magic_n == DICT_INDEX_MAGIC_N);
 
+#ifndef UNIV_HOTBACKUP
+  innobase_vector_free_instance(index);
+#endif
   index->destroy_fields_array();
 
 #ifndef UNIV_HOTBACKUP
@@ -798,7 +803,6 @@ void dict_mem_index_free(dict_index_t *index) /*!< in: index */
 #endif /* !UNIV_HOTBACKUP */
 
   index->rtr_srs.reset();
-  index->vec_index_info.reset();
 
   mem_heap_free(index->heap);
 }

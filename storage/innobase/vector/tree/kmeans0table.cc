@@ -6,19 +6,20 @@
 #include <cstring>
 #include <format>
 #include <memory>
+#include <new>
 #include <random>
 #include <string>
 #include <unordered_map>
 #include <utility>
 
-#include <vector0types.h>
+#include "kmeans0index.h"
+#include "kmeans0table.h"
+#include "kmeans0types.h"
 #include "vector0build.h"
 #include "vector0dd.h"
 #include "vector0pk.h"
+#include "vector0tab_types.h"
 #include "vector0vector.h"
-#include "kmeans0types.h"
-#include "kmeans0index.h"
-#include "kmeans0table.h"
 
 #include "btr0btr.h"
 #include "btr0pcur.h"
@@ -46,6 +47,7 @@
 #include "row0mysql.h"
 #include "row0row.h"
 #include "row0upd.h"
+#include "scope_guard.h"
 #include "srv0srv.h"
 #include "trx0trx.h"
 #include "univ.i"
@@ -54,6 +56,7 @@
 #include "ut0log.h"
 #include "ut0lst.h"
 #include "ut0stage.h"
+#include "vector0tab_ddl.h"
 
 namespace ib_vector {
 
@@ -61,8 +64,8 @@ namespace ib_vector {
 //       we don't crash unless absolutely ncessary. The preferred way
 //       is to mark the index corrupt so user can rebuild.
 
-KMeansTable::KMeansTable(KMeansIndex* index, que_thr_t* thr,
-                     CreateVectorIndexInfo* create_info)
+KMeansTable::KMeansTable(KMeansIndex *index, que_thr_t *thr,
+                         CreateVectorIndexInfo *create_info)
     : m_index(index), m_que_thr(thr), m_create_info(create_info) {
   ut_a(m_index);
   ut_a(m_create_info != nullptr || m_que_thr != nullptr);
@@ -70,8 +73,8 @@ KMeansTable::KMeansTable(KMeansIndex* index, que_thr_t* thr,
   m_heap = mem_heap_create(2048, UT_LOCATION_HERE);
 }
 
-KMeansTable::KMeansTable(KMeansIndex* index, dict_table_t* base_table)
-    : m_index(index), m_base_table(base_table) {
+KMeansTable::KMeansTable(KMeansIndex *index, dict_index_t *vector_index)
+    : m_index(index), m_vector_index(vector_index) {
   // no point guessing how big the partitioner data is
   m_heap = mem_heap_create(1, UT_LOCATION_HERE);
 }
@@ -84,7 +87,7 @@ KMeansTable::~KMeansTable() {
   if (m_upd_node != nullptr) {
     if (m_upd_node->pcur != nullptr) {
       m_upd_node->pcur->close();
-     btr_pcur_t::free_for_mysql(m_upd_node->pcur);
+      btr_pcur_t::free_for_mysql(m_upd_node->pcur);
     }
 
     if (m_upd_node->update != nullptr) {
@@ -104,43 +107,14 @@ KMeansTable::~KMeansTable() {
 }
 
 dberr_t KMeansTable::persist() {
-  dberr_t err = DB_SUCCESS;
-  if (m_que_thr) {
-    // this is when DML happens on the base table, the persist() call there
-    // only has que_thr_t* info. TABLE* input is set to NULL
-    MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_MUTATIONS);
-    switch (que_node_get_type(m_que_thr->run_node)) {
-      case QUE_NODE_INSERT: {
-        err = insert_row();
-        break;
-      }
-      case QUE_NODE_UPDATE: {
-        // value in m_old_pk signifies the fact that sub_table update is
-        // needed therefore the necessary data had been populated through
-        // an earlier get_upd_data() call
-        if (m_old_pk) {
-          err = update_row();
-        }
-        break;
-      }
-      default:
-        ut_a(0);
-    }
-  } else {
-    // this is when index build happens.
-    err = backfill();
-  }
-
-  if (err != DB_SUCCESS && m_que_thr) {
-    MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_MUTATIONS_FAILED);
-  }
-  return err;
+  ut_a(m_create_info != nullptr && m_que_thr == nullptr);
+  return backfill();
 }
 
-std::pair<dberr_t, void*> KMeansTable::load() {
-  ut_a(!m_que_thr && !m_create_info && m_base_table);
+std::pair<dberr_t, void *> KMeansTable::load() {
+  ut_a(!m_que_thr && !m_create_info && m_vector_index);
 
-  auto info = dict_table_get_vector_index_info(m_base_table);
+  auto info = tab_index_info(m_vector_index);
   ut_a(info);
 
   MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_TREE_LOAD);
@@ -150,13 +124,21 @@ std::pair<dberr_t, void*> KMeansTable::load() {
   auto multipliers_len = m_index->dims() * sizeof(VectorDataT);
   auto sub_table = info->open_sub_table();
   ut_a(sub_table);
-  byte* data = nullptr;
+  auto close_table =
+      create_scope_guard([&] { info->close_sub_table(sub_table); });
+  DBUG_EXECUTE_IF("vector_tab_fail_reload_allocation", throw std::bad_alloc(););
+  byte *data = nullptr;
   auto err = get_partitioner(sub_table, &data, partitioner_len);
   if (err != DB_SUCCESS) {
     goto func_exit;
   }
 
-  m_index->set_partitioner((const char*)data, partitioner_len);
+  // Readable bytes do not imply a valid model. Do not publish a ready index
+  // unless ScaNN successfully reconstructed its partitioner.
+  if (!m_index->set_partitioner((const char *)data, partitioner_len)) {
+    err = DB_INDEX_CORRUPT;
+    goto func_exit;
+  }
 
   // load the multipliers
   err = get_multipliers(sub_table, &data, multipliers_len);
@@ -166,13 +148,11 @@ std::pair<dberr_t, void*> KMeansTable::load() {
 
   {
     multipliers_len /= sizeof(VectorDataT);
-    auto mult = absl::MakeConstSpan((const VectorDataT*)data, multipliers_len);
+    auto mult = absl::MakeConstSpan((const VectorDataT *)data, multipliers_len);
     m_index->set_multipliers(mult);
   }
 
 func_exit:
-  // close the sub_table
-  info->close_sub_table(sub_table);
   if (err != DB_SUCCESS) {
     MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_TREE_LOAD_FAILED);
   } else {
@@ -181,99 +161,116 @@ func_exit:
   return std::make_pair(err, err == DB_SUCCESS ? m_index : nullptr);
 }
 
-dberr_t KMeansTable::sync_mutation(que_thr_t* thr) {
+dberr_t KMeansTable::mutate(dict_index_t *vector_index,
+                            const dtuple_t *old_entry,
+                            const dtuple_t *new_entry,
+                            const innobase_vector_update_fields &fields) {
   ut_a(m_que_thr != nullptr && m_create_info == nullptr);
+  ut_a(old_entry != nullptr || new_entry != nullptr);
+  m_vector_index = vector_index;
+  const auto *clustered = m_vector_index->table->first_index();
 
-  switch (que_node_get_type(m_que_thr->run_node)) {
-    case QUE_NODE_INSERT: {
-      // TODO: we can consider a get_ins_data() here and use m_new_pk
-      //       and m_new_embedding to store the data. There will be an
-      //       unnecessary op (an almost empty dtuple shell) involved,
-      //       but,
-      //       symmetry is beauty!
-      break;
+  // Entries borrow row-operation memory for this synchronous callback. Map PK
+  // parts by dictionary position, never by base-row or query-node layout.
+  auto primary_key = [&](const dtuple_t *entry) -> dtuple_t * {
+    if (entry == nullptr) {
+      return nullptr;
     }
-    case QUE_NODE_UPDATE: {
-      auto base_upd_node = static_cast<const upd_node_t*>(m_que_thr->run_node);
-      if (upd_needed(base_upd_node)) {
-        get_upd_data(base_upd_node);
+    const auto fields = dict_index_get_n_unique(clustered);
+    auto *key = dtuple_create(m_heap, fields);
+    dict_index_copy_types(key, clustered, fields);
+    for (ulint i = 0; i < fields; ++i) {
+      const auto pos = dict_index_get_nth_field_pos(vector_index, clustered, i);
+      if (pos == ULINT_UNDEFINED || pos >= dtuple_get_n_fields(entry)) {
+        return nullptr;
       }
-      break;
+      const auto *field = dtuple_get_nth_field(entry, pos);
+      if (dfield_is_null(field) || dfield_is_ext(field)) {
+        return nullptr;
+      }
+      dfield_copy(dtuple_get_nth_field(key, i), field);
     }
-    default:
-      ut_a(0);
+    return key;
+  };
+  m_old_pk = old_entry;
+  if (m_old_pk &&
+      dtuple_get_n_fields(m_old_pk) != dict_index_get_n_unique(clustered)) {
+    return DB_ERROR;
   }
+  const bool insert = old_entry == nullptr;
+  const bool new_key_needed =
+      new_entry != nullptr && (insert || fields.primary_key_updated);
+  m_new_pk = new_key_needed ? primary_key(new_entry) : nullptr;
+  if (new_key_needed && m_new_pk == nullptr) {
+    return DB_ERROR;
+  }
+  if (new_entry != nullptr && (insert || fields.vector_updated)) {
+    if (dtuple_get_n_fields(new_entry) == 0) {
+      return DB_ERROR;
+    }
+    const auto *vector = dtuple_get_nth_field(new_entry, 0);
+    if (dfield_is_ext(vector) ||
+        (!dfield_is_null(vector) &&
+         dfield_get_len(vector) != m_index->dims() * sizeof(float))) {
+      // This is valid base-column input rejected by the index's dimension
+      // contract. DB_ERROR is fatal in row_mysql_handle_errors(); use the
+      // vector statement-error code so base and auxiliary changes roll back.
+      return DB_VECTOR_INDEX_ERROR;
+    }
+    m_new_embedding =
+        static_cast<dfield_t *>(mem_heap_alloc(m_heap, sizeof(dfield_t)));
+    dfield_copy(m_new_embedding, vector);
+  }
+  // A PK-only update must not repartition or requantize the vector. The row
+  // layer already knows which inputs were updated, so do not rediscover that
+  // information by comparing potentially large vector values.
+  // With neither field changed, the common row layer explicitly requested a
+  // visibility refresh: create an auxiliary MVCC version without changing its
+  // key, partition or quantized content. Ordinary payload updates do not call
+  // us.
 
-  // TODO: consider translating all ut_a(..)'s inside this call to DB_ERROR
-  return DB_SUCCESS;
-}
-
-dberr_t KMeansTable::insert_row() {
-  dberr_t err = DB_SUCCESS;
-
-  auto base_ins_node = static_cast<const ins_node_t*>(m_que_thr->run_node);
-  auto base_table = base_ins_node->table;
-  ut_a(que_node_get_type(base_ins_node) == QUE_NODE_INSERT);
-
-  auto vec_info = dict_table_get_vector_index_info(base_table);
-  auto st_handle = vec_info->load_index_and_open_sub_table(base_table);
-  if (st_handle == nullptr) {
+  auto info = tab_index_info(vector_index);
+  auto *auxiliary = info->load_index_and_open_sub_table(vector_index);
+  if (auxiliary == nullptr) {
     return DB_VEC_INDEX_LOAD_FAILED;
   }
-
-  err = build_ins_node(base_ins_node, st_handle);
-  ut_a(err == DB_SUCCESS && m_ins_node);
-
-  vec_info->release_index_lock();
-
-  err = run_node(m_ins_node);
-
+  struct Auxiliary_guard {
+    std::shared_ptr<VectorIndexInfo> info;
+    dict_table_t *table;
+    bool locked{true};
+    ~Auxiliary_guard() {
+      if (locked) {
+        info->release_index_lock();
+      }
+      info->close_sub_table(table);
+    }
+    void unlock() {
+      info->release_index_lock();
+      locked = false;
+    }
+  } guard{info, auxiliary};
+  MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_MUTATIONS);
+  dberr_t err = insert ? build_ins_node(auxiliary)
+                       : build_upd_node(new_entry == nullptr, auxiliary);
+  guard.unlock();
   if (err == DB_SUCCESS) {
-    // update stats for sub_table
-    vec_info->inc_mutations();
-    srv_stats.n_rows_inserted.inc();
-    dict_table_n_rows_inc(st_handle);
-    row_update_statistics_if_needed(st_handle);
+    err = run_node(insert ? static_cast<que_node_t *>(m_ins_node)
+                          : static_cast<que_node_t *>(m_upd_node));
   }
-
-  vec_info->close_sub_table(st_handle);
-  return err;
-}
-
-dberr_t KMeansTable::update_row() {
-  dberr_t err = DB_SUCCESS;
-
-  auto base_upd_node = static_cast<const upd_node_t*>(m_que_thr->run_node);
-  ut_a(que_node_get_type(base_upd_node) == QUE_NODE_UPDATE);
-  ut_a(base_upd_node->state == UPD_NODE_UPDATE_CLUSTERED ||
-       base_upd_node->state == UPD_NODE_UPDATE_ALL_SEC);
-  ut_a(base_upd_node->has_clust_rec_x_lock);
-
-  auto base_table = base_upd_node->table;
-  auto vec_info = dict_table_get_vector_index_info(base_table);
-  auto st_handle = vec_info->load_index_and_open_sub_table(base_table);
-  if (st_handle == nullptr) {
-    return DB_VEC_INDEX_LOAD_FAILED;
-  }
-
-  err = build_upd_node(base_upd_node, st_handle);
-
-  vec_info->release_index_lock();
-
-  if (m_upd_node) {
-    err = run_node(m_upd_node);
-    if (err == DB_SUCCESS) {
-      // update stats for sub_table
-      vec_info->inc_mutations();
-      if (m_upd_node->is_delete) {
-        srv_stats.n_rows_deleted.inc();
-      } else {
-        srv_stats.n_rows_updated.inc();
-      }
+  if (err == DB_SUCCESS) {
+    info->inc_mutations();
+    if (insert) {
+      srv_stats.n_rows_inserted.inc();
+      dict_table_n_rows_inc(auxiliary);
+      row_update_statistics_if_needed(auxiliary);
+    } else if (new_entry == nullptr) {
+      srv_stats.n_rows_deleted.inc();
+    } else {
+      srv_stats.n_rows_updated.inc();
     }
+  } else {
+    MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_MUTATIONS_FAILED);
   }
-
-  vec_info->close_sub_table(st_handle);
   return err;
 }
 
@@ -309,7 +306,7 @@ dberr_t KMeansTable::backfill() {
   accordingly after successful return from ddl::Context::build().  */
   dberr_t err = DB_SUCCESS;
 
-  auto vec_info = dict_table_get_vector_index_info(m_create_info->m_table);
+  auto vec_info = tab_index_info(m_create_info->m_vector_index);
   ut_a(vec_info != nullptr);
   auto st_handle = vec_info->open_sub_table();
   /** We have just created the sub_table and pinned it in memory. This open
@@ -317,38 +314,37 @@ dberr_t KMeansTable::backfill() {
   ut_a(st_handle != nullptr);
 
   /* We have two indexes to build in sub_table. */
-  dict_index_t* indexes_to_build[2];
+  dict_index_t *indexes_to_build[2];
   indexes_to_build[0] = st_handle->first_index();
   indexes_to_build[1] = st_handle->first_index()->next();
 
   auto seq = ddl::Sequence(nullptr, 0, 0);
 
-  /* For sub_table we have two keys. The PK and the unique index on base_pk. We
-  add the key number of vector index in the base_table as third entry here.
-  This is used internally by the ddl threads to report an error. We map any
-  errors back to the vector index instead of one of the specific sub_table
-  indexes. */
-  ulint key_numbers[3] = {0, 1, m_create_info->m_key_num};
+  /* Both physical indexes report errors against their logical vector index.
+  There is one ordinary error-key mapping entry per target index. */
+  ulint key_numbers[2] = {m_create_info->m_key_num, m_create_info->m_key_num};
 
   auto trx = m_create_info->m_trx;
 
   // find a reasonable memory size to parallel building
-  ulong memory_limit = std::max(m_create_info->m_mem_size,
-                                thd_ddl_buffer_size(trx->mysql_thd));
-  memory_limit = std::min(memory_limit,
-                          (ulong) std::numeric_limits<uint32_t>::max());
+  size_t memory_limit = std::max<size_t>(m_create_info->m_mem_size,
+                                         thd_ddl_buffer_size(trx->mysql_thd));
+  memory_limit =
+      std::min<size_t>(memory_limit, std::numeric_limits<uint32_t>::max());
 
   const auto num_threads = thd_ddl_threads(trx->mysql_thd);
   ib::info() << "building the index with: num_threads: " << num_threads
              << " memory_limit: " << memory_limit;
 
+  ddl::Vector_index_aux_table_build_adapter build_adapter(
+      m_create_info->m_vector_index);
   ddl::Context sub_table_build(
       trx,                     // transaction which must have an id assigned
       m_create_info->m_table,  // base table with vector column
       st_handle,               // sub table handle
       false,                   // not an online operation
       indexes_to_build,        // indexes to build on sub_table
-      key_numbers,             // dummy values for now
+      key_numbers,             // SQL error-key mapping for each target
       2,                       // number of indexes to build
       m_create_info->m_mysql_table,  // base table mysql table
       nullptr,                       // no added columns
@@ -361,7 +357,7 @@ dberr_t KMeansTable::backfill() {
       nullptr,                       // no TABLE* needed for virtual columns
       memory_limit,                  // memory limit
       num_threads,                   // number of parallel threads
-      true                           // it is a vector index build
+      &build_adapter  // IVF_AUX_TABLE conversion and worker state
   );
 
   err = sub_table_build.build();
@@ -394,59 +390,17 @@ dberr_t KMeansTable::backfill() {
   return err;
 }
 
-bool KMeansTable::upd_needed(const upd_node_t* base_upd_node) {
-  auto upd = base_upd_node->update;
-
-  // sub_table update is required if PK or embedding is updated on base table
-  auto base_index = base_upd_node->table->first_index();
-  if (base_upd_node->is_delete) {
-    return true;
-  }
-
-  auto vector_idx_pos = get_vector_col_pos(base_index);
-  for (ulint i = 0; i < upd->n_fields; i++) {
-    auto field = upd->fields + i;
-    if (field->field_no == vector_idx_pos) {
-      return true;
-    }
-
-    // for update vector field_no is position in clustered index, it is
-    // possible that the updated field is only part of PK prefix
-    for (int j = 0; j < dict_index_get_n_unique_in_tree(base_index); j++) {
-      auto col = base_index->get_col(j);
-      if (col->get_col_phy_pos() == field->field_no) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-dberr_t KMeansTable::build_ins_node(const ins_node_t* base_ins_node,
-                                  dict_table_t* sub_table) {
-  const dict_table_t* base_table = base_ins_node->table;
-  const dict_index_t* base_index = base_table->first_index();
-  const dtuple_t* base_row = base_ins_node->row;
-
-  // create the sub table insert node
+dberr_t KMeansTable::build_ins_node(dict_table_t *sub_table) {
   m_ins_node = ins_node_create(INS_DIRECT, sub_table, m_heap);
-  que_node_set_parent(m_ins_node, const_cast<ins_node_t*>(base_ins_node));
-
-  // retrieve PK from the base table row
-  auto index_entry = UT_LIST_GET_FIRST(base_ins_node->entry_list);
-  auto [pk_val, pk_len] = write_pk_from_tuple(index_entry, base_index, m_heap);
-  ut_a(pk_len != 0);
-
-  // get the value of the vector column
-  const uint32_t vec_col_pos = get_vector_col_info(base_index)->col_pos_;
-  const dfield_t* vec_field = dtuple_get_nth_field(base_row, vec_col_pos);
-  ut_a(!vec_field->ext);
-  auto [emb_data, emb_len] =
-      get_embedding_from_field(base_index, vec_field, m_heap);
+  que_node_set_parent(m_ins_node, m_que_thr->run_node);
+  auto [pk_val, pk_len] = write_pk_from_tuple(
+      m_new_pk, m_vector_index->table->first_index(), m_heap);
+  const auto *emb_data =
+      static_cast<const byte *>(dfield_get_data(m_new_embedding));
+  const auto emb_len = dfield_get_len(m_new_embedding);
 
   // create the sub_table insert node
-  dtuple_t* tuple = dtuple_create(m_heap, sub_table->get_n_cols());
+  dtuple_t *tuple = dtuple_create(m_heap, sub_table->get_n_cols());
   dict_table_copy_types(tuple, sub_table);
   ut_ad(dtuple_check_typed(tuple));
 
@@ -456,7 +410,7 @@ dberr_t KMeansTable::build_ins_node(const ins_node_t* base_ins_node,
   ut_ad(emb_len == UNIV_SQL_NULL || emb_len / 4 == (size_t)m_index->dims());
 
   for (int i = 0; i < Cols::NUM_COLS; i++) {
-    dfield_t* field = dtuple_get_nth_field(tuple, i);
+    dfield_t *field = dtuple_get_nth_field(tuple, i);
     switch (i) {
       case Cols::PARTITION_ID: {
         Partitions part;
@@ -479,10 +433,9 @@ dberr_t KMeansTable::build_ins_node(const ins_node_t* base_ins_node,
   return DB_SUCCESS;
 }
 
-dberr_t KMeansTable::build_upd_node(const upd_node_t* base_upd_node,
-                                  dict_table_t* sub_table) {
+dberr_t KMeansTable::build_upd_node(bool is_delete, dict_table_t *sub_table) {
   // find the secondary index which is based on base table PK
-  dict_index_t* sec_index = get_secondary_index(sub_table);
+  dict_index_t *sec_index = get_secondary_index(sub_table);
   ut_a(sec_index != nullptr);
 
   // get IX lock on the sub table. We know we are going to update a row
@@ -496,16 +449,20 @@ dberr_t KMeansTable::build_upd_node(const upd_node_t* base_upd_node,
   mtr_start(&mtr);
 
   // get the row (to be updated) from sub_table
-  auto base_table = base_upd_node->table;
+  auto *base_table = m_vector_index->table;
   auto row_ref = get_row(sec_index, base_table, &mtr);
+  if (row_ref == nullptr) {
+    mtr_commit(&mtr);
+    return DB_RECORD_NOT_FOUND;
+  }
 
   // create the update node for the sub_table
   ut_a(m_upd_node == nullptr);
   m_upd_node = row_create_update_node_for_mysql(sub_table, m_heap);
-  que_node_set_parent(m_upd_node, const_cast<upd_node_t*>(base_upd_node));
-  m_upd_node->is_delete = base_upd_node->is_delete;
+  que_node_set_parent(m_upd_node, m_que_thr->run_node);
+  m_upd_node->is_delete = is_delete;
 
-  dict_index_t* clust_index = sub_table->first_index();
+  dict_index_t *clust_index = sub_table->first_index();
   auto clust_pcur = m_upd_node->pcur;
   clust_pcur->open_no_init(clust_index, row_ref, PAGE_CUR_LE, BTR_SEARCH_LEAF,
                            0, &mtr, UT_LOCATION_HERE);
@@ -517,9 +474,9 @@ dberr_t KMeansTable::build_upd_node(const upd_node_t* base_upd_node,
     ut_d(ut_error);
   } else {
     // get the lock on the clustered record, no GAP lock needed
-    err = lock_clust_rec_read_check_and_lock_alt(
-        clust_block, clust_rec, clust_index,
-        LOCK_X, LOCK_REC_NOT_GAP, m_que_thr);
+    err = lock_clust_rec_read_check_and_lock_alt(clust_block, clust_rec,
+                                                 clust_index, LOCK_X,
+                                                 LOCK_REC_NOT_GAP, m_que_thr);
 
     // There is a 1:1 mapping between base_table and sub_table. We only come
     // here if we are updating a row in the base table, which implies that we
@@ -540,6 +497,7 @@ dberr_t KMeansTable::build_upd_node(const upd_node_t* base_upd_node,
     if (clust_pcur) {
       clust_pcur->close();
       btr_pcur_t::free_for_mysql(clust_pcur);
+      m_upd_node->pcur = nullptr;
     }
   }
 
@@ -548,9 +506,8 @@ dberr_t KMeansTable::build_upd_node(const upd_node_t* base_upd_node,
   return err;
 }
 
-bool KMeansTable::validate_rec(const rec_t* rec,
-                             const dtuple_t* match_entry,
-                             const dict_index_t* clust_index) {
+bool KMeansTable::validate_rec(const rec_t *rec, const dtuple_t *match_entry,
+                               const dict_index_t *clust_index) {
   std::string err_text;
   bool valid = true;
 
@@ -562,7 +519,7 @@ bool KMeansTable::validate_rec(const rec_t* rec,
 
   if (valid) {
     ulint offsets_[REC_OFFS_NORMAL_SIZE];
-    ulint* offsets = offsets_;
+    ulint *offsets = offsets_;
     rec_offs_init(offsets_);
     offsets = rec_get_offsets(rec, clust_index, offsets, ULINT_UNDEFINED,
                               UT_LOCATION_HERE, &m_heap);
@@ -592,22 +549,22 @@ bool KMeansTable::validate_rec(const rec_t* rec,
   return valid;
 }
 
-void KMeansTable::update_upd_node_fields(const rec_t* clust_rec,
-                                       const dict_index_t* base_index) {
+void KMeansTable::update_upd_node_fields(const rec_t *clust_rec,
+                                         const dict_index_t *base_index) {
   ut_a(m_upd_node);
 
   auto update = m_upd_node->update;
   auto index = update->table->first_index();
 
   ulint offsets_[REC_OFFS_NORMAL_SIZE];
-  ulint* offsets = offsets_;
+  ulint *offsets = offsets_;
   rec_offs_init(offsets_);
   offsets = rec_get_offsets(clust_rec, index, offsets, ULINT_UNDEFINED,
                             UT_LOCATION_HERE, &m_heap);
 
   ulint n_diff = 0;
 
-  auto upd = [&](const Cols upd_col, const byte* upd_data, ulint upd_len) {
+  auto upd = [&](const Cols upd_col, const byte *upd_data, ulint upd_len) {
     auto col = update->table->get_col(upd_col);
     auto field = upd_get_nth_field(update, n_diff);
     if (upd_len != UNIV_SQL_NULL) {
@@ -623,23 +580,21 @@ void KMeansTable::update_upd_node_fields(const rec_t* clust_rec,
   // update the partition id
   if (m_new_embedding) {
     // it is always possible that the partition changed
-    auto part_id =
-        get_partition_id((const byte*)(m_new_embedding->data),
-                         m_new_embedding->len);
+    auto part_id = get_partition_id((const byte *)(m_new_embedding->data),
+                                    m_new_embedding->len);
     upd(Cols::PARTITION_ID, part_id, partition_id_len);
   }
 
   // update PK
   if (m_new_pk != nullptr) {
-    auto [pk_val, pk_len] =
-        write_pk_from_tuple(m_new_pk, base_index, m_heap);
+    auto [pk_val, pk_len] = write_pk_from_tuple(m_new_pk, base_index, m_heap);
     upd(Cols::BASE_PK, pk_val, pk_len);
   }
 
   // update the content, i.e., (quantized) vector data
   if (m_new_embedding) {
     auto [q_vec, q_vec_len] = get_quantized_vector(
-        reinterpret_cast<const byte*>(m_new_embedding->data),
+        reinterpret_cast<const byte *>(m_new_embedding->data),
         m_new_embedding->len);
     upd(Cols::CONTENT, q_vec, q_vec_len);
   }
@@ -648,11 +603,27 @@ void KMeansTable::update_upd_node_fields(const rec_t* clust_rec,
   ut_d(update->validate());
 }
 
-dberr_t KMeansTable::run_node(que_node_t* node) {
-  ut_a(node == static_cast<que_node_t*>(m_ins_node) ||
-       node == static_cast<que_node_t*>(m_upd_node));
+dberr_t KMeansTable::run_node(que_node_t *node) {
+  ut_a(node == static_cast<que_node_t *>(m_ins_node) ||
+       node == static_cast<que_node_t *>(m_upd_node));
   ut_a(node);
 
+  // Auxiliary execution must not leave the caller pointing at a node owned by
+  // this temporary writer, including after lock waits and statement failures.
+  struct RestoreGraph {
+    que_thr_t *thr;
+    que_node_t *run;
+    que_node_t *previous;
+    TABLE *mysql_table;
+    ~RestoreGraph() {
+      thr->run_node = run;
+      thr->prev_node = previous;
+      if (thr->prebuilt != nullptr) {
+        thr->prebuilt->m_mysql_table = mysql_table;
+      }
+    }
+  } restore{m_que_thr, m_que_thr->run_node, m_que_thr->prev_node,
+            m_que_thr->prebuilt ? m_que_thr->prebuilt->m_mysql_table : nullptr};
   dberr_t err = DB_SUCCESS;
   auto trx = thr_get_trx(m_que_thr);
   ut_a(trx->error_state == DB_SUCCESS);
@@ -661,13 +632,14 @@ dberr_t KMeansTable::run_node(que_node_t* node) {
     m_que_thr->run_node = node;
     m_que_thr->prev_node = node;
 
-    if (node == static_cast<que_node_t*>(m_upd_node)) {
-      TABLE* temp = m_que_thr->prebuilt->m_mysql_table;
-      m_que_thr->prebuilt->m_mysql_table = nullptr;
-
+    if (node == static_cast<que_node_t *>(m_upd_node)) {
+      if (m_que_thr->prebuilt != nullptr) {
+        m_que_thr->prebuilt->m_mysql_table = nullptr;
+      }
       row_upd_step(m_que_thr);
-
-      m_que_thr->prebuilt->m_mysql_table = temp;
+      if (m_que_thr->prebuilt != nullptr) {
+        m_que_thr->prebuilt->m_mysql_table = restore.mysql_table;
+      }
     } else {
       row_ins_step(m_que_thr);
     };
@@ -699,8 +671,8 @@ dberr_t KMeansTable::run_node(que_node_t* node) {
   return err;
 }
 
-dict_index_t* KMeansTable::get_secondary_index(dict_table_t* sub_table) {
-  dict_index_t* sec_index = nullptr;
+dict_index_t *KMeansTable::get_secondary_index(dict_table_t *sub_table) {
+  dict_index_t *sec_index = nullptr;
   auto base_pk_col = sub_table->get_col(Cols::BASE_PK);
   for (auto idx = sub_table->first_index(); idx != nullptr; idx = idx->next()) {
     if (idx->n_user_defined_cols == 1 &&
@@ -714,11 +686,10 @@ dict_index_t* KMeansTable::get_secondary_index(dict_table_t* sub_table) {
   return sec_index;
 }
 
-dtuple_t* KMeansTable::get_row(dict_index_t* sec_index,
-                             dict_table_t* base_table,
-                             mtr_t* mtr) {
+dtuple_t *KMeansTable::get_row(dict_index_t *sec_index,
+                               dict_table_t *base_table, mtr_t *mtr) {
   // build an index entry to search the secondary index
-  dtuple_t* base_pk_entry = dtuple_create(m_heap, 1);
+  dtuple_t *base_pk_entry = dtuple_create(m_heap, 1);
   dtuple_set_n_fields_cmp(base_pk_entry, 1);
   dict_index_copy_types(base_pk_entry, sec_index, 1);
 
@@ -730,15 +701,15 @@ dtuple_t* KMeansTable::get_row(dict_index_t* sec_index,
 
   // open and position cursor on the secondary index record
   btr_pcur_t sec_pcur;
-  sec_pcur.open(sec_index, 0, base_pk_entry, PAGE_CUR_GE, BTR_SEARCH_LEAF,
-                mtr, UT_LOCATION_HERE);
+  sec_pcur.open(sec_index, 0, base_pk_entry, PAGE_CUR_GE, BTR_SEARCH_LEAF, mtr,
+                UT_LOCATION_HERE);
 
   ulint offsets_[REC_OFFS_NORMAL_SIZE];
-  ulint* offsets = offsets_;
+  ulint *offsets = offsets_;
   rec_offs_init(offsets_);
 
   do {
-    const rec_t* rec = sec_pcur.get_rec();
+    const rec_t *rec = sec_pcur.get_rec();
 
     // skip system records
     if (!page_rec_is_user_rec(rec)) {
@@ -775,7 +746,6 @@ dtuple_t* KMeansTable::get_row(dict_index_t* sec_index,
   if (!validate_rec(sec_pcur.get_rec(), base_pk_entry, sec_index)) {
     ut_d(ut_error);
     sec_pcur.close();
-    mtr_commit(mtr);
     return nullptr;
   }
 
@@ -788,88 +758,20 @@ dtuple_t* KMeansTable::get_row(dict_index_t* sec_index,
   return ref;
 }
 
-void KMeansTable::get_upd_data(const upd_node_t* base_upd_node) {
-  auto base_index = base_upd_node->table->first_index();
-  auto base_pcur = base_upd_node->pcur;
-  auto upd = base_upd_node->update;
-
-  ut_a(base_pcur->is_clustered());
-  ut_a(base_pcur->is_positioned());
-  ut_a(base_pcur->get_rel_pos() == BTR_PCUR_ON);
-  ut_a(base_pcur->m_old_rec != nullptr);
-  ut_a(base_pcur->m_old_n_fields ==
-       dict_index_get_n_unique_in_tree(base_index));
-
-  m_old_pk = dict_index_build_data_tuple(
-                 const_cast<dict_index_t*>(base_index),
-                 base_pcur->m_old_rec,
-                 base_pcur->m_old_n_fields,
-                 m_heap);
-
-  /* During delete, all we need is the old pk. */
-  if (base_upd_node->is_delete) {
-    return;
-  }
-
-  for (ulint i = 0; i < upd->n_fields; i++) {
-    auto field = upd->fields + i;
-    // get the new value of embedding
-    if (field->field_no == get_vector_col_pos(base_index)) {
-      m_new_embedding =
-          reinterpret_cast<dfield_t*>(mem_heap_alloc(m_heap, sizeof(dfield_t)));
-      dfield_copy(m_new_embedding, &field->new_val);
-      ut_a(m_new_embedding->len == UNIV_SQL_NULL ||
-           (m_new_embedding->len == get_vector_dim(base_index) * 4));
-    }
-
-    // get the new value of PK if it is updated
-    for (int j = 0; j < dict_index_get_n_unique_in_tree(base_index); j++) {
-      auto col = base_index->get_col(j);
-      if (col->get_col_phy_pos() == field->field_no) {
-        auto col_pos = field->field_no;
-        // it may be that the updated field is only part of PK prefix
-        if (col->has_prefix_phy_pos()) {
-          col_pos = col->get_prefix_phy_pos();
-        }
-        if (m_new_pk == nullptr) {
-          m_new_pk = dtuple_copy(m_old_pk, m_heap);
-        }
-
-        ut_a(col_pos < m_new_pk->n_fields);
-        auto df = dtuple_get_nth_field(m_new_pk, col_pos);
-        auto uf = &field->new_val;
-        dfield_copy(df, uf);
-        if (col->has_prefix_phy_pos()) {
-          // if it is a prefix, we need to adjust the length of the field
-          auto new_len = dtype_get_at_most_n_mbchars(
-              col->prtype, col->mbminmaxlen,
-              base_index->get_field(col_pos)->prefix_len, dfield_get_len(df),
-              static_cast<const char*>(dfield_get_data(df)));
-          dfield_set_len(df, new_len);
-        }
-      }
-    }
-  }
-  ut_a(m_old_pk);
-  ut_a(m_new_pk || m_new_embedding);
-}
-
-byte* KMeansTable::get_partition_id(KMeansIndex* vec_index,
-                                  const byte* data,
-                                  size_t len,
-                                  mem_heap_t* heap) {
+byte *KMeansTable::get_partition_id(KMeansIndex *vec_index, const byte *data,
+                                    size_t len, mem_heap_t *heap) {
   ut_a(len == UNIV_SQL_NULL || len == vec_index->dims() * sizeof(VectorDataT));
 
   static int64_t null_partition_id = m_null_partition_id_threshold;
-  auto buf = static_cast<byte*>(mem_heap_alloc(heap, partition_id_len));
+  auto buf = static_cast<byte *>(mem_heap_alloc(heap, partition_id_len));
   if (len == UNIV_SQL_NULL) {
-    mach_write_int_type(buf, (const byte*)&null_partition_id, partition_id_len,
+    mach_write_int_type(buf, (const byte *)&null_partition_id, partition_id_len,
                         false);
     return buf;
   }
 
-  Vector vec(reinterpret_cast<VectorDataT*>(const_cast<byte*>(data)),
-             reinterpret_cast<VectorDataT*>(const_cast<byte*>(data+len)));
+  Vector vec(reinterpret_cast<VectorDataT *>(const_cast<byte *>(data)),
+             reinterpret_cast<VectorDataT *>(const_cast<byte *>(data + len)));
 
   Partitions part;
   vec_index->tokenize(vec, &part, 1);
@@ -877,14 +779,12 @@ byte* KMeansTable::get_partition_id(KMeansIndex* vec_index,
   ut_a(part[0] >= 0);
 
   uint64_t id = part[0];
-  mach_write_int_type(buf, (const byte*)&id, partition_id_len, false);
+  mach_write_int_type(buf, (const byte *)&id, partition_id_len, false);
   return buf;
 }
 
-std::pair<byte*, size_t> KMeansTable::get_quantized_vector(KMeansIndex* vec_index,
-                                                         const byte* data,
-                                                         size_t len,
-                                                         mem_heap_t* heap) {
+std::pair<byte *, size_t> KMeansTable::get_quantized_vector(
+    KMeansIndex *vec_index, const byte *data, size_t len, mem_heap_t *heap) {
   ut_a(len == UNIV_SQL_NULL || len == vec_index->dims() * sizeof(VectorDataT));
 
   if (len == UNIV_SQL_NULL) {
@@ -892,7 +792,7 @@ std::pair<byte*, size_t> KMeansTable::get_quantized_vector(KMeansIndex* vec_inde
   }
 
   size_t dim = len / sizeof(VectorDataT);
-  auto orig_vec = absl::MakeConstSpan((VectorDataT*)data, dim);
+  auto orig_vec = absl::MakeConstSpan((VectorDataT *)data, dim);
   auto d = kmeans_wrapper::CreateDatapointFromPtr(orig_vec.data(), dim);
   vec_index->normalize_data(d.get());
 
@@ -905,10 +805,10 @@ std::pair<byte*, size_t> KMeansTable::get_quantized_vector(KMeansIndex* vec_inde
     total_len += 4;
   }
 
-  auto q_buf = static_cast<byte*>(mem_heap_alloc(heap, total_len));
+  auto q_buf = static_cast<byte *>(mem_heap_alloc(heap, total_len));
 
   /* Quantize the vector into the buffer */
-  auto q_vec = absl::MakeSpan((QuantizedDataT*)q_buf, dim);
+  auto q_vec = absl::MakeSpan((QuantizedDataT *)q_buf, dim);
   vec_index->quantize(vec, q_vec);
 
   /* Calculate and write the l2_norm based on original vector. */
@@ -925,7 +825,7 @@ std::pair<byte*, size_t> KMeansTable::get_quantized_vector(KMeansIndex* vec_inde
   return {q_buf, total_len};
 }
 
-void KMeansTable::create_query_graph(dict_table_t* sub_table) {
+void KMeansTable::create_query_graph(dict_table_t *sub_table) {
   ut_a(m_ins_node == nullptr);
   ut_a(m_que_thr == nullptr);
   ut_a(m_create_info != nullptr);
@@ -934,7 +834,7 @@ void KMeansTable::create_query_graph(dict_table_t* sub_table) {
   m_ins_node->select = nullptr;
   m_ins_node->values_list = nullptr;
 
-  dtuple_t* tuple = dtuple_create(m_heap, sub_table->get_n_cols());
+  dtuple_t *tuple = dtuple_create(m_heap, sub_table->get_n_cols());
   dict_table_copy_types(tuple, sub_table);
   ut_ad(dtuple_check_typed(tuple));
   ut_ad(!dict_table_have_virtual_index(sub_table));
@@ -944,23 +844,20 @@ void KMeansTable::create_query_graph(dict_table_t* sub_table) {
   m_que_thr = pars_complete_graph_for_exec(m_ins_node, m_create_info->m_trx,
                                            m_heap, nullptr);
 
-  auto ins_graph = static_cast<que_fork_t*>(que_node_get_parent(m_que_thr));
+  auto ins_graph = static_cast<que_fork_t *>(que_node_get_parent(m_que_thr));
   ins_graph->state = QUE_FORK_ACTIVE;
 }
 
-dberr_t KMeansTable::get_partitioner(dict_table_t* sub_table,
-                                   byte** data, ulint len) {
+dberr_t KMeansTable::get_partitioner(dict_table_t *sub_table, byte **data,
+                                     ulint len) {
   ut_a(sub_table);
   ut_a(data && len);
 
   *data = nullptr;
-  auto buf = static_cast<byte*>(mem_heap_alloc(m_heap, len));
+  auto buf = static_cast<byte *>(mem_heap_alloc(m_heap, len));
   size_t actual_len = 0;
-  auto err = read_non_leaf_row(sub_table,
-                               m_partitioner_id,
-                               m_partitioner_pk,
-                               &buf,
-                               &actual_len);
+  auto err = read_non_leaf_row(sub_table, m_partitioner_id, m_partitioner_pk,
+                               &buf, &actual_len);
   if (err == DB_SUCCESS) {
     if (actual_len != len) {
       err = DB_INDEX_CORRUPT;
@@ -972,19 +869,16 @@ dberr_t KMeansTable::get_partitioner(dict_table_t* sub_table,
   return err;
 }
 
-dberr_t KMeansTable::get_multipliers(dict_table_t* sub_table,
-                                   byte** data, ulint len) {
+dberr_t KMeansTable::get_multipliers(dict_table_t *sub_table, byte **data,
+                                     ulint len) {
   ut_a(sub_table);
   ut_a(data && len);
 
   *data = nullptr;
-  auto buf = static_cast<byte*>(mem_heap_alloc(m_heap, len));
+  auto buf = static_cast<byte *>(mem_heap_alloc(m_heap, len));
   size_t actual_len = 0;
-  auto err = read_non_leaf_row(sub_table,
-                               m_multipliers_id,
-                               m_multipliers_pk,
-                               &buf,
-                               &actual_len);
+  auto err = read_non_leaf_row(sub_table, m_multipliers_id, m_multipliers_pk,
+                               &buf, &actual_len);
   if (err == DB_SUCCESS) {
     if (actual_len != len) {
       err = DB_INDEX_CORRUPT;
@@ -996,25 +890,26 @@ dberr_t KMeansTable::get_multipliers(dict_table_t* sub_table,
   return err;
 }
 
-dberr_t KMeansTable::insert_non_leaf_row(dict_table_t* sub_table,
-                                       int64_t partition_id, byte pk) {
+dberr_t KMeansTable::insert_non_leaf_row(dict_table_t *sub_table,
+                                         int64_t partition_id, byte pk) {
   ut_a(m_index);
   create_query_graph(sub_table);
   ut_ad(m_ins_node != nullptr);
   ut_ad(m_que_thr != nullptr);
 
-  dtuple_t* tuple = dtuple_create(m_heap, sub_table->get_n_cols());
+  dtuple_t *tuple = dtuple_create(m_heap, sub_table->get_n_cols());
   dict_table_copy_types(tuple, sub_table);
   ut_ad(dtuple_check_typed(tuple));
 
   ins_node_set_new_row(m_ins_node, tuple);
 
   /* Buffer to hold partition id */
-  auto buf = static_cast<byte*>(mem_heap_alloc(m_heap, partition_id_len));
-  mach_write_int_type(buf, (const byte*)&partition_id, partition_id_len, false);
+  auto buf = static_cast<byte *>(mem_heap_alloc(m_heap, partition_id_len));
+  mach_write_int_type(buf, (const byte *)&partition_id, partition_id_len,
+                      false);
 
   for (int i = 0; i < Cols::NUM_COLS; i++) {
-    dfield_t* field = dtuple_get_nth_field(tuple, i);
+    dfield_t *field = dtuple_get_nth_field(tuple, i);
     switch (i) {
       case Cols::PARTITION_ID: {
         dfield_set_data(field, buf, partition_id_len);
@@ -1030,18 +925,18 @@ dberr_t KMeansTable::insert_non_leaf_row(dict_table_t* sub_table,
           m_index->serialized_partitioner(part_buf);
           auto len = part_buf.size();
           auto serialized_partitioner =
-              static_cast<byte*>(mem_heap_alloc(m_heap, len));
+              static_cast<byte *>(mem_heap_alloc(m_heap, len));
           memcpy(serialized_partitioner, part_buf.data(), len);
           dfield_set_data(field, serialized_partitioner, len);
 
           /** Update the tree_size in the vector index info */
-          auto info = dict_table_get_vector_index_info(m_create_info->m_table);
+          auto info = tab_index_info(m_create_info->m_vector_index);
           ut_a(info != nullptr);
           info->set_tree_size(len);
         } else {
           auto multipliers = m_index->multipliers();
           auto len = multipliers.size() * sizeof(VectorDataT);
-          dfield_set_data(field, (byte*)multipliers.data(), len);
+          dfield_set_data(field, (byte *)multipliers.data(), len);
         }
         break;
       }
@@ -1069,7 +964,7 @@ dberr_t KMeansTable::insert_non_leaf_row(dict_table_t* sub_table,
   return err;
 }
 
-dberr_t KMeansTable::persist_partitioner(dict_table_t* sub_table) {
+dberr_t KMeansTable::persist_partitioner(dict_table_t *sub_table) {
   ut_ad(m_ins_node == nullptr);
   ut_ad(m_que_thr == nullptr);
   ut_ad(m_create_info != nullptr);
@@ -1088,18 +983,18 @@ dberr_t KMeansTable::persist_partitioner(dict_table_t* sub_table) {
   return err;
 }
 
-dberr_t KMeansTable::read_non_leaf_row(dict_table_t* sub_table, int64_t id,
-                                     byte pk, byte** data, ulint* len) {
+dberr_t KMeansTable::read_non_leaf_row(dict_table_t *sub_table, int64_t id,
+                                       byte pk, byte **data, ulint *len) {
   dberr_t err = DB_SUCCESS;
   /* Build an entry to search the clustered index */
-  dict_index_t* clust_index = sub_table->first_index();
-  dtuple_t* entry = dtuple_create(m_heap, 2);
+  dict_index_t *clust_index = sub_table->first_index();
+  dtuple_t *entry = dtuple_create(m_heap, 2);
   dtuple_set_n_fields_cmp(entry, 2);
   dict_index_copy_types(entry, clust_index, 2);
   ut_ad(dtuple_check_typed(entry));
 
-  auto buf = static_cast<byte*>(mem_heap_alloc(m_heap, partition_id_len));
-  mach_write_int_type(buf, (const byte*)&id, partition_id_len, false);
+  auto buf = static_cast<byte *>(mem_heap_alloc(m_heap, partition_id_len));
+  mach_write_int_type(buf, (const byte *)&id, partition_id_len, false);
 
   auto field_data = buf;
   auto field_len = partition_id_len;
@@ -1132,9 +1027,9 @@ dberr_t KMeansTable::read_non_leaf_row(dict_table_t* sub_table, int64_t id,
 
   {
     /* Read the record */
-    const rec_t* rec = pcur.get_rec();
+    const rec_t *rec = pcur.get_rec();
     ulint offsets_[REC_OFFS_NORMAL_SIZE];
-    ulint* offsets = offsets_;
+    ulint *offsets = offsets_;
     rec_offs_init(offsets_);
     offsets = rec_get_offsets(rec, clust_index, offsets, ULINT_UNDEFINED,
                               UT_LOCATION_HERE, &m_heap);
@@ -1155,7 +1050,7 @@ dberr_t KMeansTable::read_non_leaf_row(dict_table_t* sub_table, int64_t id,
         goto func_exit;
       }
     } else {
-      const byte* rec_data =
+      const byte *rec_data =
           rec_get_nth_field(clust_index, rec, offsets, pos, len);
       if (*len == UNIV_SQL_NULL) {
         err = DB_RECORD_NOT_FOUND;
@@ -1163,7 +1058,7 @@ dberr_t KMeansTable::read_non_leaf_row(dict_table_t* sub_table, int64_t id,
       }
 
       /* Copy the data to the buffer. */
-      *data = static_cast<byte*>(mem_heap_alloc(m_heap, *len));
+      *data = static_cast<byte *>(mem_heap_alloc(m_heap, *len));
       memcpy(*data, rec_data, *len);
     }
   }
@@ -1171,9 +1066,9 @@ dberr_t KMeansTable::read_non_leaf_row(dict_table_t* sub_table, int64_t id,
 func_exit:
   if (err != DB_SUCCESS) {
     ib::error() << "Failed to read non-leaf row in: " << sub_table->name;
-    ut_d(ut_error);
     *data = nullptr;
     *len = 0;
+    ut_d(ut_error);
   }
 
   mtr_commit(&mtr);
@@ -1183,4 +1078,3 @@ func_exit:
 }
 
 } /* namespace ib_vector */
-

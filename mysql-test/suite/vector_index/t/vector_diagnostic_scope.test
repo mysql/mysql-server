@@ -1,0 +1,51 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE diagnostic_scope (id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO diagnostic_scope WITH RECURSIVE seq(n) AS
+ (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+ SELECT n, TO_VECTOR(CONCAT('[',n,',1,2]')) FROM seq;
+CREATE VECTOR INDEX vi_tab ON diagnostic_scope(v) USING IVF_AUX_TABLE(lists=4);
+
+# Legacy view names are retained, but these three inventories belong to TAB.
+--let $assert_text=The DD inventory includes the IVF_AUX_TABLE index
+--let $vector_assert_value= `SELECT COUNT(*)=1 AND SUM(i.NAME='vi_tab')=1 FROM information_schema.INNODB_ALL_VECTOR_INDEXES a JOIN information_schema.INNODB_INDEXES i ON i.INDEX_ID=a.ID JOIN information_schema.INNODB_TABLES t ON t.TABLE_ID=i.TABLE_ID WHERE t.NAME='test/diagnostic_scope'`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+--let $assert_text=The registry inventory contains exactly the TAB index
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME="test.diagnostic_scope"] = 1;
+SELECT COUNT(*) AS registry_rows FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME='test.diagnostic_scope';
+--source include/assert.inc
+
+CREATE USER vector_diag_reader@localhost;
+GRANT SELECT ON test.diagnostic_scope TO vector_diag_reader@localhost;
+--connect(observer,localhost,vector_diag_reader,,test)
+--error ER_SPECIFIC_ACCESS_DENIED_ERROR
+SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES;
+--error ER_SPECIFIC_ACCESS_DENIED_ERROR
+SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES_MEMORY;
+--error ER_SPECIFIC_ACCESS_DENIED_ERROR
+SELECT COUNT(*) FROM information_schema.INNODB_ALL_VECTOR_INDEXES;
+--disconnect observer
+--connection default
+GRANT PROCESS ON *.* TO vector_diag_reader@localhost;
+# Global privileges are loaded into the connection's security context.
+--connect(observer,localhost,vector_diag_reader,,test)
+--let $assert_text=PROCESS grants access to the same TAB registry snapshot
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME="test.diagnostic_scope"] = 1;
+SELECT COUNT(*) AS registry_rows FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME='test.diagnostic_scope';
+--source include/assert.inc
+--disconnect observer
+--connection default
+DROP USER vector_diag_reader@localhost;
+
+FLUSH TABLES diagnostic_scope;
+SELECT COUNT(*) FROM diagnostic_scope;
+--let $assert_text=Reopening keeps the persisted TAB descriptor visible
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.INNODB_ALL_VECTOR_INDEXES a JOIN information_schema.INNODB_TABLES t ON a.TABLE_ID=t.TABLE_ID WHERE t.NAME="test/diagnostic_scope"] = 1;
+SELECT COUNT(*) AS persisted_tab_descriptors FROM information_schema.INNODB_ALL_VECTOR_INDEXES a JOIN information_schema.INNODB_TABLES t ON a.TABLE_ID=t.TABLE_ID WHERE t.NAME='test/diagnostic_scope';
+--source include/assert.inc
+DROP TABLE diagnostic_scope;
+--let $assert_text=Drop removes the TAB registry entry
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME="test.diagnostic_scope"] = 0;
+SELECT COUNT(*) AS remaining_registry_rows FROM information_schema.INNODB_VECTOR_INDEXES WHERE TABLE_NAME='test.diagnostic_scope';
+--source include/assert.inc
+--echo TAB diagnostic snapshots preserve scope, privilege checks and lifecycle.

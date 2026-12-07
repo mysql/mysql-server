@@ -84,12 +84,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 /* Forward declaration. */
 struct ib_rbt_t;
-
-/* Forward declaration */
-namespace ib_vector {
-class VectorColInfo;
-class VectorIndexInfo;
-} /* namespace ib_vector */
+class innobase_vector_index;
 
 /** Format of INSTANTLY DROPPED column names. */
 constexpr char INSTANT_DROP_SUFFIX_8_0_29[] = "_dropped_v";
@@ -120,10 +115,10 @@ constexpr uint32_t DICT_VIRTUAL = 128;
 constexpr uint32_t DICT_SDI = 256;
 /** Multi-value index */
 constexpr uint32_t DICT_MULTI_VALUE = 512;
-/** Vector index; can't be combined with the other flags */
+/** Logical vector index; persistent options identify its backend. */
 constexpr uint32_t DICT_VECTOR = 1024;
 
-/** number of bits used for SYS_INDEXES.TYPE */
+/** Number of bits used by in-memory index type fields. */
 constexpr uint32_t DICT_IT_BITS = 11;
 /** @} */
 
@@ -502,7 +497,9 @@ static_assert(std::is_trivially_destructible_v<dict_ordering_mask_t>);
 /** Data structure for a column in a table */
 struct dict_col_t {
   dict_ordering_mask_t ordering_index_mask() const {
-    if (!ord_part) {
+    // Vector membership still sets ord_part for row maintenance, but its
+    // old vector values are handled separately from ordering-field undo.
+    if (!needs_ordering_undo) {
       return {};
     }
     /* We do not expect the mask of a not-fully-initialized ordering column
@@ -556,11 +553,15 @@ struct dict_col_t {
   /* End of definitions copied from dtype_t */
   /** @} */
 
-  // Keep the flags with mtype, len and mbminmaxlen so that the five-byte
-  // membership mask fits before phy_pos without growing the descriptor.
-  unsigned ord_part : 1; /*!< nonzero if this column
-                         appears in the ordering fields
-                         of an index */
+  // Complete the 32-bit group: mtype(8), len(16), mbminmaxlen(5),
+  // and these three flags. Keeping the following mask at byte 19 avoids
+  // padding before phy_pos and keeps the column descriptor at 32 bytes.
+  unsigned ord_part : 1;            /*!< nonzero if this column
+                                    appears in the ordering fields
+                                    of an index */
+  unsigned needs_ordering_undo : 1; /*!< an index needs this column in the
+                                    additional ordering-field undo section;
+                                    independent of changed-value undo */
   /* True, if the column is visible */
   bool is_visible : 1;
 
@@ -1157,7 +1158,7 @@ struct dict_index_t {
   in percent, merging it to a neighbor is tried */
   unsigned merge_threshold : 6;
 
-  /** index type (DICT_CLUSTERED, DICT_UNIQUE, DICT_IBUF, DICT_CORRUPT) */
+  /** Index type flags (DICT_CLUSTERED, DICT_UNIQUE, DICT_VECTOR, ...). */
   unsigned type : DICT_IT_BITS;
 
   /** position of the trx id column in a clustered index record, if the fields
@@ -1234,9 +1235,6 @@ struct dict_index_t {
    */
   std::unique_ptr<dd::Spatial_reference_system> rtr_srs;
 
-  /* Vector index information. */
-  std::shared_ptr<ib_vector::VectorIndexInfo> vec_index_info{nullptr};
-
 #ifdef UNIV_DEBUG
   uint32_t magic_n; /*!< magic number */
 #endif
@@ -1264,6 +1262,11 @@ struct dict_index_t {
 
   /** if the index is an hidden index */
   bool hidden;
+
+  /** Owned per-descriptor vector state, never persisted. Cache insertion
+  explicitly transfers it; dictionary disposal calls on_index_free and deletes
+  it. Non-vector descriptors and statistics clones keep nullptr. */
+  innobase_vector_index *vector_index;
 #endif /* !UNIV_HOTBACKUP */
 
   /** list of indexes of the table */
@@ -1709,6 +1712,9 @@ struct dict_index_t {
   /** Check if it is a full-text search (FTS) index
   @return true if this is a FTS index, false otherwise. */
   bool is_fts_index() const { return type & DICT_FTS; }
+
+  /** Check if this index is a vector index. */
+  bool is_vector() const { return (type & DICT_VECTOR) != 0; }
 };
 
 /** The status of online index creation */
@@ -2051,8 +2057,6 @@ struct dict_table_t {
   /** Creation state of mutex. */
   std::atomic<os_once::state_t> mutex_created;
 
-  /** Information about vector column. */
-  std::shared_ptr<ib_vector::VectorColInfo> vector_col_info{nullptr};
 #endif /* !UNIV_HOTBACKUP */
 
   /** Id of the table. */
@@ -2213,6 +2217,12 @@ struct dict_table_t {
   UT_LIST_BASE_NODE_T(dict_index_t, indexes) indexes;
 
   size_t get_index_count() const { return UT_LIST_GET_LEN(indexes); }
+
+  /** Number of vector indexes currently present in indexes. */
+  uint32_t n_vector_indexes{0};
+
+  /** Check whether the table has at least one vector index. */
+  bool has_vector_index() const { return n_vector_indexes != 0; }
 
   /** Node of the LRU list of tables. */
   UT_LIST_NODE_T(dict_table_t) table_LRU;

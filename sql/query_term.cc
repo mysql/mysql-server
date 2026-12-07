@@ -71,9 +71,9 @@ std::pair<bool, bool> Query_term::redundant_order_by(Query_block *cand,
     case QT_INTERSECT:
     case QT_EXCEPT: {
       /// Logic here presumes that query expressions that only add
-      /// limit (not order by) will have been pushed down
+      /// offset/limit (not order by) will have been pushed down
       if (query_block() == cand) {
-        if (level == 0 || cand->has_limit()) return {true, false};
+        if (level == 0 || cand->has_limits()) return {true, false};
         return {true, true};
       }
       auto op = down_cast<Query_term_set_op *>(this);
@@ -84,7 +84,7 @@ std::pair<bool, bool> Query_term::redundant_order_by(Query_block *cand,
     } break;
     case QT_QUERY_BLOCK: {
       if (query_block() == cand) {
-        if (level == 0 || cand->has_limit()) return {true, false};
+        if (level == 0 || cand->has_limits()) return {true, false};
         return {true, true};
       }
     } break;
@@ -133,8 +133,7 @@ Query_term *Query_term::pushdown_limit_order_by(Query_term_set_op *parent) {
         // The above would be allowed, since we re-write to:
         //    SELECT a, b AS c FROM t1 ORDER BY b+1 LIMIT 5
         //
-        if (child_block->order_list.elements == 0 &&
-            child_block->select_limit == nullptr) {
+        if (!child_block->is_ordered() && !child_block->has_limits()) {
           child_block->order_list = this_block->order_list;
           child_block->absorb_limit_of(this_block);
           child_block->m_windows.prepend(&this_block->m_windows);
@@ -805,10 +804,13 @@ AccessPath *Query_term_set_op::make_set_op_access_path(
     const bool push_limit_down = term_type() == QT_UNION &&
                                  query_block()->order_list.size() == 0 &&
                                  !calc_found_rows;
-    const ha_rows max_rows =
-        push_limit_down
-            ? query_block()->get_limit(thd) + query_block()->get_offset(thd)
-            : HA_POS_ERROR;
+    ha_rows max_rows = HA_POS_ERROR;
+    if (push_limit_down) {
+      const ha_rows offset = query_block()->get_offset(thd);
+      const ha_rows limit = query_block()->get_limit(thd);
+
+      if (limit + offset >= limit) max_rows = limit + offset;
+    }
     path =
         add_materialized_access_path(thd, this, query_blocks, dest, max_rows);
     if (union_all_subpaths != nullptr) {
@@ -1090,13 +1092,13 @@ void Query_block::qbPrint(int level, std::ostringstream &buf) const {
     buffer.append(STRING_WITH_LEN(" "));
   }
 
-  if (select_limit != nullptr) {
+  if (result_limit() != nullptr) {
     buffer.append(STRING_WITH_LEN(" limit "));
-    select_limit->print(current_thd, &buffer, QT_ORDINARY);
-    if (offset_limit != nullptr) {
+    result_limit()->print(current_thd, &buffer, QT_ORDINARY);
+    if (result_offset() != nullptr) {
       buffer.append(',');
       buffer.append(STRING_WITH_LEN(" offset "));
-      offset_limit->print(current_thd, &buffer, QT_ORDINARY);
+      result_offset()->print(current_thd, &buffer, QT_ORDINARY);
     }
   }
   if (buffer.length() > 0) {
@@ -1134,25 +1136,41 @@ bool Query_block::open_result_tables(THD *thd, int) {
 
 bool Query_block::absorb_limit_of(Query_block *parent) {
   bool did_do = true;
-  if (select_limit == nullptr) {
-    select_limit = parent->select_limit;
-    offset_limit = parent->offset_limit;
-  } else if (parent->select_limit == nullptr) {
-    ;                                       // parent is an empty level, drop it
-  } else if (select_limit->const_item() &&  // ensure we can evaluate
-             parent->select_limit->const_item()) {
-    if (parent->select_limit->val_int() < select_limit->val_int())
-      select_limit = parent->select_limit;  // the smaller wins
-
-    if (offset_limit == nullptr) {
-      offset_limit = parent->offset_limit;
-    } else if (parent->offset_limit != nullptr) {
-      // If both levels have offsets, we can just add them
-      offset_limit = new Item_uint(offset_limit->val_int() +
-                                   parent->offset_limit->val_int());
-    }
+  if (!has_limits()) {
+    set_result_limit(parent->result_limit());
+    set_result_offset(parent->result_offset());
+  } else if (!parent->has_limits()) {
+    ;  // parent is an empty level, drop it
   } else {
-    did_do = false;
+    if (result_offset() == nullptr) {
+      if (parent->result_offset() != nullptr) {
+        set_result_offset(parent->result_offset());
+      }
+    } else {
+      if (parent->result_offset() != nullptr && result_offset()->const_item() &&
+          parent->result_offset()->const_item()) {
+        // If both levels have offsets, we can just add them
+        Item *offset = new Item_uint(result_offset()->val_uint() +
+                                     parent->result_offset()->val_uint());
+        if (offset == nullptr) return true;
+        set_result_offset(offset);
+      } else {
+        did_do &= parent->result_offset() == nullptr;
+      }
+    }
+    if (result_limit() != nullptr && result_limit()->const_item() &&
+        parent->result_limit() != nullptr &&
+        parent->result_limit()->const_item()) {
+      if (parent->result_limit()->val_uint() < result_limit()->val_uint()) {
+        set_result_limit(parent->result_limit());  // the smaller wins
+      }
+    } else if (result_limit() == nullptr) {
+      if (parent->result_limit() != nullptr) {
+        set_result_limit(parent->result_limit());
+      }
+    } else {
+      did_do &= result_limit() == nullptr || parent->result_limit() == nullptr;
+    }
   }
   return did_do;
 }

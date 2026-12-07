@@ -81,8 +81,9 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0undo.h"
 #include "ut0cpu_cache.h"
 #include "ut0new.h"
-#include "vector0dd.h"
-#include "vector0subtable.h"
+#include "vector0common.h"
+#include "vector0interface.h"
+
 #include "current_thd.h"
 #include "my_dbug.h"
 #include "my_io.h"
@@ -693,6 +694,7 @@ handle_new_error:
     case DB_COMPUTE_VALUE_FAILED:
     case DB_LOCK_NOWAIT:
     case DB_BTREE_LEVEL_LIMIT_EXCEEDED:
+    case DB_VECTOR_INDEX_ERROR:
       DBUG_INJECT_CRASH_WITH_LOG_FLUSH("row_mysql_crash_if_error");
       if (savept) {
         /* Roll back the latest, possibly incomplete insertion
@@ -1097,8 +1099,7 @@ static dtuple_t *row_get_prebuilt_insert_row(
 
 /** Updates the table modification counter and calculates new estimates
  for table and index statistics if necessary. */
-void row_update_statistics_if_needed(
-    dict_table_t *table) /*!< in: table */
+void row_update_statistics_if_needed(dict_table_t *table) /*!< in: table */
 {
   uint64_t counter;
   uint64_t n_rows;
@@ -1437,8 +1438,6 @@ static dberr_t row_insert_for_mysql_using_cursor(const byte *mysql_rec,
   for (dict_index_t *index = UT_LIST_GET_FIRST(node->table->indexes);
        index != nullptr; index = UT_LIST_GET_NEXT(indexes, index),
                     node->entry = UT_LIST_GET_NEXT(tuple_list, node->entry)) {
-    /* No vector indexes on intrinsic tables. */
-    ut_ad(!dict_index_is_vector(index));
     node->index = index;
     err = row_ins_index_entry_set_vals(node->index, node->entry, node->row);
     if (err != DB_SUCCESS) {
@@ -2750,8 +2749,9 @@ dberr_t row_create_table_for_mysql(dict_table_t *&table,
     case TRX_DICT_OP_INDEX:
       /* If the transaction was previously flagged as
       TRX_DICT_OP_INDEX, we should be creating auxiliary
-      tables for full-text indexes. */
-      ut_ad(strstr(table->name.m_name, "/fts_") != nullptr);
+      tables for full-text or vector indexes. */
+      ut_ad(table->is_vector_sub_table ||
+            strstr(table->name.m_name, "/fts_") != nullptr);
   }
 
   /* Assign table id and build table space. */
@@ -2927,7 +2927,8 @@ dberr_t row_create_index_for_mysql(
                     len = DICT_MAX_FIELD_LEN_BY_FORMAT(table) + 1;);
 
     /* Column or prefix length exceeds maximum column length */
-    if (len > (ulint)DICT_MAX_FIELD_LEN_BY_FORMAT(table)) {
+    if (!index->is_vector() &&
+        len > (ulint)DICT_MAX_FIELD_LEN_BY_FORMAT(table)) {
       err = DB_TOO_BIG_INDEX_COL;
 
       dict_mem_index_free(index);
@@ -3001,6 +3002,22 @@ dberr_t row_create_index_for_mysql(
       dict_sys_mutex_enter();
       dict_index_remove_from_cache(table, index);
       dict_sys_mutex_exit();
+    }
+  }
+
+  /* Cache insertion replaces the caller's index object. Use the actual
+  cached index while this function still holds its table reference, before DD
+  publication. Name-only fallbacks cannot identify a root or a native segment.
+*/
+  if (err == DB_SUCCESS && index->is_vector()) {
+    ut_ad(index->table == table);
+    // The table-creation caller marks destinations that will receive copied
+    // rows before their indexes are created. Backends see an explicit protocol.
+    if (index->vector_index == nullptr ||
+        !(table->skip_alter_undo
+              ? index->vector_index->prepare_copy_build(trx)
+              : index->vector_index->create_empty_index(trx))) {
+      err = thd && thd->killed ? DB_INTERRUPTED : DB_ERROR;
     }
   }
 
@@ -3751,7 +3768,6 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
   dd::Table *table_def = nullptr;
   bool file_per_table = false;
   aux_name_vec_t aux_vec;
-  dict_index_t *vector_index = nullptr;
 
   DBUG_TRACE;
   DBUG_PRINT("row_drop_table_for_mysql", ("table: '%s'", name));
@@ -3803,15 +3819,6 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
       err = fts_lock_all_aux_tables(thd, table);
       dict_sys_mutex_enter();
 
-      if (err != DB_SUCCESS) {
-        dd_table_close(table, nullptr, nullptr, true);
-        goto funct_exit;
-      }
-    }
-    if (table && table->is_vector_sub_table) {
-      dict_sys_mutex_exit();
-      err = ib_vector::lock_vector_index_sub_table(thd, table);
-      dict_sys_mutex_enter();
       if (err != DB_SUCCESS) {
         dd_table_close(table, nullptr, nullptr, true);
         goto funct_exit;
@@ -4003,9 +4010,17 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
     case TRX_DICT_OP_INDEX:
       /* If the transaction was previously flagged as
       TRX_DICT_OP_INDEX, we should be dropping auxiliary
-      tables for full-text indexes or temp tables. */
-      ut_ad(strstr(table->name.m_name, "/fts_") != nullptr ||
+      tables for full-text/vector indexes or temp tables. */
+      ut_ad(table->is_vector_sub_table ||
+            strstr(table->name.m_name, "/fts_") != nullptr ||
             strstr(table->name.m_name, TEMP_FILE_PREFIX_INNODB) != nullptr);
+  }
+
+  /* Close runtime consumers before logging reclamation or clearing roots.
+  A failure must leave native dictionary roots available for a retry. */
+  if (!innobase_vector_on_table_drop(trx, table)) {
+    err = DB_ERROR;
+    goto funct_exit;
   }
 
   if (!table->is_temporary() && !file_per_table) {
@@ -4031,9 +4046,7 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
     /* Mark the index unusable. */
     index->page = FIL_NULL;
     rw_lock_x_unlock(dict_index_get_lock(index));
-    if (index->type & DICT_VECTOR) {
-      vector_index = index;
-    }
+
     if (table->is_temporary()) {
       dict_drop_temporary_table_index(index, page);
     }
@@ -4070,15 +4083,6 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
     }
   }
 
-  if (vector_index != nullptr) {
-    err = ib_vector::drop_vector_index_sub_table(table, vector_index, trx);
-    /* If the sub table is not found, tolerate it so orphaned or desynced
-    vector-indexed tables can still be dropped cleanly without aborting. */
-    if (err != DB_SUCCESS && err != DB_TABLE_NOT_FOUND) {
-      goto funct_exit;
-    }
-    err = DB_SUCCESS;
-  }
   /* Table space file name has been renamed in TRUNCATE. */
   table_name = table->trunc_name.m_name;
   if (table_name == nullptr) {
@@ -4228,17 +4232,6 @@ dberr_t row_rename_table_for_mysql(const char *old_name, const char *new_name,
        DICT_TF2_FLAG_IS_SET(table, DICT_TF2_FTS_HAS_DOC_ID)) &&
       !dict_tables_have_same_db(old_name, new_name)) {
     err = fts_rename_aux_tables(table, new_name, trx, replay);
-  }
-
-  /* Moving a table with vector indexes across databases/schemas is not
-  supported because vector index sub tables are schema-qualified. */
-  if (ib_vector::dict_table_has_vector_index(table) &&
-      !dict_tables_have_same_db(old_name, new_name)) {
-    ib::error(ER_IB_MSG_464)
-        << "Moving table " << ut_get_name(trx, old_name)
-        << " with vector indexes to another schema is not supported.";
-    err = DB_UNSUPPORTED;
-    goto funct_exit;
   }
   if (err != DB_SUCCESS) {
     if (err == DB_DUPLICATE_KEY) {
@@ -4596,10 +4589,10 @@ dberr_t row_scan_index_for_mysql(row_prebuilt_t *prebuilt, dict_index_t *index,
     indexes of the old table will remain valid and the new
     table will be unaccessible to MySQL until the
     completion of the ALTER TABLE. */
-  } else if (dict_index_is_online_ddl(index) || (index->type & DICT_FTS)) {
-    /* Full Text index are implemented by auxiliary tables,
-    not the B-tree. We also skip secondary indexes that are
-    being created online. */
+  } else if (dict_index_is_online_ddl(index) || (index->type & DICT_FTS) ||
+             index->is_vector()) {
+    /* FTS uses auxiliary tables and native vector pages are not B-tree pages.
+    Also skip indexes being created online. */
     return (DB_SUCCESS);
   }
 

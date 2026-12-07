@@ -1,0 +1,26 @@
+Original user-supplied archive: vector-fuzzer.zip
+SHA256: b536adc59bca190a737f6a0d99d202cc5f0b446f15048a969eacc87b101f5b77
+
+Live compatibility corrections:
+- Project vectors as HEX(column) to preserve every stored byte through PyMySQL,
+  which otherwise tries ASCII decoding for the newer VECTOR wire type.
+- Keep scalar distance expressions and all row/version/oracle assertions unchanged.
+- Default metrics to EUCLIDEAN, supported by IVF_AUX_TABLE. Explicit DOT requests remain
+  available for IVF_AUX_TABLE; unsupported combinations remain visible SQL failures.
+
+Run this implementation and its tests in a separate process from the other one.
+The two implementations deliberately retain separate validators/workload generators.
+Original README statements about offline-only development describe the supplied
+archive, rather than the current runner's capabilities.
+- CLI DOT is rendered as canonical DOT_PRODUCT in DDL, scalar queries and
+  schema verification. IVF_AUX_TABLE supports SQ8 encoding.
+
+2026-10-25 SQL-tie diagnostic mode:
+Parallel scans exchanged keys with precisely equal scalar distances; the initial
+strict preflight rejected them despite valid snapshot rows/scores. New opt-in
+--allow-tie-replacement compares exact-oracle distance ranks and exact reported
+scores after applying all existing row checks. Cardinality, unequal ranks, stale
+payloads/vectors, duplicates and full exact-snapshot changes remain errors. The
+original strict default and separate --allow-tie-reorder behavior are retained.
+Tests cover accepted equal-distance substitutions and rejected near ties, changed
+cardinality/values/snapshots, wrong rows and duplicate keys. No production change.

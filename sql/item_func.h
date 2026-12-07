@@ -54,6 +54,7 @@
 #include "sql/field.h"
 #include "sql/handler.h"
 #include "sql/item.h"            // Item_result_field
+#include "sql/key_spec.h"        // enum_vector_index_distance
 #include "sql/parse_location.h"  // POS
 #include "sql/set_var.h"         // enum_var_type
 #include "sql/sql_const.h"
@@ -237,6 +238,7 @@ class Item_func : public Item_result_field {
     SP_EQUALS_FUNC,
     SP_DISJOINT_FUNC,
     SP_DISTANCE_FUNC,
+    VECTOR_DISTANCE_FUNC,
     SP_INTERSECTS_FUNC,
     SP_TOUCHES_FUNC,
     SP_CROSSES_FUNC,
@@ -364,7 +366,6 @@ class Item_func : public Item_result_field {
     ETAG_FUNC,
     CURRENT_USER_IN_FUNC,
     CURRENT_ROLE_IN_FUNC,
-    CLOUDSQL_APPROX_DISTANCE_FUNC
   };
   enum optimize_type {
     OPTIMIZE_NONE,
@@ -1849,27 +1850,54 @@ class Item_func_length : public Item_int_func {
   }
 };
 
-class Item_func_vector_dim : public Item_int_func {
+class Item_func_vector_dim final : public Item_int_func {
   String value;
 
  public:
   Item_func_vector_dim(const POS &pos, Item *a) : Item_int_func(pos, a) {}
   longlong val_int() override;
   const char *func_name() const override { return "vector_dim"; }
-  bool resolve_type(THD *thd) override {
-    if (param_type_is_default(thd, 0, 1, MYSQL_TYPE_VECTOR)) {
-      return true;
-    }
-    bool valid_type = (args[0]->data_type() == MYSQL_TYPE_VECTOR) ||
-                      (args[0]->result_type() == STRING_RESULT &&
-                       args[0]->collation.collation == &my_charset_bin);
-    if (!valid_type) {
-      my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
-      return true;
-    }
-    max_length = 10;
-    return false;
+  bool resolve_type(THD *thd) override;
+};
+
+class Item_func_vector_distance final : public Item_real_func {
+ public:
+  Item_func_vector_distance(const POS &pos, Item *a, Item *b,
+                            Vector_distance_metric metric)
+      : Item_real_func(pos, a, b), m_metric(metric) {}
+
+  Item_func_vector_distance(const POS &pos, Item *a,
+                            Vector_distance_metric metric)
+      : Item_real_func(pos, a), m_metric(metric) {}
+
+  double val_real() override;
+  const char *func_name() const override {
+    return arg_count > 1 ? "vector_distance" : "vector_norm";
   }
+  enum Functype functype() const override { return VECTOR_DISTANCE_FUNC; }
+  bool eq_specific(const Item *item) const override {
+    return m_metric ==
+           down_cast<const Item_func_vector_distance *>(item)->m_metric;
+  }
+  void print(const THD *thd, String *str,
+             enum_query_type query_type) const override;
+
+  bool resolve_type(THD *thd) override;
+
+  void cleanup() override {
+    for (auto &buffer : m_operand_buffers) buffer.mem_free();
+    Item_real_func::cleanup();
+  }
+
+  Vector_distance_metric metric() const { return m_metric; }
+
+ private:
+  Vector_distance_metric m_metric{Vector_distance_metric::INVALID_METRIC};
+
+  // Reuse argument storage while evaluating rows, not argument values. Some
+  // Items, including user variables, copy into the supplied buffer. Evaluate
+  // both operands on every call; cleanup releases storage between executions.
+  String m_operand_buffers[2];
 };
 
 class Item_func_bit_length final : public Item_func_length {
@@ -4256,9 +4284,5 @@ bool is_function_of_type(const Item *item, Item_func::Functype type);
 
 /// Checks if "item" contains a function of the specified type.
 bool contains_function_of_type(Item *item, Item_func::Functype type);
-
-// Same as contains_function_of_type, but returns a vector of the items of the
-// specified type found in the item tree.
-std::vector<Item *> get_functions_of_type(Item *item, Item_func::Functype type);
 
 #endif /* ITEM_FUNC_INCLUDED */

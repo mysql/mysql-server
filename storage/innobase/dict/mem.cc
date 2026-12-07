@@ -45,10 +45,6 @@ external tools. */
 #endif /* !UNIV_LIBRARY */
 #endif /* !UNIV_HOTBACKUP */
 
-#if !defined(UNIV_LIBRARY) && !defined(UNIV_HOTBACKUP)
-#include "vector0dd.h"
-#endif /* !UNIV_LIBRARY && !UNIV_HOTBACKUP */
-
 /** Append 'name' to 'col_names'.  @see dict_table_t::col_names
  @return new column names array */
 const char *dict_add_col_name(const char *col_names, /*!< in: existing column
@@ -302,12 +298,6 @@ dict_index_t *dict_mem_index_create(
 
   index = static_cast<dict_index_t *>(mem_heap_zalloc(heap, sizeof(*index)));
 
-#if !defined(UNIV_LIBRARY) && !defined(UNIV_HOTBACKUP)
-  if (type & DICT_VECTOR) {
-    index->vec_index_info = std::make_shared<ib_vector::VectorIndexInfo>();
-  }
-#endif
-
   new (&index->fields_array)(decltype(index->fields_array))();
   dict_mem_fill_index_struct(index, heap, table_name, index_name, space, type,
                              n_fields);
@@ -378,6 +368,7 @@ void dict_mem_fill_column_struct(dict_col_t *column, ulint sql_field_pos,
   ut_ad(sql_field_pos <= dict_col_t::NO_SQL_FIELD);
   column->sql_field_pos = static_cast<unsigned>(sql_field_pos);
   column->ord_part = 0;
+  column->needs_ordering_undo = 0;
   column->store_ordering_indexes({});
   column->max_prefix = 0;
   column->mtype = (unsigned int)mtype;

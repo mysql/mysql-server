@@ -34,15 +34,14 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "storage/innobase/handler/i_s.h"
 
 #include <field.h>
-#include "sql/auth/sql_acl.h"
 #include <sql_show.h>
 #include <sql_time.h>
 #include <sys/types.h>
 #include <time.h>
 #include <string_view>
 #include <unordered_map>
+#include "sql/auth/sql_acl.h"
 
-#include "sql/auth/auth_acls.h"
 #include "btr0btr.h"
 #include "btr0pcur.h"
 #include "btr0types.h"
@@ -67,6 +66,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "page0zip.h"
 #include "pars0pars.h"
 #include "scope_guard.h"
+#include "sql/auth/auth_acls.h"
 #include "sql/sql_class.h" /* For THD */
 #include "srv0mon.h"
 #include "srv0start.h"
@@ -74,7 +74,9 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0i_s.h"
 #include "trx0trx.h"
 #include "ut0new.h"
-#include "vector0dd.h"
+#ifdef WITH_IVF_AUX_TABLE
+#include "vector0tab_service.h"
+#endif
 
 #include "my_dbug.h"
 
@@ -7605,6 +7607,7 @@ struct st_mysql_plugin i_s_innodb_session_temp_tablespaces = {
     STRUCT_FLD(flags, 0UL),
 };
 
+#ifdef WITH_IVF_AUX_TABLE
 /**  INNODB_VECTOR_INDEXES **************************/
 /* Fields of the dynamic table
 INFORMATION_SCHEMA.INNODB_VECTOR_INDEXES */
@@ -7668,22 +7671,22 @@ static ST_FIELD_INFO innodb_vector_indexes_fields_info[] = {
 
 #define INNODB_VECTOR_INDEXES_QUERIES 9
     {STRUCT_FLD(field_name, "QUERIES"),
-     STRUCT_FLD(field_length, MY_INT32_NUM_DECIMAL_DIGITS),
-     STRUCT_FLD(field_type, MYSQL_TYPE_LONG), STRUCT_FLD(value, 0),
+     STRUCT_FLD(field_length, MY_INT64_NUM_DECIMAL_DIGITS),
+     STRUCT_FLD(field_type, MYSQL_TYPE_LONGLONG), STRUCT_FLD(value, 0),
      STRUCT_FLD(field_flags, MY_I_S_UNSIGNED), STRUCT_FLD(old_name, ""),
      STRUCT_FLD(open_method, 0)},
 
 #define INNODB_VECTOR_INDEXES_MUTATIONS 10
     {STRUCT_FLD(field_name, "MUTATIONS"),
-     STRUCT_FLD(field_length, MY_INT32_NUM_DECIMAL_DIGITS),
-     STRUCT_FLD(field_type, MYSQL_TYPE_LONG), STRUCT_FLD(value, 0),
+     STRUCT_FLD(field_length, MY_INT64_NUM_DECIMAL_DIGITS),
+     STRUCT_FLD(field_type, MYSQL_TYPE_LONGLONG), STRUCT_FLD(value, 0),
      STRUCT_FLD(field_flags, MY_I_S_UNSIGNED), STRUCT_FLD(old_name, ""),
      STRUCT_FLD(open_method, 0)},
 
 #define INNODB_VECTOR_INDEXES_TREE_SIZE 11
     {STRUCT_FLD(field_name, "TREE_MEMORY"),
-     STRUCT_FLD(field_length, MY_INT32_NUM_DECIMAL_DIGITS),
-     STRUCT_FLD(field_type, MYSQL_TYPE_LONG), STRUCT_FLD(value, 0),
+     STRUCT_FLD(field_length, MY_INT64_NUM_DECIMAL_DIGITS),
+     STRUCT_FLD(field_type, MYSQL_TYPE_LONGLONG), STRUCT_FLD(value, 0),
      STRUCT_FLD(field_flags, MY_I_S_UNSIGNED), STRUCT_FLD(old_name, ""),
      STRUCT_FLD(open_method, 0)},
 
@@ -7698,7 +7701,6 @@ static ST_FIELD_INFO innodb_vector_indexes_memory_fields_info[] = {
      STRUCT_FLD(field_type, MYSQL_TYPE_STRING), STRUCT_FLD(value, 0),
      STRUCT_FLD(field_flags, 0), STRUCT_FLD(old_name, ""),
      STRUCT_FLD(open_method, 0)},
-
 
 #define INNODB_VECTOR_INDEXES_TOTAL_MEMORY 1
     {STRUCT_FLD(field_name, "TOTOAL_MEMORY"),
@@ -7769,8 +7771,8 @@ static int i_s_innodb_vector_indexes_fill_one(
   return 0;
 }
 
-/** Function to populate INFORMATION_SCHEMA.INNODB_VECTOR_INDEXES table. Iterate
-over the in-memory structure and fill the table
+/** Populate the historical INFORMATION_SCHEMA.INNODB_VECTOR_INDEXES view.
+This is the IVF_AUX_TABLE registry inventory.
 @param[in]      thd             thread
 @param[in,out]  tables          tables to fill
 @return 0 on success */
@@ -7785,7 +7787,9 @@ static int i_s_innodb_vector_indexes_fill(THD *thd, Table_ref *tables, Item *) {
   std::vector<ib_vector::VectorIndexStats> index_info;
   ib_vector::i_s_fill_vector_info(index_info);
   for (auto &info : index_info) {
-    i_s_innodb_vector_indexes_fill_one(thd, info, tables->table);
+    if (i_s_innodb_vector_indexes_fill_one(thd, info, tables->table)) {
+      return 1;
+    }
   }
 
   return 0;
@@ -7805,12 +7809,10 @@ static int i_s_innodb_vector_indexes_memory_fill(THD *thd, Table_ref *tables,
     return 0;
   }
 
-  if (!opt_cloudsql_vector) {
+  ib_vector::VectorIndexMemoryInfo info;
+  if (!ib_vector::i_s_fill_vector_memory_info(info)) {
     return 0;
   }
-
-  ib_vector::VectorIndexMemoryInfo info;
-  ib_vector::i_s_fill_vector_memoy_info(info);
   auto fields = tables->table->field;
 
   OK(field_store_string(fields[INNODB_VECTOR_INDEXES_MEMORY_DISABLED],
@@ -8020,7 +8022,7 @@ static ST_FIELD_INFO innodb_all_vector_indexes_fields_info[] = {
 
     END_OF_ST_FIELD_INFO};
 
-/** Function to fill INFORMATION_SCHEMA.INNODB_ALL_VECTOR_INDEXES
+/** Fill the historical TAB-only INFORMATION_SCHEMA.INNODB_ALL_VECTOR_INDEXES
 @param[in]      thd             thread
 @param[in]      index           dict_index_t to fill
 @param[in,out]  table_to_fill   fill this table
@@ -8032,11 +8034,12 @@ static int i_s_innodb_all_vector_indexes_fill_one(THD *thd,
 
   DBUG_TRACE;
 
-  auto vec_info = ib_vector::dict_table_get_vector_index_info(index->table);
-  std::shared_ptr<ib_vector::VectorIndex> vector_index{nullptr};
-  if (vec_info != nullptr) {
-    vector_index = vec_info->index();
-  }
+  const auto details = ib_vector::index_details(index);
+
+  DBUG_EXECUTE_IF("ivf_aux_table_i_s_fill_error", {
+    my_error(ER_OUT_OF_RESOURCES, MYF(0));
+    return 1;
+  });
 
   fields = table_to_fill->field;
 
@@ -8047,23 +8050,12 @@ static int i_s_innodb_all_vector_indexes_fill_one(THD *thd,
   } else {
     OK(fields[INNODB_ALL_VECTOR_INDEXES_CORRUPTED]->store(0, true));
   }
-  if (vec_info) {
-    OK(fields[INNODB_ALL_VECTOR_INDEXES_SUB_TABLE_ID]->store(
-        vec_info->sub_table_id(), true));
-  } else {
-    OK(fields[INNODB_ALL_VECTOR_INDEXES_SUB_TABLE_ID]->store(0, true));
-  }
-
-  if (vector_index != nullptr) {
-    OK(field_store_string(
-        fields[INNODB_ALL_VECTOR_INDEXES_STATE],
-        ib_vector::IndexStateToString(vector_index->state())));
-    OK(field_store_string(fields[INNODB_ALL_VECTOR_INDEXES_CONFIG],
-                          vector_index->config().to_json_string().c_str()));
-  } else {
-    OK(field_store_string(fields[INNODB_ALL_VECTOR_INDEXES_STATE], "UNKNOWN"));
-    OK(field_store_string(fields[INNODB_ALL_VECTOR_INDEXES_CONFIG], ""));
-  }
+  OK(fields[INNODB_ALL_VECTOR_INDEXES_SUB_TABLE_ID]->store(details.sub_table_id,
+                                                           true));
+  OK(field_store_string(fields[INNODB_ALL_VECTOR_INDEXES_STATE],
+                        details.state.c_str()));
+  OK(field_store_string(fields[INNODB_ALL_VECTOR_INDEXES_CONFIG],
+                        details.config.c_str()));
 
   OK(schema_table_store_record(thd, table_to_fill));
 
@@ -8084,6 +8076,7 @@ static int i_s_innodb_all_vector_indexes_fill(THD *thd, Table_ref *tables,
   MDL_ticket *mdl = nullptr;
   dict_table_t *dd_indexes;
   bool ret;
+  int error = 0;
 
   DBUG_TRACE;
 
@@ -8112,8 +8105,9 @@ static int i_s_innodb_all_vector_indexes_fill(THD *thd, Table_ref *tables,
 
     dict_sys_mutex_exit();
 
-    if (ret) {
-      i_s_innodb_all_vector_indexes_fill_one(thd, index_rec, tables->table);
+    if (ret && error == 0) {
+      error =
+          i_s_innodb_all_vector_indexes_fill_one(thd, index_rec, tables->table);
     }
 
     mem_heap_empty(heap);
@@ -8134,7 +8128,9 @@ static int i_s_innodb_all_vector_indexes_fill(THD *thd, Table_ref *tables,
   dict_sys_mutex_exit();
   mem_heap_free(heap);
 
-  return 0;
+  // On a fill error, finish the DD cursor/MDL cleanup above without attempting
+  // any more result rows. Preserve the first error for the SQL caller.
+  return error;
 }
 
 /** Bind the dynamic table
@@ -8209,3 +8205,5 @@ struct st_mysql_plugin i_s_innodb_all_vector_indexes = {
     /* unsigned long */
     STRUCT_FLD(flags, 0UL),
 };
+
+#endif /* WITH_IVF_AUX_TABLE */

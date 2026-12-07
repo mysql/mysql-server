@@ -2,37 +2,40 @@
 
 # ScaNN integration
 
-ScaNN is built from `extra/ScaNN` by the MySQL CMake/Ninja build. No Bazel,
-prebuilt `libscann.so`, source rewriting at configure time, or network access
-is needed to configure or compile.
+MySQL's CMake build compiles the bundled `extra/ScaNN` sources into the static
+`scann_mysql` target. `scann_interface.cc` adapts ScaNN for the IVF_AUX_TABLE backend.
+No Bazel build, prebuilt
+`libscann.so` or dependency download is needed.
 
-`scann_interface.cc` remains a source adapter, compiled into the static
-`scann_mysql` target. The adapter can be simplified separately; it is no
-longer a shared-library boundary.
+## Configuration
 
-See `extra/ScaNN/README.mysql` for provenance. Eigen and Highway are also
-vendored under `extra/`; Abseil and protobuf come from MySQL's bundled copies.
+The integration supports Linux and Windows x86-64 and requires
+`WITH_PROTOBUF=bundled`. The ScaNN target uses AVX2/FMA instructions; select a
+compatible host CPU. The settings are declared in
+[storage/innobase/CMakeLists.txt](../storage/innobase/CMakeLists.txt).
 
-The initial PoC targets Linux x86-64 with GCC 14, bundled protobuf, and the
-same AVX2/FMA baseline as the contribution. GCC AMX is disabled rather than
-using the contribution script's no-op intrinsic stubs. Windows, ARM, a
-lower CPU baseline, and a minimal upstream source closure remain follow-up.
+| CMake option | Controls | Default for a fresh build directory |
+| --- | --- | --- |
+| `WITH_IVF_AUX_TABLE` | Auxiliary-table vector backend | ON on Linux and Windows x86-64; OFF elsewhere. |
 
-CMake generates the protobuf sources and the same batch-size 1--9 SIMD
-instantiations as upstream's Bazel rules, all under the binary directory.
-The adapter and ScaNN link statically into MySQL; MySQL's existing bundled
-protobuf/Abseil shared libraries retain their normal build and packaging.
+Existing CMake cache values are preserved;
+changing a default does not reset an already configured build directory.
 
-Example using CMake and Ninja from the MySQL source directory:
+For example, add the following to the normal MySQL CMake configuration:
 
-```sh
-cmake -S . -B build -G Ninja -DWITH_DEBUG=ON -DWITH_PROTOBUF=bundled \
-  -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-cmake --build build --parallel 8
+```text
+-DWITH_IVF_AUX_TABLE=ON -DWITH_PROTOBUF=bundled
 ```
 
-The optional `scann_mysql_smoke` target tests float/int8 dot products,
-quantization, centroid training, serialization/reload, and top-level
-partition selection. Build it with
-`cmake --build build --parallel 8 --target scann_mysql_smoke` and run
-`build/extra/ScaNN/scann_mysql_smoke`.
+## Dependencies and smoke test
+
+See [extra/ScaNN/README.mysql](../extra/ScaNN/README.mysql) for provenance and
+local integration details. Eigen and Highway are bundled under `extra/`;
+protobuf and Abseil use MySQL's bundled copies. CMake generates protobuf
+sources and SIMD template instantiations in the build directory.
+
+The `scann_mysql_smoke` target exercises dot products, quantization, centroid
+training, serialization/reload and partition selection. Build it using
+`cmake --build <build-directory> --target scann_mysql_smoke` and run the
+resulting executable in `extra/ScaNN` under that build directory (under the
+configuration subdirectory when using a multi-configuration generator).

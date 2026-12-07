@@ -1,3 +1,5 @@
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=10;
+SET @saved_file_per_table=@@GLOBAL.innodb_file_per_table;
 "Setup database, tables and vector indexes"
 CREATE DATABASE csqlvectorddls;
 USE csqlvectorddls;
@@ -5,7 +7,7 @@ USE csqlvectorddls;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -30,7 +32,7 @@ t1	CREATE TABLE `t1` (
   `title` varchar(100) NOT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t1 ADD COLUMN embeddings vector (3);
 INSERT INTO t1 VALUES (1, 'Book 1', string_to_vector('[1,2,3]'));
 INSERT INTO t1 VALUES (2, 'Book 2', NULL);
 SHOW CREATE TABLE t1;
@@ -55,7 +57,7 @@ t1	CREATE TABLE `t1` (
   `title` varchar(100) NOT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
+ALTER TABLE t1 ADD COLUMN embeddings vector (3) NOT NULL;
 INSERT INTO t1 VALUES (1, 'Book 1', string_to_vector('[1,2,3]'));
 INSERT INTO t1 VALUES (2, 'Book 2', NULL);
 ERROR 23000: Column 'embeddings' cannot be null
@@ -87,7 +89,7 @@ SELECT * FROM t1;
 id	title
 1	Book 1
 2	Book 2
-ALTER TABLE t1 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t1 ADD COLUMN embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -130,7 +132,7 @@ SELECT * FROM t1;
 id	title
 1	Book 1
 2	Book 2
-ALTER TABLE t1 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
+ALTER TABLE t1 ADD COLUMN embeddings vector (3) NOT NULL;
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -144,7 +146,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -168,7 +170,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -202,7 +204,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL AUTO_INCREMENT,
 title varchar(100),
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -227,7 +229,7 @@ INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 ALTER TABLE t1 add constraint chk check (title IS NOT NULL);
-CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 include/assert.inc [CHECK THAT SUB TABLE EXISTS]
 # verify we can create constraint on vector column and show create table works
 SHOW CREATE TABLE t1;
@@ -236,8 +238,8 @@ t1	CREATE TABLE `t1` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `title` varchar(100) DEFAULT NULL,
   `embeddings` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-  /* VECTOR KEY `t1_vector_index` (`embeddings`(12)) */,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `t1_vector_index` (`embeddings`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8),
   CONSTRAINT `chk` CHECK ((`title` is not null))
 ) ENGINE=InnoDB AUTO_INCREMENT=4086 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t1 DROP COLUMN embeddings;
@@ -255,7 +257,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL AUTO_INCREMENT,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -279,7 +281,7 @@ INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
-CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 SELECT id, title, vector_to_string(embeddings) FROM t1 LIMIT 10;
 id	title	vector_to_string(embeddings)
 1	Book 1	[1.00000e+00,2.00000e+00,3.00000e+00]
@@ -306,7 +308,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -317,7 +319,7 @@ t1	CREATE TABLE `t1` (
   `embeddings` vector(3) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN embeddings new_embeddings vector (3) using varbinary;
+ALTER TABLE t1 CHANGE COLUMN embeddings new_embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -336,7 +338,7 @@ t1	CREATE TABLE `t1` (
   `embeddings` vector(3) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary;
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -345,9 +347,9 @@ t1	CREATE TABLE `t1` (
   `embeddings` vector(3) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (100) using varbinary;
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary comment '';
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary comment 'Changing the comment';
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (100);
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) comment '';
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) comment 'Changing the comment';
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -361,7 +363,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -375,7 +377,7 @@ t1	CREATE TABLE `t1` (
 INSERT INTO t1 VALUES (1, 'Book 1', string_to_vector('[1,2,3]'));
 INSERT INTO t1 VALUES (2, 'Book 2', string_to_vector('[2,3,4]'));
 INSERT INTO t1 VALUES (3, 'Book 3', NULL);
-ALTER TABLE t1 CHANGE COLUMN embeddings new_embeddings vector (3) using varbinary;
+ALTER TABLE t1 CHANGE COLUMN embeddings new_embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -393,7 +395,7 @@ t1	CREATE TABLE `t1` (
   `varchar_embeddings` varbinary(50) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN varchar_embeddings embeddings vector (3) using varbinary;
+ALTER TABLE t1 CHANGE COLUMN varchar_embeddings embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -402,9 +404,9 @@ t1	CREATE TABLE `t1` (
   `embeddings` vector(3) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (100) using varbinary;
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary comment '';
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary comment 'Changing the comment';
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (100);
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) comment '';
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) comment 'Changing the comment';
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -423,7 +425,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL AUTO_INCREMENT,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -446,58 +448,151 @@ INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
 INSERT INTO t1(title, embeddings) SELECT title, embeddings FROM t1;
-CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ALTER TABLE t1 CHANGE COLUMN embeddings new_embeddings vector (3) using varbinary;
-ERROR HY000: Feature not supported with vector columns, ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.
+CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ALTER TABLE t1 CHANGE COLUMN embeddings new_embeddings vector (3);
+SELECT COUNT(*) AS base_rows,
+(SELECT COUNT(*) FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index') AS vector_index_rows
+FROM t1;
+base_rows	vector_index_rows
+1536	1
+include/assert.inc [Indexed column rename or metadata change retains all rows and one index]
+UPDATE t1 SET new_embeddings=STRING_TO_VECTOR('[7,8,9]') WHERE id=1;
+SELECT HEX(new_embeddings) AS vector_bytes FROM t1 WHERE id=1;
+vector_bytes
+0000E0400000004100001041
+include/assert.inc [DML after metadata change writes the expected vector bytes]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE new_embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(new_embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE new_embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(new_embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change actual ANN execution]
+SELECT state AS vector_index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index';
+vector_index_state
+INDEX_READY_TO_USE
+include/assert.inc [First DML and ANN access load the reopened partitioner successfully]
+# CHECK TABLE status=OK
+include/assert.inc [Column metadata change preserves auxiliary structural integrity]
+ALTER TABLE t1 CHANGE COLUMN new_embeddings embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `title` varchar(100) NOT NULL,
   `embeddings` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-  /* VECTOR KEY `t1_vector_index` (`embeddings`(12)) */
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `t1_vector_index` (`embeddings`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB AUTO_INCREMENT=2039 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t1 CHANGE COLUMN embeddings varchar_embeddings varbinary(50);
-ERROR HY000: Feature not supported with vector columns, ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.
+ERROR 42000: The used storage engine can't index column 'varchar_embeddings'
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `title` varchar(100) NOT NULL,
   `embeddings` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-  /* VECTOR KEY `t1_vector_index` (`embeddings`(12)) */
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `t1_vector_index` (`embeddings`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB AUTO_INCREMENT=2039 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary;
-ERROR HY000: Feature not supported with vector columns, ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3);
+SELECT COUNT(*) AS base_rows,
+(SELECT COUNT(*) FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index') AS vector_index_rows
+FROM t1;
+base_rows	vector_index_rows
+1536	1
+include/assert.inc [Indexed column rename or metadata change retains all rows and one index]
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[7,8,9]') WHERE id=1;
+SELECT HEX(embeddings) AS vector_bytes FROM t1 WHERE id=1;
+vector_bytes
+0000E0400000004100001041
+include/assert.inc [DML after metadata change writes the expected vector bytes]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change actual ANN execution]
+SELECT state AS vector_index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index';
+vector_index_state
+INDEX_READY_TO_USE
+include/assert.inc [First DML and ANN access load the reopened partitioner successfully]
+# CHECK TABLE status=OK
+include/assert.inc [Column metadata change preserves auxiliary structural integrity]
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `title` varchar(100) NOT NULL,
   `embeddings` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-  /* VECTOR KEY `t1_vector_index` (`embeddings`(12)) */
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `t1_vector_index` (`embeddings`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB AUTO_INCREMENT=2039 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (100) using varbinary;
-ERROR HY000: Feature not supported with vector columns, ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary comment '';
-ERROR HY000: Feature not supported with vector columns, ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.
-ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) using varbinary comment 'Changing the comment';
-ERROR HY000: Feature not supported with vector columns, ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (100);
+ERROR 42000: This version of MySQL doesn't yet support 'destination-copy builds for this vector backend'
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) comment '';
+SELECT COUNT(*) AS base_rows,
+(SELECT COUNT(*) FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index') AS vector_index_rows
+FROM t1;
+base_rows	vector_index_rows
+1536	1
+include/assert.inc [Indexed column rename or metadata change retains all rows and one index]
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[7,8,9]') WHERE id=1;
+SELECT HEX(embeddings) AS vector_bytes FROM t1 WHERE id=1;
+vector_bytes
+0000E0400000004100001041
+include/assert.inc [DML after metadata change writes the expected vector bytes]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change actual ANN execution]
+SELECT state AS vector_index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index';
+vector_index_state
+INDEX_READY_TO_USE
+include/assert.inc [First DML and ANN access load the reopened partitioner successfully]
+# CHECK TABLE status=OK
+include/assert.inc [Column metadata change preserves auxiliary structural integrity]
+ALTER TABLE t1 CHANGE COLUMN embeddings embeddings vector (3) comment 'Changing the comment';
+SELECT COUNT(*) AS base_rows,
+(SELECT COUNT(*) FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index') AS vector_index_rows
+FROM t1;
+base_rows	vector_index_rows
+1536	1
+include/assert.inc [Indexed column rename or metadata change retains all rows and one index]
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[7,8,9]') WHERE id=1;
+SELECT HEX(embeddings) AS vector_bytes FROM t1 WHERE id=1;
+vector_bytes
+0000E0400000004100001041
+include/assert.inc [DML after metadata change writes the expected vector bytes]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t1 FORCE INDEX(t1_vector_index) WHERE embeddings IS NOT NULL ORDER BY VECTOR_DISTANCE(embeddings,STRING_TO_VECTOR('[7,8,9]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Index remains usable after column metadata change actual ANN execution]
+SELECT state AS vector_index_state FROM information_schema.innodb_vector_indexes
+WHERE table_name='csqlvectorddls.t1' AND index_name='t1_vector_index';
+vector_index_state
+INDEX_READY_TO_USE
+include/assert.inc [First DML and ANN access load the reopened partitioner successfully]
+# CHECK TABLE status=OK
+include/assert.inc [Column metadata change preserves auxiliary structural integrity]
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `title` varchar(100) NOT NULL,
-  `embeddings` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-  /* VECTOR KEY `t1_vector_index` (`embeddings`(12)) */
+  `embeddings` vector(3) DEFAULT NULL COMMENT 'Changing the comment',
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `t1_vector_index` (`embeddings`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB AUTO_INCREMENT=2039 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 SELECT id, title, vector_to_string(embeddings) FROM t1 LIMIT 10;
 id	title	vector_to_string(embeddings)
-1	Book 1	[1.00000e+00,2.00000e+00,3.00000e+00]
+1	Book 1	[7.00000e+00,8.00000e+00,9.00000e+00]
 2	Book 2	[2.00000e+00,3.00000e+00,4.00000e+00]
 3	Book 3	NULL
 4	Book 1	[1.00000e+00,2.00000e+00,3.00000e+00]
@@ -513,7 +608,7 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -524,7 +619,7 @@ t1	CREATE TABLE `t1` (
   `embeddings` vector(3) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 MODIFY COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t1 MODIFY COLUMN embeddings vector (3);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -542,7 +637,7 @@ t1	CREATE TABLE `t1` (
   `embeddings` varchar(50) DEFAULT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 MODIFY COLUMN embeddings vector (100) using varbinary;
+ALTER TABLE t1 MODIFY COLUMN embeddings vector (100);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -556,16 +651,16 @@ DROP TABLE t1;
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary
+embeddings vector (3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Vector index: vector indexes without primary key is not supported yet.
+CREATE VECTOR INDEX t1_vector_index ON t1(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE without an explicit primary key'
 DROP TABLE t1;
 "DROP PK"
 CREATE TABLE t1 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 SHOW CREATE TABLE t1;
@@ -587,9 +682,9 @@ t1	CREATE TABLE `t1` (
   PRIMARY KEY (`i`)
 ) ENGINE=InnoDB AUTO_INCREMENT=1001 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t1 MODIFY i INT;
-CREATE VECTOR INDEX t1_vector_index ON t1(j) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX t1_vector_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 ALTER TABLE t1 DROP PRIMARY KEY;
-ERROR HY000: Vector index: vector indexes without primary key is not supported yet.
+ERROR 42000: This version of MySQL doesn't yet support 'table rebuild with this vector index backend'
 DROP TABLE t1;
 "ADD PK AND INDEX WITH DATA"
 ALTER TABLE t1 MODIFY i INT;
@@ -608,17 +703,17 @@ t1	CREATE TABLE `t1` (
   `j` vector(3) DEFAULT NULL,
   PRIMARY KEY (`i`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-CREATE VECTOR INDEX t1_vector_index ON t1(j) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX t1_vector_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
   `i` int NOT NULL,
   `j` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`i`)
-  /* VECTOR KEY `t1_vector_index` (`j`(12)) */
+  PRIMARY KEY (`i`),
+  VECTOR INDEX `t1_vector_index` (`j`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t1 DROP PRIMARY KEY;
-ERROR HY000: Vector index: vector indexes without primary key is not supported yet.
+ERROR 42000: This version of MySQL doesn't yet support 'table rebuild with this vector index backend'
 DROP INDEX t1_vector_index ON t1;
 ALTER TABLE t1 DROP PRIMARY KEY;
 DROP TABLE t1;
@@ -641,7 +736,7 @@ t1	CREATE TABLE `t1` (
   `title` varchar(100) NOT NULL,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-ALTER TABLE t1 ADD COLUMN (embeddings vector (3) using varbinary, id2 int);
+ALTER TABLE t1 ADD COLUMN (embeddings vector (3), id2 int);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
@@ -654,14 +749,14 @@ t1	CREATE TABLE `t1` (
 DROP TABLE t1;
 "DROP Vector and PK"
 ALTER TABLE t1 MODIFY i INT;
-CREATE VECTOR INDEX t1_vector_index ON t1(j) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX t1_vector_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 SHOW CREATE TABLE t1;
 Table	Create Table
 t1	CREATE TABLE `t1` (
   `i` int NOT NULL,
   `j` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`i`)
-  /* VECTOR KEY `t1_vector_index` (`j`(12)) */
+  PRIMARY KEY (`i`),
+  VECTOR INDEX `t1_vector_index` (`j`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t1 DROP COLUMN j;
 SHOW CREATE TABLE t1;
@@ -677,7 +772,7 @@ DROP TABLE t1;
 CREATE TABLE t2 (
 id BIT(4) NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 DROP TABLE t2;
@@ -687,7 +782,7 @@ id BIT(4) NOT NULL,
 title varchar(100) NOT NULL,
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN with DEFAULT NOT NULL"
 CREATE TABLE t2 (
@@ -695,7 +790,7 @@ id BIT(4) NOT NULL,
 title varchar(100) NOT NULL,
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3) NOT NULL;
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN WITH DEFAULT NULL after inserting DATA"
 CREATE TABLE t2 (
@@ -712,7 +807,7 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN WITH DEFAULT NOT NULL after inserting DATA"
 CREATE TABLE t2 (
@@ -729,7 +824,7 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3) NOT NULL;
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK and ADD Vector COLUMN"
 CREATE TABLE t2 (
@@ -745,7 +840,7 @@ t2	CREATE TABLE `t2` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t2 MODIFY COLUMN id INT;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 SHOW CREATE TABLE t2;
 Table	Create Table
 t2	CREATE TABLE `t2` (
@@ -771,7 +866,7 @@ t2	CREATE TABLE `t2` (
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
 ALTER TABLE t2 MODIFY COLUMN id INT;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 INSERT INTO t2 VALUES (3, 'Book 3', string_to_vector('[3,4,5]'));
 INSERT INTO t2 VALUES (4, 'Book 4', NULL);
 SHOW CREATE TABLE t2;
@@ -784,15 +879,43 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK and ADD Vector COLUMN"
-CREATE VECTOR INDEX v3 ON t2(j) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX v3 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @ddl_before_plan SELECT i FROM t2 FORCE INDEX(v3) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Candidate reference before rejected ALTER really uses ANN]
+SELECT COUNT(*),GROUP_CONCAT(i ORDER BY i) INTO @ddl_before_count,@ddl_before_ids FROM (SELECT i FROM t2 FORCE INDEX(v3) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) before_alter;
+include/assert.inc [Candidate reference before rejected ALTER contains ten rows]
 ALTER TABLE t2 MODIFY COLUMN i BIT(4);
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ERROR 42000: This version of MySQL doesn't yet support 'destination-copy builds for this vector backend'
+EXPLAIN FORMAT=JSON INTO @ddl_plan SELECT i FROM t2 FORCE INDEX(v3)
+WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@ddl_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Online DDL leaves an eligible ANN plan]
+SET @ddl_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT GROUP_CONCAT(i ORDER BY i),COUNT(*) INTO @ddl_ids,@ddl_count FROM
+(SELECT i FROM t2 FORCE INDEX(v3) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves ten ANN candidates]
+include/assert.inc [Online DDL preserves the fixture's original candidate identities]
+INSERT INTO t2(i,j) VALUES(1005,STRING_TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*),SUM(i=1005),MIN(d),GROUP_CONCAT(i ORDER BY i) INTO @ddl_count,@ddl_new,@ddl_distance,@ddl_insert_ids FROM
+(SELECT i,VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') AS d
+FROM t2 FORCE INDEX(v3) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves maintenance of new postings and exact score projection]
+DELETE FROM t2 WHERE i=1005;
+SELECT GROUP_CONCAT(i ORDER BY i) INTO @ddl_after_ids FROM
+(SELECT i FROM t2 FORCE INDEX(v3) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Deleting the inserted posting restores the original candidate set]
+include/assert.inc [All three integrity queries actually used ANN]
+include/assert.inc [Online DDL preserves auxiliary-table structural integrity]
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK"
 CREATE TABLE t2 (
 id INT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 INSERT INTO t2 VALUES (1, 'Book 1', string_to_vector('[1,2,3]'));
@@ -808,11 +931,11 @@ DROP TABLE t2;
 CREATE TABLE t2 (
 id BINARY(15) NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN with DEFAULT NULL"
 CREATE TABLE t2 (
@@ -820,9 +943,9 @@ id BINARY(15) NOT NULL,
 title varchar(100) NOT NULL,
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN with DEFAULT NOT NULL"
 CREATE TABLE t2 (
@@ -830,9 +953,9 @@ id BINARY(15) NOT NULL,
 title varchar(100) NOT NULL,
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ALTER TABLE t2 ADD COLUMN embeddings vector (3) NOT NULL;
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN WITH DEFAULT NULL after inserting DATA"
 CREATE TABLE t2 (
@@ -849,9 +972,9 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN WITH DEFAULT NOT NULL after inserting DATA"
 CREATE TABLE t2 (
@@ -868,7 +991,7 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3) NOT NULL;
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK and ADD Vector COLUMN"
 CREATE TABLE t2 (
@@ -884,7 +1007,7 @@ t2	CREATE TABLE `t2` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t2 MODIFY COLUMN id INT;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 SHOW CREATE TABLE t2;
 Table	Create Table
 t2	CREATE TABLE `t2` (
@@ -910,7 +1033,7 @@ t2	CREATE TABLE `t2` (
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
 ALTER TABLE t2 MODIFY COLUMN id VARCHAR(25);
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 INSERT INTO t2 VALUES (3, 'Book 3', string_to_vector('[3,4,5]'));
 INSERT INTO t2 VALUES (4, 'Book 4', NULL);
 SHOW CREATE TABLE t2;
@@ -926,20 +1049,48 @@ DROP TABLE t2;
 CREATE TABLE t2 (
 id VARCHAR(25) NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ALTER TABLE t2 MODIFY COLUMN id BINARY(15);
 DROP TABLE t2;
-CREATE VECTOR INDEX v7 ON t2(j) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX v7 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @ddl_before_plan SELECT i FROM t2 FORCE INDEX(v7) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Candidate reference before rejected ALTER really uses ANN]
+SELECT COUNT(*),GROUP_CONCAT(i ORDER BY i) INTO @ddl_before_count,@ddl_before_ids FROM (SELECT i FROM t2 FORCE INDEX(v7) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) before_alter;
+include/assert.inc [Candidate reference before rejected ALTER contains ten rows]
 ALTER TABLE t2 MODIFY COLUMN i BINARY(15);
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ERROR 42000: This version of MySQL doesn't yet support 'destination-copy builds for this vector backend'
+EXPLAIN FORMAT=JSON INTO @ddl_plan SELECT i FROM t2 FORCE INDEX(v7)
+WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@ddl_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Online DDL leaves an eligible ANN plan]
+SET @ddl_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT GROUP_CONCAT(i ORDER BY i),COUNT(*) INTO @ddl_ids,@ddl_count FROM
+(SELECT i FROM t2 FORCE INDEX(v7) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves ten ANN candidates]
+include/assert.inc [Online DDL preserves the fixture's original candidate identities]
+INSERT INTO t2(i,j) VALUES(1005,STRING_TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*),SUM(i=1005),MIN(d),GROUP_CONCAT(i ORDER BY i) INTO @ddl_count,@ddl_new,@ddl_distance,@ddl_insert_ids FROM
+(SELECT i,VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') AS d
+FROM t2 FORCE INDEX(v7) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves maintenance of new postings and exact score projection]
+DELETE FROM t2 WHERE i=1005;
+SELECT GROUP_CONCAT(i ORDER BY i) INTO @ddl_after_ids FROM
+(SELECT i FROM t2 FORCE INDEX(v7) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Deleting the inserted posting restores the original candidate set]
+include/assert.inc [All three integrity queries actually used ANN]
+include/assert.inc [Online DDL preserves auxiliary-table structural integrity]
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK"
 CREATE TABLE t2 (
 id VARCHAR(25) NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 INSERT INTO t2 VALUES (1, 'Book 1', string_to_vector('[1,2,3]'));
@@ -955,11 +1106,11 @@ DROP TABLE t2;
 CREATE TABLE t2 (
 id VARBINARY(28) NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN with DEFAULT NULL"
 CREATE TABLE t2 (
@@ -967,9 +1118,9 @@ id VARBINARY(28) NOT NULL,
 title varchar(100) NOT NULL,
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN with DEFAULT NOT NULL"
 CREATE TABLE t2 (
@@ -977,9 +1128,9 @@ id VARBINARY(28) NOT NULL,
 title varchar(100) NOT NULL,
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ALTER TABLE t2 ADD COLUMN embeddings vector (3) NOT NULL;
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN WITH DEFAULT NULL after inserting DATA"
 CREATE TABLE t2 (
@@ -996,9 +1147,9 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
-CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) DISTANCE_MEASURE=L2_SQUARED;
-ERROR HY000: Feature not supported with vector columns, Vector column specified with unsupported primary key datatype
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
+CREATE VECTOR INDEX t2_vector_index ON t2(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE with a BINARY or VARBINARY primary-key part'
 DROP TABLE t2;
 "ALTER TABLE ADD COLUMN WITH DEFAULT NOT NULL after inserting DATA"
 CREATE TABLE t2 (
@@ -1015,7 +1166,7 @@ t2	CREATE TABLE `t2` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary NOT NULL;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3) NOT NULL;
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK and ADD Vector COLUMN"
 CREATE TABLE t2 (
@@ -1031,7 +1182,7 @@ t2	CREATE TABLE `t2` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ALTER TABLE t2 MODIFY COLUMN id BIGINT;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 SHOW CREATE TABLE t2;
 Table	Create Table
 t2	CREATE TABLE `t2` (
@@ -1057,29 +1208,57 @@ t2	CREATE TABLE `t2` (
 INSERT INTO t2 VALUES (1, 'Book 1');
 INSERT INTO t2 VALUES (2, 'Book 2');
 ALTER TABLE t2 MODIFY COLUMN id BIGINT;
-ALTER TABLE t2 ADD COLUMN embeddings vector (3) using varbinary;
+ALTER TABLE t2 ADD COLUMN embeddings vector (3);
 INSERT INTO t2 VALUES (3, 'Book 3', string_to_vector('[3,4,5]'));
 INSERT INTO t2 VALUES (4, 'Book 4', NULL);
 ALTER TABLE t2 MODIFY COLUMN id BIGINT;
 DROP TABLE t2;
 INSERT INTO t2 VALUES (1001, string_to_vector('[3,4,5]'));
-CREATE VECTOR INDEX v10 ON t2(j) DISTANCE_MEASURE=L2_SQUARED;
+CREATE VECTOR INDEX v10 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @ddl_before_plan SELECT i FROM t2 FORCE INDEX(v10) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Candidate reference before rejected ALTER really uses ANN]
+SELECT COUNT(*),GROUP_CONCAT(i ORDER BY i) INTO @ddl_before_count,@ddl_before_ids FROM (SELECT i FROM t2 FORCE INDEX(v10) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) before_alter;
+include/assert.inc [Candidate reference before rejected ALTER contains ten rows]
 ALTER TABLE t2 MODIFY COLUMN i BIGINT;
-ERROR HY000: Vector index: ALTER TABLE (copy algorithm) is not supported yet.
+ERROR 42000: This version of MySQL doesn't yet support 'destination-copy builds for this vector backend'
 SHOW CREATE TABLE t2;
 Table	Create Table
 t2	CREATE TABLE `t2` (
   `i` int NOT NULL AUTO_INCREMENT,
   `j` vector(3) DEFAULT NULL,
-  PRIMARY KEY (`i`)
-  /* VECTOR KEY `v10` (`j`(12)) */
+  PRIMARY KEY (`i`),
+  VECTOR INDEX `v10` (`j`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=10, encoding=sq8)
 ) ENGINE=InnoDB AUTO_INCREMENT=1002 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+EXPLAIN FORMAT=JSON INTO @ddl_plan SELECT i FROM t2 FORCE INDEX(v10)
+WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@ddl_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Online DDL leaves an eligible ANN plan]
+SET @ddl_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT GROUP_CONCAT(i ORDER BY i),COUNT(*) INTO @ddl_ids,@ddl_count FROM
+(SELECT i FROM t2 FORCE INDEX(v10) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves ten ANN candidates]
+include/assert.inc [Online DDL preserves the fixture's original candidate identities]
+INSERT INTO t2(i,j) VALUES(1005,STRING_TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*),SUM(i=1005),MIN(d),GROUP_CONCAT(i ORDER BY i) INTO @ddl_count,@ddl_new,@ddl_distance,@ddl_insert_ids FROM
+(SELECT i,VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') AS d
+FROM t2 FORCE INDEX(v10) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves maintenance of new postings and exact score projection]
+DELETE FROM t2 WHERE i=1005;
+SELECT GROUP_CONCAT(i ORDER BY i) INTO @ddl_after_ids FROM
+(SELECT i FROM t2 FORCE INDEX(v10) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Deleting the inserted posting restores the original candidate set]
+include/assert.inc [All three integrity queries actually used ANN]
+include/assert.inc [Online DDL preserves auxiliary-table structural integrity]
 DROP TABLE t2;
 "ALTER TABLE MODIFY PK and ADD Vector COLUMN"
 CREATE TABLE t2 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ALTER TABLE t2 MODIFY COLUMN id VARBINARY(28);
@@ -1088,7 +1267,7 @@ DROP TABLE t2;
 CREATE TABLE t2 (
 id BIGINT NOT NULL,
 title varchar(100) NOT NULL,
-embeddings vector (3) using varbinary,
+embeddings vector (3),
 PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 INSERT INTO t2 VALUES (1, 'Book 1', string_to_vector('[1,2,3]'));
@@ -1100,67 +1279,127 @@ id	title	vector_to_string(embeddings)
 ALTER TABLE t2 MODIFY COLUMN id VARBINARY(28);
 DROP TABLE t2;
 "Vector column as generated column"
-CREATE TABLE t2(id int PRIMARY KEY, embeddings vector(3) USING varbinary GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) STORED);
+CREATE TABLE t2(id int PRIMARY KEY, embeddings vector(3) GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) STORED);
 CREATE TABLE t1(id int PRIMARY KEY);
-ALTER TABLE t1 ADD COLUMN embeddings vector(3) USING varbinary GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) STORED;
+ALTER TABLE t1 ADD COLUMN embeddings vector(3) GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) STORED;
 DROP TABLE t1, t2;
-CREATE TABLE t1(id int PRIMARY KEY, embeddings vector(3) USING varbinary GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) VIRTUAL);
+CREATE TABLE t1(id int PRIMARY KEY, embeddings vector(3) GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) VIRTUAL);
 CREATE TABLE t2(id int PRIMARY KEY);
-ALTER TABLE t2 ADD COLUMN embeddings vector(3) USING varbinary GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) VIRTUAL;
+ALTER TABLE t2 ADD COLUMN embeddings vector(3) GENERATED ALWAYS AS (string_to_vector('[1,2,3]')) VIRTUAL;
 DROP TABLE t1, t2;
 "Vector column on Non Innodb tables/Temp tables are not allowed"
-CREATE TABLE t1(id int PRIMARY KEY, embeddings vector(3) USING varbinary) engine=MyISAM;
-CREATE VECTOR INDEX t1_idx ON t1(embeddings) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Vector index: vector indexes on non innodb tables is not supported yet.
+CREATE TABLE t1(id int PRIMARY KEY, embeddings vector(3)) engine=MyISAM;
+CREATE VECTOR INDEX t1_idx ON t1(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR HY000: Table storage engine 'MyISAM' does not support the create option 'vector index algorithm'
 DROP TABLE t1;
 CREATE TABLE t1(id int PRIMARY KEY) engine=MyISAM;
-ALTER TABLE t1 add embeddings vector(3) USING varbinary;
+ALTER TABLE t1 add embeddings vector(3);
 DROP TABLE t1;
-CREATE TEMPORARY TABLE t1(id int PRIMARY KEY, embeddings vector(3) USING varbinary);
-CREATE VECTOR INDEX t1_idx ON t1(embeddings) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Vector index: vector indexes on temporary tables is not supported yet.
+CREATE TEMPORARY TABLE t1(id int PRIMARY KEY, embeddings vector(3));
+CREATE VECTOR INDEX t1_idx ON t1(embeddings) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'untrained IVF_AUX_TABLE creation; populate the table before CREATE INDEX'
 DROP TABLE t1;
 CREATE TEMPORARY TABLE t1(id int PRIMARY KEY);
-ALTER TABLE t1 add embeddings vector(3) USING varbinary;
+ALTER TABLE t1 add embeddings vector(3);
 DROP TABLE t1;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=FIXED;
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=FIXED;
 ERROR HY000: Table storage engine for 't1' doesn't have this option
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=COMPRESSED;
-CREATE VECTOR INDEX t1_idx ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported with row type non dynamic
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=COMPRESSED;
+CREATE VECTOR INDEX t1_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE outside a persistent DYNAMIC file-per-table table'
 DROP TABLE t1;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=REDUNDANT;
-CREATE VECTOR INDEX t1_idx ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported with row type non dynamic
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=REDUNDANT;
+CREATE VECTOR INDEX t1_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE outside a persistent DYNAMIC file-per-table table'
 DROP TABLE t1;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=COMPACT;
-CREATE VECTOR INDEX t1_idx ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported with row type non dynamic
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=COMPACT;
+CREATE VECTOR INDEX t1_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE outside a persistent DYNAMIC file-per-table table'
 DROP TABLE t1;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=DEFAULT;
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=DEFAULT;
 DROP TABLE t1;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=DYNAMIC;
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=DYNAMIC;
 DROP TABLE t1;
 CREATE TABLE t1(i int PRIMARY KEY AUTO_INCREMENT) ROW_FORMAT=COMPRESSED;
-ALTER TABLE t1 ADD COLUMN j VECTOR(3) USING VARBINARY;
-CREATE VECTOR INDEX t1_idx ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported with row type non dynamic
+ALTER TABLE t1 ADD COLUMN j VECTOR(3);
+CREATE VECTOR INDEX t1_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE outside a persistent DYNAMIC file-per-table table'
 DROP TABLE t1;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=DYNAMIC;
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=DYNAMIC;
 ALTER TABLE t1 ROW_FORMAT=COMPACT;
-CREATE VECTOR INDEX t1_idx ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported with row type non dynamic
+CREATE VECTOR INDEX t1_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE outside a persistent DYNAMIC file-per-table table'
 DROP TABLE t1;
 SET GLOBAL innodb_file_per_table=OFF;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=DYNAMIC;
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=DYNAMIC;
+CREATE VECTOR INDEX system_space_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE outside a persistent DYNAMIC file-per-table table'
 DROP TABLE t1;
 SET GLOBAL innodb_file_per_table=ON;
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY) ROW_FORMAT=DYNAMIC;
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3)) ROW_FORMAT=DYNAMIC;
+INSERT INTO t1 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
 SET GLOBAL innodb_file_per_table=OFF;
-CREATE VECTOR INDEX t1_idx ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported when tablespace is not file per table
-ALTER TABLE t1 ADD VECTOR INDEX t1_idx(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Feature not supported with vector columns, Vector column is not supported when tablespace is not file per table
+CREATE VECTOR INDEX t1_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+SELECT COUNT(*) AS parent_and_auxiliary_single_tablespace_rows FROM information_schema.innodb_tables t JOIN information_schema.innodb_tablespaces s ON t.space=s.space WHERE t.name LIKE 'csqlvectorddls/%' AND s.space_type='Single';
+parent_and_auxiliary_single_tablespace_rows
+2
+include/assert.inc [Parent and auxiliary remain in individual tablespaces while the global default is OFF]
+EXPLAIN FORMAT=JSON INTO @ddl_plan SELECT i FROM t1 FORCE INDEX(t1_idx)
+WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@ddl_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Online DDL leaves an eligible ANN plan]
+SET @ddl_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT GROUP_CONCAT(i ORDER BY i),COUNT(*) INTO @ddl_ids,@ddl_count FROM
+(SELECT i FROM t1 FORCE INDEX(t1_idx) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves ten ANN candidates]
+INSERT INTO t1(i,j) VALUES(1005,STRING_TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*),SUM(i=1005),MIN(d),GROUP_CONCAT(i ORDER BY i) INTO @ddl_count,@ddl_new,@ddl_distance,@ddl_insert_ids FROM
+(SELECT i,VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') AS d
+FROM t1 FORCE INDEX(t1_idx) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves maintenance of new postings and exact score projection]
+DELETE FROM t1 WHERE i=1005;
+SELECT GROUP_CONCAT(i ORDER BY i) INTO @ddl_after_ids FROM
+(SELECT i FROM t1 FORCE INDEX(t1_idx) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Deleting the inserted posting restores the original candidate set]
+include/assert.inc [All three integrity queries actually used ANN]
+include/assert.inc [Online DDL preserves auxiliary-table structural integrity]
+SELECT @ddl_count AS post_alter_candidate_count,@ddl_new AS inserted_candidate_matches,
+@ddl_distance=0 AS inserted_exact_score_is_zero,@ddl_after_ids=@ddl_ids AS original_candidate_set_restored;
+post_alter_candidate_count	inserted_candidate_matches	inserted_exact_score_is_zero	original_candidate_set_restored
+10	1	1	1
+DROP INDEX t1_idx ON t1;
+ALTER TABLE t1 ADD VECTOR INDEX t1_idx(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @ddl_plan SELECT i FROM t1 FORCE INDEX(t1_idx)
+WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@ddl_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Online DDL leaves an eligible ANN plan]
+SET @ddl_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT GROUP_CONCAT(i ORDER BY i),COUNT(*) INTO @ddl_ids,@ddl_count FROM
+(SELECT i FROM t1 FORCE INDEX(t1_idx) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves ten ANN candidates]
+INSERT INTO t1(i,j) VALUES(1005,STRING_TO_VECTOR('[1,2,3]'));
+SELECT COUNT(*),SUM(i=1005),MIN(d),GROUP_CONCAT(i ORDER BY i) INTO @ddl_count,@ddl_new,@ddl_distance,@ddl_insert_ids FROM
+(SELECT i,VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') AS d
+FROM t1 FORCE INDEX(t1_idx) WHERE j IS NOT NULL ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Online DDL preserves maintenance of new postings and exact score projection]
+DELETE FROM t1 WHERE i=1005;
+SELECT GROUP_CONCAT(i ORDER BY i) INTO @ddl_after_ids FROM
+(SELECT i FROM t1 FORCE INDEX(t1_idx) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Deleting the inserted posting restores the original candidate set]
+include/assert.inc [All three integrity queries actually used ANN]
+include/assert.inc [Online DDL preserves auxiliary-table structural integrity]
+SELECT @ddl_count AS post_alter_candidate_count,@ddl_new AS inserted_candidate_matches,
+@ddl_distance=0 AS inserted_exact_score_is_zero,@ddl_after_ids=@ddl_ids AS original_candidate_set_restored;
+post_alter_candidate_count	inserted_candidate_matches	inserted_exact_score_is_zero	original_candidate_set_restored
+10	1	1	1
 DROP TABLE t1;
 SET GLOBAL innodb_file_per_table=ON;
 CREATE TABLE quantizer(tree INT);
@@ -1168,10 +1407,11 @@ CREATE TABLE tree(distance_measure INT);
 CREATE TABLE distance_measure(num_leaves INT);
 CREATE TABLE num_leave(quantizer INT);
 CREATE TABLE vector(i INT);
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'vector(i INT)' at line 1
 CREATE TABLE not_allowed(vector INT);
-ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'INT)' at line 1
+DROP TABLE vector,not_allowed;
 CREATE TABLE `vector`(i INT);
 CREATE TABLE not_allowed(`vector` INT);
 "Cleanup"
 DROP DATABASE csqlvectorddls;
+USE test;
+SET GLOBAL innodb_file_per_table=@saved_file_per_table;

@@ -45,6 +45,9 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "current_thd.h"
 #endif /* !UNIV_HOTBACKUP */
 #include "dict0dict.h"
+#ifndef UNIV_HOTBACKUP
+#include "vector0interface.h"
+#endif
 #include "fil0fil.h"
 #ifndef UNIV_HOTBACKUP
 #include "fts0fts.h"
@@ -123,10 +126,6 @@ extern uint ibuf_debug;
 #include "sync0sync.h"
 #include "trx0undo.h"
 #include "ut0new.h"
-#endif /* !UNIV_HOTBACKUP */
-
-#ifndef UNIV_HOTBACKUP
-#include "vector0dd.h"
 #endif /* !UNIV_HOTBACKUP */
 
 static_assert(DATA_ROW_ID == 0, "DATA_ROW_ID != 0");
@@ -1679,17 +1678,11 @@ dberr_t dict_table_rename_in_cache(
   /* Update the table_name field in indexes */
   for (dict_index_t *index : table->indexes) {
     index->table_name = table->name.m_name;
-    if (dict_index_is_vector(index)) {
-      auto vec_index = ib_vector::dict_table_get_vector_index_ptr(index->table);
-      if (vec_index != nullptr) {
-        vec_index->set_base_table_name(table->name.m_name);
-      }
+#ifndef UNIV_HOTBACKUP
+    if (index->is_vector() && index->vector_index != nullptr) {
+      index->vector_index->on_table_renamed();
     }
-  }
-
-  /* Update name field in vector index metadata */
-  if (table->vector_col_info) {
-    table->vector_col_info->set_table_name(table->name.m_name);
+#endif
   }
 
   if (!rename_also_foreigns) {
@@ -2116,6 +2109,15 @@ ulint dict_index_node_ptr_max_size(const dict_index_t *index) /*!< in: index */
   /* maximum possible storage size of a record */
   size_t rec_max_size;
 
+  if (index->is_vector()) {
+    /* VECTOR indexes are SE-specific and not validated via generic
+    B-tree record-size estimation. Return the non-leaf page upper bound. */
+    size_t page_rec_max;
+    size_t page_ptr_max;
+    get_permissible_max_size(index->table, index, page_rec_max, page_ptr_max);
+    return (page_ptr_max);
+  }
+
   if (dict_index_is_ibuf(index)) {
     /* cannot estimate accurately */
     /* This is universal index for change buffer.
@@ -2218,9 +2220,7 @@ void get_field_max_size(const dict_table_t *table, const dict_index_t *index,
   length. This is why we don't need to check if the field is the first field of
   the spatial index once we see it is DATA_GEOMETRY. We can't check this anyway,
   because the field might be a dummy object not yet added to the index. */
-
-  if ((dict_index_is_spatial(index) && col->mtype == DATA_GEOMETRY) ||
-      dict_index_is_vector(index)) {
+  if (dict_index_is_spatial(index) && col->mtype == DATA_GEOMETRY) {
     rec_max_size += DATA_MBR_LEN + 1;
     return;
   }
@@ -2297,6 +2297,11 @@ out if this is violated for records of maximum possible length of this index.
 @return true if the index record could become too big */
 static bool dict_index_too_big_for_tree(const dict_table_t *table,
                                         const dict_index_t *new_index) {
+  if (new_index->is_vector()) {
+    /* The IVF backend validates its posting record layout. */
+    return (false);
+  }
+
   /* FTS index consists of auxiliary tables, they shall be excluded from index
   row size check */
   if (new_index->type & DICT_FTS) {
@@ -2375,15 +2380,6 @@ bool dict_index_validate_max_rec_size(const dict_table_t *table,
   return (false);
 }
 
-/** Adds an index to the dictionary cache.
-@param[in,out]  table   table on which the index is
-@param[in,out]  index   index; NOTE! The index memory
-                        object is freed in this function!
-@param[in]      page_no root page number of the index
-@param[in]      strict  true=refuse to create the index
-                        if records could be too big to fit in
-                        an B-tree page
-@return DB_SUCCESS, DB_TOO_BIG_RECORD, or DB_CORRUPTION */
 dberr_t dict_index_add_to_cache(dict_table_t *table, dict_index_t *index,
                                 page_no_t page_no, bool strict) {
   ut_ad(!dict_sys_mutex_own());
@@ -2489,6 +2485,21 @@ static void dict_index_try_cache_rec_offsets(dict_index_t *index) {
   ut_a(index->rec_cache.nullable_cols <= index->n_nullable);
 }
 
+/** Whether this ordering field is also needed in ordering-field undo.
+The clustered key retains ordinary requirements; only a backend's vector field
+can opt out. Keep ord_part independent so foreground/undo/purge dispatch
+remains. */
+static bool dict_field_needs_ordering_undo(const dict_index_t *index
+                                           [[maybe_unused]],
+                                           ulint i [[maybe_unused]]) {
+#ifndef UNIV_HOTBACKUP
+  if (index->is_vector() && i == 0 && index->vector_index != nullptr) {
+    return index->vector_index->needs_vector_ordering_undo();
+  }
+#endif
+  return true;
+}
+
 /** Adds an index to the dictionary cache, with possible indexing newly
 added column.
 @param[in,out]  table   table on which the index is
@@ -2548,6 +2559,10 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
   new_index->allow_duplicates = index->allow_duplicates;
   new_index->nulls_equal = index->nulls_equal;
   new_index->disable_ahi = index->disable_ahi;
+#ifndef UNIV_HOTBACKUP
+  ut_ad(index->is_vector() == (index->vector_index != nullptr));
+  ut_ad(new_index->is_vector() == index->is_vector());
+#endif
   new_index->srid_is_valid = index->srid_is_valid;
   new_index->srid = index->srid;
 
@@ -2568,28 +2583,19 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
     }
   }
 
-  if (dict_index_is_vector(new_index)) {
-    if (!opt_cloudsql_vector) {
-      ib::error() << "Attempting to load a vector index on table '"
-                  << table->name.m_name
-                  << "' when 'cloudsql_vector' is disabled.";
-      ut_ad(!ib_vector::table_has_vector_col(table));
-      /* Currently, it is a crashing error if we have a vector in DD and
-      cloudsql_vector is off. */
-      ut_error;
-    } else if (!ib_vector::table_has_vector_col(table)) {
-      /* We have a bug in our code. This should never happen. */
-      ib::error() << "Trying to load a vector index on table '"
-                  << table->name.m_name
-                  << "' when there is no vector column.";
-      ut_error;
+  new_index->table = table;
+  new_index->table_name = table->name.m_name;
+  new_index->page = page_no;
+#ifndef UNIV_HOTBACKUP
+  if (index->vector_index != nullptr) {
+    const auto error = index->vector_index->transfer_to(new_index);
+    if (error != DB_SUCCESS) {
+      dict_mem_index_free(new_index);
+      dict_mem_index_free(index);
+      return error;
     }
-
-    ut_a(!ib_vector::dict_table_has_vector_index(table));
-    new_index->vec_index_info = index->vec_index_info;
-    new_index->disable_ahi = true;
-    table->vector_col_info->persistent_vec_index_ = new_index;
   }
+#endif
 
   n_ord = new_index->n_uniq;
 
@@ -2597,24 +2603,27 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
 
   for (i = 0; i < n_ord; i++) {
     const dict_field_t *field = new_index->get_field(i);
+    const ulint prefix_len = field->prefix_len;
 
     /* Check the column being added in the index for
     the first time and flag the ordering column. */
     if (field->col->ord_part == 0) {
-      field->col->max_prefix = field->prefix_len;
+      field->col->max_prefix = prefix_len;
       field->col->ord_part = 1;
-    } else if (field->prefix_len == 0) {
+    } else if (prefix_len == 0) {
       /* Set the max_prefix for a column to 0 if
       its prefix length is 0 (for this index)
       even if it was a part of any other index
       with some prefix length. */
       field->col->max_prefix = 0;
     } else if (field->col->max_prefix != 0 &&
-               field->prefix_len > field->col->max_prefix) {
+               prefix_len > field->col->max_prefix) {
       /* Set the max_prefix value based on the
       prefix_len. */
-      field->col->max_prefix = field->prefix_len;
+      field->col->max_prefix = prefix_len;
     }
+    field->col->needs_ordering_undo |=
+        dict_field_needs_ordering_undo(new_index, i);
     ut_ad(field->col->ord_part == 1);
   }
 
@@ -2631,14 +2640,11 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
           new_index->heap, dict_index_get_n_unique(new_index) *
                                sizeof(*new_index->stats.n_non_null_key_vals)));
 
-  new_index->stats.index_size = 1;
-  new_index->stats.n_leaf_pages = 1;
+  new_index->stats.index_size = new_index->is_vector() ? 0 : 1;
+  new_index->stats.n_leaf_pages = new_index->is_vector() ? 0 : 1;
 
-  new_index->table = table;
-  new_index->table_name = table->name.m_name;
   new_index->search_info = btr_search_info_create(new_index->heap);
 
-  new_index->page = page_no;
   rw_lock_create(index_tree_rw_lock_key, &new_index->lock, LATCH_ID_INDEX_TREE);
 
   /* The conditions listed here correspond to the simplest call-path through
@@ -2647,7 +2653,7 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
   still met, and clear the rec_cache.offsets when they change. */
   if (dict_table_is_comp(table) && !dict_index_has_virtual(index) &&
       (!table->has_instant_cols() && !table->has_row_versions()) &&
-      !dict_index_is_spatial(index) && !dict_index_is_vector(index)) {
+      !dict_index_is_spatial(index)) {
     dict_index_try_cache_rec_offsets(new_index);
   } else {
     /* The rules should not prevent caching for intrinsic tables */
@@ -2656,7 +2662,9 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
 
   dict_sys_mutex_enter();
 
-  if (!(new_index->type & DICT_FTS)) {
+  // FTS and vector indexes maintain their auxiliary data/undo separately.
+  // Neither consumes an ordering bucket, including for appended PK fields.
+  if (!(new_index->type & DICT_FTS) && !new_index->is_vector()) {
     /* Publish all column memberships before publishing the index. Online ALTER
     adds indexes in its exclusive-MDL prepare phase, before permitting DML.
     Prefer an unused bit; if all are occupied, choose a shared bucket from the
@@ -2688,6 +2696,10 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
 
   /* Add the new index as the last index for the table */
   UT_LIST_ADD_LAST(table->indexes, new_index);
+
+  if (new_index->is_vector()) {
+    ++table->n_vector_indexes;
+  }
 
   /* Intrinsic table are not added to dictionary cache instead are
   cached to session specific thread cache. */
@@ -2787,7 +2799,28 @@ static void dict_index_remove_from_cache_low(
   /* Remove the index from the list of indexes of the table */
   UT_LIST_REMOVE(table->indexes, index);
 
-  ib_vector::index_vector_cleanup(index);
+  // Recompute the OR across surviving indexes, including after failed DDL.
+  // Do not retain a requirement contributed solely by a removed index.
+  if (!lru_evict) {
+    for (ulint i = 0; i < table->get_n_cols(); ++i) {
+      table->cols[i].needs_ordering_undo = 0;
+    }
+    for (ulint i = 0; i < dict_table_get_n_v_cols(table); ++i) {
+      table->v_cols[i].m_col.needs_ordering_undo = 0;
+    }
+    for (auto *remaining = table->first_index(); remaining;
+         remaining = remaining->next()) {
+      for (ulint i = 0; i < remaining->n_uniq; ++i) {
+        remaining->get_field(i)->col->needs_ordering_undo |=
+            dict_field_needs_ordering_undo(remaining, i);
+      }
+    }
+  }
+
+  if (index->is_vector()) {
+    ut_ad(table->n_vector_indexes > 0);
+    --table->n_vector_indexes;
+  }
 
   /* Remove the index from affected virtual column index list */
   if (dict_index_has_virtual(index)) {
@@ -3294,18 +3327,10 @@ static dict_index_t *dict_index_build_internal_non_clust(
   ut_ad(clust_index->is_clustered());
   ut_ad(!dict_index_is_ibuf(clust_index));
 
-  /* In case of vector index, we just follow the regular code path for secondary
-  indexes. However, we don't really need to add any extra PK columns */
-  ulint num_fields = index->n_fields;
-  if (index->type == DICT_VECTOR) {
-    ut_a(num_fields == 1);
-  } else {
-    num_fields += (1 + clust_index->n_uniq);
-  }
-
   /* Create a new index */
   new_index = dict_mem_index_create(table->name.m_name, index->name,
-                                    index->space, index->type, num_fields);
+                                    index->space, index->type,
+                                    index->n_fields + 1 + clust_index->n_uniq);
 
   /* Copy other relevant data from the old index
   struct to the new struct: it inherits the values */
@@ -3316,10 +3341,6 @@ static dict_index_t *dict_index_build_internal_non_clust(
 
   /* Copy fields from index to new_index */
   dict_index_copy(new_index, index, table, 0, index->n_fields);
-
-  if (index->type == DICT_VECTOR) {
-    goto skip_pk_columns;
-  }
 
   /* Remember the table columns already contained in new_index */
   indexed = static_cast<bool *>(ut::zalloc_withkey(
@@ -3360,11 +3381,8 @@ static dict_index_t *dict_index_build_internal_non_clust(
 
   ut::free(indexed);
 
-skip_pk_columns:
   if (dict_index_is_unique(index)) {
     new_index->n_uniq = index->n_fields;
-  } else if (index->type == DICT_VECTOR) {
-    new_index->n_uniq = 0;
   } else {
     new_index->n_uniq = new_index->n_def;
   }
@@ -3375,10 +3393,6 @@ skip_pk_columns:
   new_index->n_fields = new_index->n_def;
 
   new_index->cached = true;
-
-  ut_a(!dict_index_is_vector(new_index) ||
-       (new_index->n_fields == 1 && new_index->n_uniq == 0 &&
-        new_index->n_def == 1));
 
   return (new_index);
 }
@@ -3512,8 +3526,7 @@ NOT NULL */
 
   while (index != nullptr) {
     if (types_idx != index && !(index->type & DICT_FTS) &&
-        !dict_index_is_spatial(index) && !dict_index_is_vector(index) &&
-        !index->to_be_dropped &&
+        !dict_index_is_spatial(index) && !index->to_be_dropped &&
         (!(index->uncommitted &&
            ((index->online_status == ONLINE_INDEX_ABORTED_DROPPED) ||
             (index->online_status == ONLINE_INDEX_ABORTED)))) &&

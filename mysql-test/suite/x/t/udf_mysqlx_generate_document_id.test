@@ -212,9 +212,9 @@ set auto_increment_increment = 8;
 SELECT mysqlx_generate_document_id(@@auto_increment_offset, @@auto_increment_increment) FROM util;
 
 DELIMITER ||;
-CREATE PROCEDURE my_procedure(IN offset INT, IN increment INT)
+CREATE PROCEDURE my_procedure(IN `offset` INT, IN increment INT)
 BEGIN
-  SELECT mysqlx_generate_document_id(offset, increment) AS document_id;
+  SELECT mysqlx_generate_document_id(`offset`, increment) AS document_id;
 END ||
 DELIMITER ;||
 

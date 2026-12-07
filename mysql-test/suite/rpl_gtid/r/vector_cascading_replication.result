@@ -6,34 +6,189 @@ Warnings:
 Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
 Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
 include/rpl/sync.inc
-Initial Data inserted for table t1
-# create vector index
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-UPDATE t1 SET j = string_to_vector("[2.0, 2.0, 2.0]") WHERE i = 1;
-# check vector index on server_2
-include/rpl/sync_to_replica.inc
-SELECT * FROM information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
-vec_index_1	test.t1	TREE_SQ	3	L2_SQUARED	Ready	INDEX_READY_TO_USE	10	10	0	1	443
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-i	vector_to_string(j)
-1	[2.00000e+00,2.00000e+00,2.00000e+00]
-35	[9.68458e-01,9.98815e-01,9.59338e-01]
-628	[9.67916e-01,9.80959e-01,9.30255e-01]
-8	[7.88571e-01,9.28295e-01,9.60178e-01]
-201	[7.29251e-01,9.24692e-01,9.59071e-01]
-# check vector index on server_3
-include/rpl/sync_to_replica.inc
-SELECT * FROM information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
-vec_index_1	test.t1	TREE_SQ	3	L2_SQUARED	Ready	INDEX_READY_TO_USE	10	10	0	1	443
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-i	vector_to_string(j)
-1	[2.00000e+00,2.00000e+00,2.00000e+00]
-35	[9.68458e-01,9.98815e-01,9.59338e-01]
-628	[9.67916e-01,9.80959e-01,9.30255e-01]
-8	[7.88571e-01,9.28295e-01,9.60178e-01]
-201	[7.29251e-01,9.24692e-01,9.59071e-01]
-# cleanup
+CALL mtr.add_suppression("MY-010584.*Worker [0-9]+.*Could not execute Update_rows event on table test[.]t1; Deadlock found.*Error_code: 1213; handler error HA_ERR_LOCK_DEADLOCK;");
+CALL mtr.add_suppression("MY-010584.*Worker [0-9]+.*Could not execute Update_rows event on table test[.]t1; Deadlock found.*Error_code: 1213; handler error HA_ERR_LOCK_DEADLOCK;");
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+SET SESSION binlog_row_image='MINIMAL';
+UPDATE t1 SET j=STRING_TO_VECTOR('[2,2,2]') WHERE i=1;
+UPDATE t1 SET j=NULL WHERE i=2;
+UPDATE t1 SET i=1003 WHERE i=3;
+DELETE FROM t1 WHERE i=4;
+INSERT INTO t1 VALUES(1001,STRING_TO_VECTOR('[-1,-2,-3]'));
+CREATE VIEW t1_bytes AS SELECT i,HEX(j) AS bytes FROM t1;
+include/rpl/sync.inc
+# Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+include/assert.inc [Both vector definitions are present]
+# Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+SUM(i IN (3,4)),
+SUM(i=1003),
+SUM(i=2 AND j IS NULL),
+SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+include/assert.inc [Replicated base rows retain vector NULL and PK changes]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+# Replicated ANN retains the expected candidate identities
+include/assert.inc [Replicated ANN retains the expected candidate identities]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+# Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+include/assert.inc [Both vector definitions are present]
+# Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+SUM(i IN (3,4)),
+SUM(i=1003),
+SUM(i=2 AND j IS NULL),
+SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+include/assert.inc [Replicated base rows retain vector NULL and PK changes]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+# Replicated ANN retains the expected candidate identities
+include/assert.inc [Replicated ANN retains the expected candidate identities]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+# Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+include/assert.inc [Both vector definitions are present]
+# Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+SUM(i IN (3,4)),
+SUM(i=1003),
+SUM(i=2 AND j IS NULL),
+SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+include/assert.inc [Replicated base rows retain vector NULL and PK changes]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(vec_index_1) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+# Replicated ANN retains the expected candidate identities
+include/assert.inc [Replicated ANN retains the expected candidate identities]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+include/diff_tables.inc [server_1:t1_bytes,server_2:t1_bytes]
+include/diff_tables.inc [server_1:t1_bytes,server_3:t1_bytes]
+DROP INDEX vec_index_1 ON t1;
+DROP INDEX second_index ON t1;
+include/rpl/sync.inc
+# No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [No auxiliary storage remains]
+# Cascaded index drops remove both definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+include/assert.inc [Cascaded index drops remove both definitions]
+# No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [No auxiliary storage remains]
+# Cascaded index drops remove both definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+include/assert.inc [Cascaded index drops remove both definitions]
+# No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [No auxiliary storage remains]
+# Cascaded index drops remove both definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+include/assert.inc [Cascaded index drops remove both definitions]
+DROP VIEW t1_bytes;
 DROP TABLE t1;
 include/rpl/deinit.inc
+Cascading replication and cleanup checks passed.

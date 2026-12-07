@@ -1,4 +1,4 @@
-set @old_vif_flag = @@global.cloudsql_vector_iterative_filtering;
+set @old_vif_flag = @@global.vector_search_max_expansion_postings;
 create procedure fill_vector_table(tname varchar(40))
 begin
 declare i int default 1;
@@ -34,21 +34,21 @@ declare v_rows int;
 declare v_error int default 0;
 -- this handler will catch any sql errors
 declare continue handler for sqlexception set v_error = 1;
--- verify the cloudsql_vector_iterative_filtering flag value
-select @@global.cloudsql_vector_iterative_filtering;
-select @@session.cloudsql_vector_iterative_filtering;
+-- verify the vector_search_max_expansion_postings flag value
+select @@global.vector_search_max_expansion_postings;
+select @@session.vector_search_max_expansion_postings;
 loop_label: loop
 -- reset variables
 set v_rows = 0;
 set v_error = 0;
 -- run the query
 if query_type = 1 then
-select count(*) into v_rows from (select id from t1 order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as sub;
+select count(*) into v_rows from (select id from t1 FORCE INDEX(vec_index) where emb IS NOT NULL order by VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) as sub;
 elseif query_type = 2 then
-select count(*) into v_rows from (select id from t1 where id % (floor(rand() * 10) + 1) = 0 order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as sub;
+select count(*) into v_rows from (select id from t1 FORCE INDEX(vec_index) where emb IS NOT NULL and id % (floor(rand() * 10) + 1) = 0 order by VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) as sub;
 else
-select count(*) into v_rows from (select id from t1 order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as sub;
-select count(*) into v_rows from (select id from t1 where id % (floor(rand() * 10) + 1) = 0 order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as sub;
+select count(*) into v_rows from (select id from t1 FORCE INDEX(vec_index) where emb IS NOT NULL order by VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) as sub;
+select count(*) into v_rows from (select id from t1 FORCE INDEX(vec_index) where emb IS NOT NULL and id % (floor(rand() * 10) + 1) = 0 order by VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) as sub;
 end if;
 -- log the metrics
 insert into query_log(rows_found, error_code) values (v_rows, v_error);
@@ -68,12 +68,22 @@ end if;
 end loop loop_label;
 end |
 create table query_log (rows_found int, error_code int default 0);
-create table t1 (id int primary key, emb vector(3) using varbinary);
+create table t1 (id int primary key, emb vector(3));
 create table kill_signal (id int);
-set global cloudsql_vector_iterative_filtering = off;
+set global vector_search_max_expansion_postings = 0;
 # setup infinite inserts to table with vector column
 call wait_for_n_rows(1000);
-create vector index vec_index on t1(emb) distance_measure=l2_squared;
+create vector index vec_index on t1(emb) using IVF_AUX_TABLE(distance=EUCLIDEAN);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS unfiltered_plan_uses_ann;
+unfiltered_plan_uses_ann
+1
+include/assert.inc [Unfiltered concurrent query uses ANN]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL AND id % (floor(rand() * 10) + 1) = 0 ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS filtered_plan_uses_ann;
+filtered_plan_uses_ann
+1
+include/assert.inc [Filtered concurrent query uses ANN]
 call infinite_vector_ann(1);;
 call infinite_vector_ann(2);;
 call infinite_vector_ann(3);;
@@ -83,28 +93,46 @@ select sleep(60);
 sleep(60)
 0
 insert into kill_signal value(1);
-@@global.cloudsql_vector_iterative_filtering
+@@global.vector_search_max_expansion_postings
 0
-@@session.cloudsql_vector_iterative_filtering
+@@session.vector_search_max_expansion_postings
 0
-@@global.cloudsql_vector_iterative_filtering
+@@global.vector_search_max_expansion_postings
 0
-@@session.cloudsql_vector_iterative_filtering
+@@session.vector_search_max_expansion_postings
 0
-@@global.cloudsql_vector_iterative_filtering
+@@global.vector_search_max_expansion_postings
 0
-@@session.cloudsql_vector_iterative_filtering
+@@session.vector_search_max_expansion_postings
 0
 select * from query_log where error_code != 0;
 rows_found	error_code
-set global cloudsql_vector_iterative_filtering = on;
+SELECT COUNT(*)>0 AS at_least_one_concurrent_search FROM query_log;
+at_least_one_concurrent_search
+1
+include/assert.inc [Concurrent searches executed]
+SELECT COUNT(*) AS invalid_limit_rows FROM query_log WHERE rows_found < 0 OR rows_found > 10;
+invalid_limit_rows
+0
+include/assert.inc [Concurrent searches respect LIMIT]
+set global vector_search_max_expansion_postings = 1000000;
 drop index vec_index on t1;
 truncate table t1;
 truncate table kill_signal;
 truncate table query_log;
 # setup infinite inserts to table with vector column
 call wait_for_n_rows(1000);
-create vector index vec_index on t1(emb) distance_measure=l2_squared;
+create vector index vec_index on t1(emb) using IVF_AUX_TABLE(distance=EUCLIDEAN);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS unfiltered_plan_uses_ann;
+unfiltered_plan_uses_ann
+1
+include/assert.inc [Unfiltered concurrent query uses ANN]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL AND id % (floor(rand() * 10) + 1) = 0 ORDER BY VECTOR_DISTANCE(emb, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS filtered_plan_uses_ann;
+filtered_plan_uses_ann
+1
+include/assert.inc [Filtered concurrent query uses ANN]
 call infinite_vector_ann(1);;
 call infinite_vector_ann(2);;
 call infinite_vector_ann(3);;
@@ -114,20 +142,28 @@ select sleep(60);
 sleep(60)
 0
 insert into kill_signal value(1);
-@@global.cloudsql_vector_iterative_filtering
-1
-@@session.cloudsql_vector_iterative_filtering
-1
-@@global.cloudsql_vector_iterative_filtering
-1
-@@session.cloudsql_vector_iterative_filtering
-1
-@@global.cloudsql_vector_iterative_filtering
-1
-@@session.cloudsql_vector_iterative_filtering
-1
+@@global.vector_search_max_expansion_postings
+1000000
+@@session.vector_search_max_expansion_postings
+1000000
+@@global.vector_search_max_expansion_postings
+1000000
+@@session.vector_search_max_expansion_postings
+1000000
+@@global.vector_search_max_expansion_postings
+1000000
+@@session.vector_search_max_expansion_postings
+1000000
 select * from query_log where error_code != 0;
 rows_found	error_code
+SELECT COUNT(*)>0 AS at_least_one_concurrent_search FROM query_log;
+at_least_one_concurrent_search
+1
+include/assert.inc [Concurrent searches executed]
+SELECT COUNT(*) AS invalid_limit_rows FROM query_log WHERE rows_found < 0 OR rows_found > 10;
+invalid_limit_rows
+0
+include/assert.inc [Concurrent searches respect LIMIT]
 drop index vec_index on t1;
 drop table t1;
 drop table kill_signal;
@@ -135,4 +171,4 @@ drop table query_log;
 drop procedure fill_vector_table;
 drop procedure infinite_vector_ann;
 drop procedure wait_for_n_rows;
-set @@global.cloudsql_vector_iterative_filtering = @old_vif_flag;
+set @@global.vector_search_max_expansion_postings = @old_vif_flag;

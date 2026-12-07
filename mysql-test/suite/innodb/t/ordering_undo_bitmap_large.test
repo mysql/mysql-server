@@ -62,7 +62,7 @@ DROP TABLE t;
 
 # No SQL primary/unique key: InnoDB creates GEN_CLUST_INDEX. The 64 SQL
 # indexes below therefore need 65 dictionary index masks. This naturally
-# exhausts the 40-bit membership bitmap, without injecting dictionary state.
+# exhausts the default MAX_INDEXES=64 bitmap, without injecting dictionary state.
 # Large prefixes belong only to the first 24 indexes. Updating k64 must not
 # activate all their buckets: that would exceed the undo-page size. A shared
 # bucket may select one extra prefix; dependency expansion is only one pass.

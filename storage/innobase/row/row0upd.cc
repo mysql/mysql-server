@@ -42,10 +42,6 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "rem0rec.h"
 #include "row0upd.h"
-#ifndef UNIV_HOTBACKUP
-#include "vector0dd.h"
-#include "vector0index.h"
-#endif /* !UNIV_HOTBACKUP */
 #include "trx0undo.h"
 #ifndef UNIV_HOTBACKUP
 
@@ -64,6 +60,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "mach0data.h"
 #include "pars0sym.h"
 #include "que0que.h"
+#include "read0read.h"
 #include "rem0cmp.h"
 #endif /* !UNIV_HOTBACKUP */
 #include "row0ext.h"
@@ -73,8 +70,11 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "row0row.h"
 #include "row0sel.h"
 #include "trx0rec.h"
+#include "vector0common.h"
+#include "vector0interface.h"
 #endif /* !UNIV_HOTBACKUP */
 #include <algorithm>
+#include <new>
 #include "lob0lob.h"
 #ifndef UNIV_HOTBACKUP
 #include "dict0dd.h"
@@ -1397,7 +1397,7 @@ void row_upd_replace(dtuple_t *row, row_ext_t **ext, const dict_index_t *index,
       break;
     }
 
-    if (dfield_is_ext(dfield) && col->ord_part) {
+    if (dfield_is_ext(dfield) && col->needs_ordering_undo) {
       ext_cols[n_ext_cols++] = col_no;
     }
   }
@@ -1462,6 +1462,10 @@ bool row_upd_changes_ord_field_binary_func(dict_index_t *index,
 
     if (upd_field == nullptr) {
       continue;
+    }
+
+    if (index->is_vector()) {
+      return true;
     }
 
     if (row == nullptr) {
@@ -1906,6 +1910,131 @@ static void row_upd_store_v_row(upd_node_t *node, upd_t *update, THD *thd,
   }
 }
 
+/** Callback inputs live in the update-node heap, not a per-call heap. Keeping
+them until the secondary step completes also preserves the before-image and
+the original field-change flags over lock waits. No vector body is owned here.
+*/
+struct row_vector_update_t {
+  dict_index_t *index;
+  innobase_vector_entry_reference old_entry;
+  const dtuple_t *new_entry;
+  innobase_vector_update_fields fields;
+  row_vector_update_t *next;
+};
+
+static row_vector_update_t *row_upd_vector_input(upd_node_t *node,
+                                                 dict_index_t *index) {
+  for (auto *input = node->vector_updates; input != nullptr;
+       input = input->next) {
+    if (input->index == index) {
+      return input;
+    }
+  }
+  return nullptr;
+}
+
+/** Only vector maintenance may consume a selective capture. Be conservative
+for virtual/FTS columns and online rebuilds, whose callers use whole row images.
+The ordinary undo flags are intentionally unchanged. */
+static bool row_upd_can_capture_vectors(upd_node_t *node,
+                                        [[maybe_unused]] que_thr_t *thr) {
+  const auto *table = node->table;
+  const auto *clustered = table->first_index();
+  if (node->is_delete || node->vector_refresh_visibility ||
+      !node->in_mysql_interface || !table->has_vector_index() ||
+      table->n_v_cols != 0 || table->fts != nullptr ||
+      dict_index_is_online_ddl(clustered)) {
+    return false;
+  }
+  if (dict_table_has_autoinc_col(table) &&
+      upd_get_field_by_field_no(node->update, table->autoinc_field_no, false)) {
+    return false;
+  }
+  bool changes_vector = false;
+  for (auto *index = node->table->first_index(); index; index = index->next()) {
+    if (!row_upd_changes_ord_field_binary(index, node->update, thr, nullptr,
+                                          nullptr, nullptr)) {
+      continue;
+    }
+    if (!index->is_vector()) {
+      return false;
+    }
+    if (!index->is_committed()) {
+      continue;
+    }
+    // A corrupt co-index must reach the normal dispatcher and its backend's
+    // failure/skip policy, even if another healthy vector index was captured.
+    if (index->is_corrupted()) {
+      return false;
+    }
+    if (!index->vector_index) {
+      return false;
+    }
+    const auto position = dict_col_get_clust_pos(index->get_col(0), clustered);
+    const auto *field =
+        upd_get_field_by_field_no(node->update, position, false);
+    if (!field || dfield_is_ext(&field->new_val)) {
+      return false;
+    }
+    changes_vector = true;
+  }
+  return changes_vector;
+}
+
+/** Capture the key and NULL bits before changing the latched base record.
+New-value descriptors borrow upd_t payloads, as Google's original capture did.
+In particular, never retain pointers into the soon-to-be-modified record. */
+static void row_upd_capture_vectors(upd_node_t *node, const rec_t *rec,
+                                    const ulint *offsets) {
+  mem_heap_empty(node->heap);
+  node->row = nullptr;
+  node->ext = nullptr;
+  node->upd_row = nullptr;
+  node->upd_ext = nullptr;
+  node->vector_updates = nullptr;
+  auto *clustered = node->table->first_index();
+  const auto n_key = dict_index_get_n_unique(clustered);
+  const auto *key = dict_index_build_data_tuple(
+      clustered, const_cast<rec_t *>(rec), n_key, node->heap);
+  for (auto *index = clustered->next(); index; index = index->next()) {
+    if (!index->is_vector() || !index->is_committed() ||
+        index->is_corrupted()) {
+      continue;
+    }
+    const auto position = dict_col_get_clust_pos(index->get_col(0), clustered);
+    const auto *field =
+        upd_get_field_by_field_no(node->update, position, false);
+    if (!field) {
+      continue;
+    }
+    ulint old_length;
+    rec_get_nth_field_instant(rec, offsets, position, clustered, &old_length);
+    const innobase_vector_update_fields fields{true, false};
+    auto *replacement = dtuple_create(node->heap, index->n_fields);
+    auto *value = dtuple_get_nth_field(replacement, 0);
+    dfield_copy(value, &field->new_val);
+    if (!index->vector_index->update_requires_new_vector(fields)) {
+      dfield_set_data(value, nullptr, 0);
+      dfield_get_type(value)->mtype = DATA_MISSING;
+    }
+    for (ulint i = 1; i < index->n_fields; ++i) {
+      const auto key_position =
+          dict_index_get_nth_field_pos(clustered, index, i);
+      ut_a(key_position < n_key);
+      dfield_copy(dtuple_get_nth_field(replacement, i),
+                  dtuple_get_nth_field(key, key_position));
+    }
+    node->vector_updates =
+        new (mem_heap_alloc(node->heap, sizeof(row_vector_update_t)))
+            row_vector_update_t{index,
+                                {key, old_length == UNIV_SQL_NULL},
+                                replacement,
+                                fields,
+                                node->vector_updates};
+  }
+  ut_ad(node->vector_updates != nullptr);
+}
+
 void row_upd_store_row(upd_node_t *node, THD *thd, TABLE *mysql_table) {
   dict_index_t *clust_index;
   rec_t *rec;
@@ -1917,9 +2046,15 @@ void row_upd_store_row(upd_node_t *node, THD *thd, TABLE *mysql_table) {
 
   ut_ad(node->pcur->m_latch_mode != BTR_NO_LATCHES);
 
-  if (node->row != nullptr) {
+  DBUG_EXECUTE_IF("vector_forbid_full_row_capture", {
+    if (node->table->has_vector_index()) {
+      ut_error;
+    }
+  });
+  if (node->row != nullptr || node->vector_updates != nullptr) {
     mem_heap_empty(node->heap);
   }
+  node->vector_updates = nullptr;
 
   clust_index = node->table->first_index();
 
@@ -2184,7 +2319,8 @@ code or DB_LOCK_WAIT */
 
   auto referenced = row_upd_index_is_referenced(index);
 
-  heap = mem_heap_create(1024, UT_LOCATION_HERE);
+  heap =
+      index->is_vector() ? node->heap : mem_heap_create(1024, UT_LOCATION_HERE);
 
   if (!node->is_delete && dict_index_is_spatial(index) &&
       index->srid_is_valid) {
@@ -2198,7 +2334,103 @@ code or DB_LOCK_WAIT */
     }
   }
 
-  /* Build old index entry */
+  if (index->is_vector()) {
+    if (!index->is_committed()) {
+      return DB_SUCCESS;
+    }
+    if (!index->vector_index) {
+      return DB_CORRUPTION;
+    }
+    if (index->is_corrupted()) {
+      return index->vector_index->skip_dml_when_corrupt() ? DB_SUCCESS
+                                                          : DB_CORRUPTION;
+    }
+    auto *input = row_upd_vector_input(node, index);
+    if (input == nullptr) {
+      ut_a(node->row != nullptr);
+      const auto *clustered = index->table->first_index();
+      const auto n_key = dict_index_get_n_unique(clustered);
+      auto *key = dtuple_create(heap, n_key);
+      for (ulint i = 0; i < n_key; ++i) {
+        const auto stored_col_no =
+            dict_col_get_no(index->table, clustered->get_col(i));
+        const auto *field = dtuple_get_nth_field(node->row, stored_col_no);
+        auto *part = dtuple_get_nth_field(key, i);
+        dfield_copy(part, field);
+        ulint length = dfield_get_len(field);
+        if (dfield_is_ext(field)) {
+          const byte *prefix =
+              node->ext ? row_ext_lookup(node->ext, stored_col_no, &length)
+                        : nullptr;
+          if (prefix == field_ref_zero) {
+            return DB_CORRUPTION;
+          }
+          if (!prefix) {
+            length = dfield_get_len(field) - BTR_EXTERN_FIELD_REF_SIZE;
+            prefix = static_cast<const byte *>(dfield_get_data(field));
+          }
+          dfield_set_data(part, prefix, length);
+        }
+        const auto *definition = clustered->get_field(i);
+        if (definition->prefix_len) {
+          length = dtype_get_at_most_n_mbchars(
+              definition->col->prtype, definition->col->mbminmaxlen,
+              definition->prefix_len, length,
+              static_cast<const char *>(dfield_get_data(part)));
+          dfield_set_len(part, length);
+        }
+      }
+      const innobase_vector_entry_reference old_reference{
+          key, dfield_is_null(dtuple_get_nth_field(
+                   node->row,
+                   dict_col_get_no(index->table, index->get_col(0)))) != 0};
+      innobase_vector_update_fields fields{false, false};
+      const dtuple_t *new_entry = nullptr;
+      if (!node->is_delete) {
+        const auto updated = [&](const dict_col_t *col) {
+          ut_ad(!col->is_virtual());
+          return upd_get_field_by_field_no(
+                     node->update, dict_col_get_clust_pos(col, clustered),
+                     false) != nullptr;
+        };
+        fields = {updated(index->get_field(0)->col), false};
+        for (ulint i = 0; i < n_key; ++i) {
+          fields.primary_key_updated |= updated(clustered->get_col(i));
+        }
+        const auto flag =
+            index->vector_index->update_requires_new_vector(fields)
+                ? ROW_BUILD_NORMAL
+                : ROW_BUILD_VECTOR_KEY;
+        new_entry = row_build_index_entry_low(node->upd_row, node->upd_ext,
+                                              index, heap, flag);
+      }
+      if (!node->is_delete && new_entry == nullptr) {
+        return DB_CORRUPTION;
+      }
+      input = new (mem_heap_alloc(heap, sizeof(row_vector_update_t)))
+          row_vector_update_t{index, old_reference, new_entry, fields,
+                              node->vector_updates};
+      node->vector_updates = input;
+    }
+    const auto execution = innobase_vector_write_context{thr};
+    const auto result =
+        node->is_delete
+            ? index->vector_index->delete_entry(
+                  input->old_entry, node->vector_delete_context, execution)
+            : index->vector_index->update_entry(
+                  input->old_entry, input->new_entry,
+                  node->vector_delete_context, node->vector_insert_context,
+                  input->fields, execution);
+    DBUG_EXECUTE_IF("vector_row_update_lock_wait", {
+      if (innobase_vector_op_succeeded(result)) {
+        DBUG_SET("-d,vector_row_update_lock_wait");
+        return DB_LOCK_WAIT;
+      }
+    });
+    return innobase_vector_foreground_error(result, thr);
+  }
+
+  /* Ordinary secondary entries need their complete old ordering fields. */
   if (entry == nullptr) {
     entry = row_build_index_entry(node->row, node->ext, index, heap);
     ut_a(entry);
@@ -2456,9 +2688,18 @@ func_exit:
         (node->state == UPD_NODE_UPDATE_SOME_SEC));
   ut_ad(!node->index->is_clustered());
 
+  if (node->row == nullptr && node->vector_updates != nullptr) {
+    /* Storage-only fields may have been appended to upd_t while moving a
+    large record off-page. Only the original logical changes need callbacks. */
+    return row_upd_vector_input(node, node->index) != nullptr
+               ? row_upd_sec_index_entry(node, thr)
+               : DB_SUCCESS;
+  }
+
   bool non_mv_upd = false;
 
   if (node->state == UPD_NODE_UPDATE_ALL_SEC ||
+      (node->vector_refresh_visibility && node->index->is_vector()) ||
       row_upd_changes_ord_field_binary(
           node->index, node->update, thr, node->row, node->ext,
           (node->index->is_multi_value() ? &non_mv_upd : nullptr))) {
@@ -2657,6 +2898,17 @@ static inline bool row_upd_clust_rec_by_insert_inherit(
         }
       }
     check_fk:
+      if (table->has_vector_index()) {
+        /* A PK change logs the old row deletion separately from the new row
+        insertion. Retain the deletion token before FK cascades can modify
+        more clustered rows. The record also supplies the correct token when
+        retrying an already completed delete mark after a lock wait. */
+        node->vector_delete_context =
+            (flags & BTR_NO_UNDO_LOG_FLAG)
+                ? innobase_vector_mutation_context{}
+                : innobase_vector_mutation_context{
+                      trx->id, row_get_rec_roll_ptr(rec, index, offsets)};
+      }
       if (!thd_is_sql_fk_checks_enabled() && referenced) {
         DBUG_PRINT("fk", ("InnoDB FK on table %s", table->name.m_name));
         /* NOTE that the following call loses
@@ -2673,7 +2925,9 @@ static inline bool row_upd_clust_rec_by_insert_inherit(
 
   mtr_commit(mtr);
 
-  err = row_ins_clust_index_entry(index, entry, thr, false);
+  err = row_ins_clust_index_entry(
+      index, entry, thr, false,
+      table->has_vector_index() ? &node->vector_insert_context : nullptr);
   node->state = UPD_NODE_INSERT_CLUSTERED;
 
   mem_heap_free(heap);
@@ -2903,6 +3157,18 @@ void upd_t::append(const upd_field_t &field) {
 
   if (err == DB_SUCCESS) {
   success:
+    if (index->table->has_vector_index()) {
+      /* Ordinary updates create one undo record governing both the old
+      posting's deletion and the new posting's insertion. Capture its actual
+      roll pointer while the updated clustered record is still latched. */
+      node->vector_delete_context =
+          (flags & BTR_NO_UNDO_LOG_FLAG)
+              ? innobase_vector_mutation_context{}
+              : innobase_vector_mutation_context{
+                    trx->id, row_get_rec_roll_ptr(btr_cur_get_rec(btr_cur),
+                                                  index, offsets)};
+      node->vector_insert_context = node->vector_delete_context;
+    }
     if (dict_index_is_online_ddl(index)) {
       dtuple_t *new_v_row = nullptr;
       dtuple_t *old_v_row = nullptr;
@@ -2978,6 +3244,18 @@ func_exit:
   err = btr_cur_del_mark_set_clust_rec(flags, btr_cur_get_block(btr_cur),
                                        btr_cur_get_rec(btr_cur), index, offsets,
                                        thr, node->row, mtr);
+  if (err == DB_SUCCESS && index->table->has_vector_index()) {
+    /* This can be a no-op during recursive FK cascades. Reading the record
+    preserves the original deleter token in that case, unlike taking the
+    current transaction undo counter. */
+    node->vector_delete_context =
+        (flags & BTR_NO_UNDO_LOG_FLAG)
+            ? innobase_vector_mutation_context{}
+            : innobase_vector_mutation_context{
+                  thr_get_trx(thr)->id,
+                  row_get_rec_roll_ptr(btr_cur_get_rec(btr_cur), index,
+                                       offsets)};
+  }
   if (err == DB_SUCCESS && !thd_is_sql_fk_checks_enabled() && referenced) {
     DBUG_PRINT("fk", ("InnoDB FK on table %s", index->table->name.m_name));
     /* NOTE that the following call loses the position of pcur ! */
@@ -3087,12 +3365,7 @@ func_exit:
 
     if (err == DB_SUCCESS) {
       node->state = UPD_NODE_UPDATE_ALL_SEC;
-
-      /* Skip over vector indexes (currently we only support one vector index) */
       node->index = index->next();
-      if (node->index != nullptr && dict_index_is_vector(node->index)) {
-        node->index = node->index->next();
-      }
     }
 
     goto exit_func;
@@ -3108,8 +3381,38 @@ func_exit:
     row_upd_eval_new_vals(node->update);
   }
 
-  if (node->cmpl_info & UPD_NODE_NO_ORD_CHANGE) {
+  /* A current read can update a row which was inserted or acquired its vector
+  after this transaction's snapshot. Its own clustered version is then visible,
+  so a posting-only MVCC filter must also have an own version to propose. */
+  node->vector_refresh_visibility = false;
+  if (node->table->has_vector_index() && !node->table->is_temporary() &&
+      trx_sys->mvcc->is_view_open(trx->read_view)) {
+    const auto creator = row_get_rec_trx_id(rec, index, offsets);
+    if (creator != 0) {
+      trx_sys_check_id_sanity(creator, node->table->name);
+    }
+    node->vector_refresh_visibility =
+        creator != 0 && !trx->read_view->changes_visible(creator);
+  }
+  if (node->vector_refresh_visibility) {
+    /* This operation does change secondary storage. Its undo must retain the
+    purge obligation even though no indexed SQL value changed. */
+    node->cmpl_info &= ~UPD_NODE_NO_ORD_CHANGE;
+  }
+
+  if ((node->cmpl_info & UPD_NODE_NO_ORD_CHANGE) &&
+      !node->vector_refresh_visibility) {
     err = row_upd_clust_rec(flags, node, index, offsets, &heap, thr, &mtr);
+    goto exit_func;
+  }
+
+  if (row_upd_can_capture_vectors(node, thr)) {
+    row_upd_capture_vectors(node, rec, offsets);
+    err = row_upd_clust_rec(flags, node, index, offsets, &heap, thr, &mtr);
+    if (err == DB_SUCCESS) {
+      node->state = UPD_NODE_UPDATE_SOME_SEC;
+      node->index = index->next();
+    }
     goto exit_func;
   }
 
@@ -3147,11 +3450,7 @@ func_exit:
     node->state = UPD_NODE_UPDATE_SOME_SEC;
   }
 
-  /* Skip over vector indexes (currently we only support one vector index) */
   node->index = index->next();
-  if (node->index != nullptr && dict_index_is_vector(node->index)) {
-    node->index = node->index->next();
-  }
 
 exit_func:
   if (heap) {
@@ -3212,7 +3511,8 @@ static dberr_t row_upd(upd_node_t *node, /*!< in: row update node */
   DEBUG_SYNC(thr_get_trx(thr)->mysql_thd, "after_row_upd_clust");
 
   if (node->index == nullptr ||
-      (!node->is_delete && (node->cmpl_info & UPD_NODE_NO_ORD_CHANGE))) {
+      (!node->is_delete && (node->cmpl_info & UPD_NODE_NO_ORD_CHANGE) &&
+       !node->vector_refresh_visibility)) {
     return DB_SUCCESS;
   }
 
@@ -3220,13 +3520,13 @@ static dberr_t row_upd(upd_node_t *node, /*!< in: row update node */
 
   do {
     /* Skip corrupted index */
-    dict_table_skip_corrupt_index(node->index);
+    dict_table_skip_corrupt_index(node->index, /*skip_vector=*/false);
 
     if (!node->index) {
       break;
     }
 
-    if (node->index->type != DICT_FTS && !dict_index_is_vector(node->index)) {
+    if (node->index->type != DICT_FTS) {
       err = row_upd_sec_step(node, thr);
 
       if (err != DB_SUCCESS) {
@@ -3241,15 +3541,17 @@ static dberr_t row_upd(upd_node_t *node, /*!< in: row update node */
 
   /* Do some cleanup */
 
-  if (node->row != nullptr) {
+  if (node->row != nullptr || node->vector_updates != nullptr) {
     node->row = nullptr;
     node->ext = nullptr;
     node->upd_row = nullptr;
     node->upd_ext = nullptr;
+    node->vector_updates = nullptr;
     mem_heap_empty(node->heap);
   }
 
   node->state = UPD_NODE_UPDATE_CLUSTERED;
+  node->vector_refresh_visibility = false;
 
   return err;
 }
@@ -3264,7 +3566,6 @@ que_thr_t *row_upd_step(que_thr_t *thr) /*!< in: query thread */
   que_node_t *parent;
   dberr_t err = DB_SUCCESS;
   trx_t *trx;
-  std::shared_ptr<ib_vector::VectorPersist> persister = nullptr;
   DBUG_TRACE;
 
   ut_ad(thr);
@@ -3331,23 +3632,6 @@ que_thr_t *row_upd_step(que_thr_t *thr) /*!< in: query thread */
     return thr;
   }
 
-  if (node->state == UPD_NODE_UPDATE_CLUSTERED) {
-    auto table = static_cast<upd_node_t*>(thr->run_node)->table;
-    if (ib_vector::dict_table_vector_index_is_available(table)) {
-      /* We are about to update a row in the base table. If a vector index is
-      present, we need to sync the mutation to the vector index. */
-      auto index = ib_vector::dict_table_get_vector_index_ptr(table);
-      std::tie(persister, trx->error_state) = index->sync_mutation(thr);
-
-      /** This call must always succeed. We are just capturing update data here.
-      There is no tree scan or cursor operation involved. */
-      ut_ad(persister);
-      if (!persister || trx->error_state != DB_SUCCESS) {
-        return nullptr;
-      }
-    }
-  }
-
   /* DO THE CHECKS OF THE CONSISTENCY CONSTRAINTS HERE */
 
   err = row_upd(node, thr);
@@ -3360,20 +3644,6 @@ error_handling:
   }
 
   /* DO THE TRIGGER ACTIONS HERE */
-
-  if (persister) {
-    /** There is an active vector index present on this table. Update the
-    sub_table. The relevant entries are already captured when persister was
-    created. */
-    err = persister->persist();
-    /** If vector index load failed, we mark the index as unusable but the DML
-    on base table can still proceed.  */
-    if (err != DB_SUCCESS && err != DB_VEC_INDEX_LOAD_FAILED) {
-      /* Pass on rest of SQL errors to the calling code. */
-      trx->error_state = err;
-      return nullptr;
-    }
-  }
 
   if (node->searched_update) {
     /* Fetch next row to update */

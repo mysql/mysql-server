@@ -1,117 +1,306 @@
 # Copyright 2026 Google LLC
-
-# To test vector conversion functions.
-
-echo # string_to_vector: valid cases
-select vector_to_string(string_to_vector('[1.0, -2.0, 3]'));
-select vector_to_string(string_to_vector(' [1.0, -2.0, 3]'));
-select vector_to_string(string_to_vector(' [1.0, -2.0, 3]         '));
-select vector_to_string(string_to_vector(' [1.0,-2.0,          3]         '));
-select string_to_vector(NULL);
-select string_to_vector(JSON_VALUE(JSON_OBJECT('emb', '[1, 2]'), '$.emb' RETURNING CHAR(100)));
-select string_to_vector(JSON_VALUE(JSON_OBJECT('emb', '[1, 2]'), '$.emb'));
-
---echo # malformed string_to_vector
+# Common conversion/distance API; no vector-index backend required.
+--let $assert_text=Whitespace and numeric spelling preserve vector coordinates
+SELECT HEX(STRING_TO_VECTOR('[1.0, -2.0, 3]')),
+       HEX(STRING_TO_VECTOR('[1,-2,3]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+--source include/assert.inc
+--let $assert_text=Whitespace and numeric spelling preserve vector coordinates
+SELECT HEX(STRING_TO_VECTOR(' [1.0, -2.0, 3]')),
+       HEX(STRING_TO_VECTOR('[1,-2,3]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+--source include/assert.inc
+--let $assert_text=Whitespace and numeric spelling preserve vector coordinates
+SELECT HEX(STRING_TO_VECTOR(' [1.0, -2.0, 3]         ')),
+       HEX(STRING_TO_VECTOR('[1,-2,3]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+--source include/assert.inc
+--let $assert_text=Whitespace and numeric spelling preserve vector coordinates
+SELECT HEX(STRING_TO_VECTOR(' [1.0,-2.0,          3]         ')),
+       HEX(STRING_TO_VECTOR('[1,-2,3]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+--source include/assert.inc
+SELECT VECTOR_TO_STRING(STRING_TO_VECTOR('[1.0, -2.0, 3]')) AS plain_text,
+       VECTOR_TO_STRING(STRING_TO_VECTOR(' [1.0, -2.0, 3]')) AS leading_space,
+       VECTOR_TO_STRING(STRING_TO_VECTOR(' [1.0, -2.0, 3]         ')) AS trailing_space,
+       VECTOR_TO_STRING(STRING_TO_VECTOR(' [1.0,-2.0,          3]         ')) AS internal_space;
+--let $assert_text=Text and vector NULL conversions propagate NULL
+let $assert_cond=
+  [SELECT STRING_TO_VECTOR(NULL) IS NULL AND VECTOR_TO_STRING(NULL) IS NULL] = 1;
+SELECT STRING_TO_VECTOR(NULL) IS NULL AS string_to_vector_is_null,
+       VECTOR_TO_STRING(NULL) IS NULL AS vector_to_string_is_null;
+--source include/assert.inc
+--let $assert_text=JSON_VALUE supplies text input
+SELECT HEX(STRING_TO_VECTOR(JSON_VALUE(JSON_OBJECT('emb','[1,2]'),'$.emb' RETURNING CHAR(100)))),
+       HEX(STRING_TO_VECTOR('[1,2]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+--source include/assert.inc
+--let $assert_text=JSON_VALUE supplies text input
+SELECT HEX(STRING_TO_VECTOR(JSON_VALUE(JSON_OBJECT('emb','[1,2]'),'$.emb'))),
+       HEX(STRING_TO_VECTOR('[1,2]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+SELECT VECTOR_TO_STRING(STRING_TO_VECTOR(JSON_VALUE(JSON_OBJECT('emb','[1,2]'),'$.emb' RETURNING CHAR(100)))) AS explicit_char_result,
+       VECTOR_TO_STRING(STRING_TO_VECTOR(JSON_VALUE(JSON_OBJECT('emb','[1,2]'),'$.emb'))) AS default_result;
+--source include/assert.inc
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('');
+SELECT STRING_TO_VECTOR('');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('xyz');
+SELECT STRING_TO_VECTOR('xyz');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('abc[1]');
+SELECT STRING_TO_VECTOR('abc[1]');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('[1, 2]xyz');
+SELECT STRING_TO_VECTOR('[1, 2]xyz');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('1, 2]');
+SELECT STRING_TO_VECTOR('1, 2]');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('[1, 2');
+SELECT STRING_TO_VECTOR('[1, 2');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('[1, 2, 3; 4]');
+SELECT STRING_TO_VECTOR('[1, 2, 3; 4]');
 --error ER_TO_VECTOR_CONVERSION
-select string_to_vector('[1.2.3]');
+SELECT STRING_TO_VECTOR('[1.2.3]');
+--error ER_TO_VECTOR_CONVERSION
+SELECT STRING_TO_VECTOR('[1,.....2]');
 --error ER_WRONG_ARGUMENTS
-select string_to_vector(JSON_OBJECT('emb', '[1, 2]'));
+SELECT STRING_TO_VECTOR(JSON_OBJECT('emb','[1,2]'));
 --error ER_WRONG_ARGUMENTS
-select string_to_vector(JSON_OBJECT('emb', '[1, 2]'));
+SELECT STRING_TO_VECTOR(JSON_EXTRACT(JSON_OBJECT('emb','xyz'),'$.emb'));
+--let $assert_text=Vector-to-text-to-vector round trip preserves floats
+SELECT HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(STRING_TO_VECTOR('[1,-2,3]')))),
+       HEX(STRING_TO_VECTOR('[1,-2,3]'))
+INTO @conversion_actual,@conversion_expected;
+let $assert_cond=
+  [SELECT @conversion_actual IS NOT NULL AND @conversion_expected IS NOT NULL] = 1 AND
+  "[SELECT @conversion_actual]" = "[SELECT @conversion_expected]";
+SELECT VECTOR_TO_STRING(STRING_TO_VECTOR('[1,-2,3]')) AS canonical_vector_text;
+--source include/assert.inc
 --error ER_WRONG_ARGUMENTS
-select string_to_vector(JSON_EXTRACT(JSON_OBJECT('emb', 'xyz'), '$.emb'));
-
-# TODO: This should fail as well
-# --error ER_TO_VECTOR_CONVERSION
-# select string_to_vector('[1,.....2]');
-
-echo # vector_to_string: valid case
-select vector_to_string(string_to_vector('[1.0, -2.0, 3]'));
-select vector_to_string(NULL);
-
---echo # malformed vector_to_string
---error ER_WRONG_ARGUMENTS
-select vector_to_string('');
+SELECT VECTOR_TO_STRING('');
 --error ER_TO_VECTOR_CONVERSION
-select vector_to_string(0xDEAD);
-
-echo # vector_distance: valid case
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'));
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'), 'distance_measure=l2_squared');
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'), 'DISTANCE_MEASURE=cosine');
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'), 'Distance_Measure=dot_product');
-select vector_distance(NULL, NULL);
-select vector_distance(NULL, string_to_vector('[1, -2, 3]'));
-select vector_distance(string_to_vector('[1, -2, 3]'), NULL);
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'), NULL);
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'), CAST(NULL AS CHAR));
-select vector_distance(NULL, NULL, NULL);
-select concat('dist: ', vector_distance(NULL, NULL));
-select cosine_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'));
-select dot_product(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'));
-select l2_squared_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'));
-select cosine_distance(NULL, NULL);
-select cosine_distance(NULL, string_to_vector('[1, -2, 3]'));
-select cosine_distance(string_to_vector('[1, -2, 3]'), NULL);
-select dot_product(NULL, NULL);
-select dot_product(NULL, string_to_vector('[1, -2, 3]'));
-select dot_product(string_to_vector('[1, -2, 3]'), NULL);
-select l2_squared_distance(NULL, NULL);
-select l2_squared_distance(NULL, string_to_vector('[1, -2, 3]'));
-select l2_squared_distance(string_to_vector('[1, -2, 3]'), NULL);
-
---echo # malformed vector_distance
---error ER_INVALID_VECTOR_INPUT
-select vector_distance('', string_to_vector('[1, -2, 3]'));
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select vector_distance(string_to_vector('[1, -2, 3, 4]'), string_to_vector('[1, -2, 3]'));
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select vector_distance(string_to_vector('[1, -2]'), string_to_vector('[1, -2, 3]'));
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select vector_distance(0xabcdefaa, 0xabcd);
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select vector_distance(0xabcd, 0xabcdefaa);
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select cosine_distance(0xabcd, 0xabcdefaa);
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select dot_product(0xabcd, 0xabcdefaa);
---error ER_VECTOR_DISTANCE_CALCULATION_ERROR
-select l2_squared_distance(0xabcd, 0xabcdefaa);
---error ER_INVALID_OPTION_KEY
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'),'garbage=value');
---error ER_INVALID_OPTION_KEY
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'),'num_partitions=10');
---error ER_INVALID_OPTION_VALUE
-select vector_distance(string_to_vector('[1, -2, 3]'), string_to_vector('[4, 5, 6]'),'distance_measure=garbage');
-
-# Vector functions handling NULL values
-CREATE TABLE t1(k varchar(10) PRIMARY KEY, j VECTOR(5) USING VARBINARY);
-INSERT INTO t1 VALUES ('word1', string_to_vector('[1,2,3,4,5]'));
-INSERT INTO t1 VALUES ('word2', NULL);
-INSERT INTO t1 VALUES ('word3', string_to_vector('[3,2,3,9,2]'));
-INSERT INTO t1 VALUES ('word4', NULL);
-INSERT INTO t1 VALUES ('word5', NULL);
-INSERT INTO t1 VALUES ('word6', string_to_vector('[3,2,3,9,2]'));
-INSERT INTO t1 VALUES ('word7', string_to_vector('[3,2,3,9,2]'));
-INSERT INTO t1 VALUES ('word8', NULL);
-SELECT vector_to_string(j) FROM t1;
-SELECT string_to_vector(vector_to_string(j)) FROM t1;
-SELECT vector_distance(j, string_to_vector('[10,12,13,14,15]')) FROM t1;
+SELECT VECTOR_TO_STRING(0xDEAD);
+SET @a=STRING_TO_VECTOR('[1,-2,3]'),@b=STRING_TO_VECTOR('[4,5,6]');
+SELECT VECTOR_DISTANCE(@a,@b,EUCLIDEAN) AS euclidean_distance,
+       VECTOR_DISTANCE(@a,@b,COSINE) AS cosine_distance,
+       VECTOR_DISTANCE(@a,@b,DOT) AS dot_distance;
+--let $assert_text=EUCLIDEAN returns Euclidean distance, not squared distance
+let $assert_cond=
+  [SELECT ABS(VECTOR_DISTANCE(@a,@b)-SQRT(67))] < 1e-12;
+--source include/assert.inc
+--let $assert_text=EUCLIDEAN returns Euclidean distance, not squared distance
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT ABS(VECTOR_DISTANCE(@a,@b,EUCLIDEAN)-SQRT(67))] < 1e-12;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=EUCLIDEAN returns Euclidean distance, not squared distance
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT ABS(VECTOR_DISTANCE(@a,@b,EUCLIDEAN)-SQRT(67))] < 1e-12;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=EUCLIDEAN returns Euclidean distance, not squared distance
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT ABS(VECTOR_DISTANCE(@a,@b,COSINE)-(1-12/SQRT(1078)))] < 1e-12;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=Dot-product distance is the negative dot product
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(@a,@b,DOT)] = -12;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=Zero-vector cosine is undefined
+SELECT VECTOR_DISTANCE(STRING_TO_VECTOR('[0,0,0]'),@b,COSINE) INTO @conversion_actual;
+let $assert_cond=
+  [SELECT @conversion_actual IS NULL] = 1;
+--source include/assert.inc
+--let $assert_text=NULL vector arguments propagate NULL
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,NULL) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_text=NULL vector arguments propagate NULL
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,@a) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,NULL,EUCLIDEAN) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,@a,EUCLIDEAN) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(@a,NULL,EUCLIDEAN) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,NULL,COSINE) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,@a,COSINE) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(@a,NULL,COSINE) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,NULL,DOT) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(NULL,@a,DOT) IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=NULL vector arguments propagate NULL
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT VECTOR_DISTANCE(@a,NULL,DOT) IS NULL] = 1;
+SELECT VECTOR_DISTANCE(NULL,NULL) IS NULL AS euclidean_default_null,
+       VECTOR_DISTANCE(NULL,@a) IS NULL AS euclidean_left_null,
+       VECTOR_DISTANCE(@a,NULL) IS NULL AS euclidean_right_null,
+       VECTOR_DISTANCE(NULL,NULL,EUCLIDEAN) IS NULL AS euclidean_explicit_null,
+       VECTOR_DISTANCE(NULL,@a,EUCLIDEAN) IS NULL AS euclidean_explicit_left_null,
+       VECTOR_DISTANCE(@a,NULL,EUCLIDEAN) IS NULL AS euclidean_explicit_right_null,
+       VECTOR_DISTANCE(NULL,NULL,COSINE) IS NULL AS cosine_null,
+       VECTOR_DISTANCE(NULL,@a,COSINE) IS NULL AS cosine_left_null,
+       VECTOR_DISTANCE(@a,NULL,COSINE) IS NULL AS cosine_right_null,
+       VECTOR_DISTANCE(NULL,NULL,DOT) IS NULL AS dot_null,
+       VECTOR_DISTANCE(NULL,@a,DOT) IS NULL AS dot_left_null,
+       VECTOR_DISTANCE(@a,NULL,DOT) IS NULL AS dot_right_null;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_escape=$_vector_saved_assert_escape
+--error ER_WRONG_ARGUMENTS
+SELECT VECTOR_DISTANCE('',@a);
+--error ER_DIMENSION_UNSUPPORTED
+SELECT VECTOR_DISTANCE(STRING_TO_VECTOR('[1,-2,3,4]'),@a);
+--error ER_DIMENSION_UNSUPPORTED
+SELECT VECTOR_DISTANCE(STRING_TO_VECTOR('[1,-2]'),@a);
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DISTANCE(0xabcdefaa,0xabcd);
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DISTANCE(0xabcd,0xabcdefaa);
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DISTANCE(0xabcd,0xabcdefaa,COSINE);
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DISTANCE(0xabcd,0xabcdefaa,DOT);
+--error ER_TO_VECTOR_CONVERSION
+SELECT VECTOR_DISTANCE(0xabcd,0xabcdefaa,EUCLIDEAN);
+CREATE TABLE t1(k VARCHAR(10) PRIMARY KEY,j VECTOR(5));
+INSERT INTO t1 VALUES('word1',STRING_TO_VECTOR('[1,2,3,4,5]'));
+INSERT INTO t1 VALUES('word2',NULL);
+INSERT INTO t1 VALUES('word3',STRING_TO_VECTOR('[3,2,3,9,2]'));
+INSERT INTO t1 VALUES('word4',NULL);
+INSERT INTO t1 VALUES('word5',NULL);
+INSERT INTO t1 VALUES('word6',STRING_TO_VECTOR('[3,2,3,9,2]'));
+INSERT INTO t1 VALUES('word7',STRING_TO_VECTOR('[3,2,3,9,2]'));
+INSERT INTO t1 VALUES('word8',NULL);
+SET @q=STRING_TO_VECTOR('[10,12,13,14,15]');
+--let $assert_text=Table conversions preserve all eight values including NULL
+SELECT COUNT(*),
+       SUM(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(j))) <=> HEX(j)) FROM t1
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 8;
+SELECT COUNT(*) AS vector_rows,
+       SUM(j IS NULL) AS null_vector_rows,
+       SUM(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(j))) <=> HEX(j)) AS byte_roundtrips
+FROM t1;
+--source include/assert.inc
+--let $assert_text=Table distances match explicit numeric values and NULLs
+SELECT COUNT(*),
+       SUM(CASE WHEN j IS NULL THEN VECTOR_DISTANCE(j,@q) IS NULL ELSE ABS(VECTOR_DISTANCE(j,@q)-SQRT(IF(k='word1',481,443)))<1e-12 END) FROM t1
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 8;
+SELECT k,VECTOR_DISTANCE(j,@q) AS euclidean_distance FROM t1 ORDER BY k;
+--source include/assert.inc
 CREATE TABLE t2 LIKE t1;
 INSERT INTO t2 SELECT * FROM t1;
-SELECT k, j, vector_to_string(j), vector_distance(j, string_to_vector('[10,12,13,14,15]')) FROM t2;
+--let $assert_text=Table conversions preserve all eight values including NULL
+SELECT COUNT(*),
+       SUM(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(j))) <=> HEX(j)) FROM t2
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 8;
+SELECT COUNT(*) AS copied_vector_rows,
+       SUM(j IS NULL) AS copied_null_rows,
+       SUM(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(j))) <=> HEX(j)) AS copied_byte_roundtrips
+FROM t2;
+--source include/assert.inc
+--let $assert_text=Table distances match explicit numeric values and NULLs
+SELECT COUNT(*),
+       SUM(CASE WHEN j IS NULL THEN VECTOR_DISTANCE(j,@q) IS NULL ELSE ABS(VECTOR_DISTANCE(j,@q)-SQRT(IF(k='word1',481,443)))<1e-12 END) FROM t2
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 8;
+SELECT k,VECTOR_DISTANCE(j,@q) AS euclidean_distance FROM t2 ORDER BY k;
+--source include/assert.inc
+--let $assert_text=CREATE LIKE and INSERT SELECT preserve vector bytes and keys
+SELECT COUNT(*),
+       SUM(HEX(a.j)<=>HEX(b.j)) FROM t1 a JOIN t2 b USING(k)
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 8;
+SELECT COUNT(*) AS matching_keys,SUM(HEX(a.j)<=>HEX(b.j)) AS matching_vector_bytes
+FROM t1 a JOIN t2 b USING(k);
+--source include/assert.inc
 DROP TABLE t1,t2;
+--enable_query_log
+--enable_result_log
+--echo Vector conversion, metric, malformed-input and NULL checks passed.

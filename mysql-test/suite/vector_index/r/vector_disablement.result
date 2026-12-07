@@ -1,34 +1,24 @@
-CREATE TABLE t1(i INTEGER PRIMARY KEY, j VECTOR(3) USING VARBINARY);
-# restart: --cloudsql_vector=OFF
-# Create vector index is blocked if cloudsql_vector = OFF
-CREATE VECTOR INDEX t1_x ON t1(j) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Global flag cloudsql_vector is OFF. Please turn on to use this functionality
-# We should be able to drop existing vector index
-#  when cloudsql_vector = OFF
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_probes=2;
+SET SESSION cloudsql_vector=OFF;
+ERROR HY000: Unknown system variable 'cloudsql_vector'
+CREATE TABLE t1(id INT PRIMARY KEY,v VECTOR(3));
+INSERT INTO t1 WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM seq;
+ALTER TABLE t1 ADD COLUMN extra VECTOR(3);
+UPDATE t1 SET extra=v WHERE id=1;
+SELECT COUNT(*),MIN(HEX(extra)),MIN(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(v)))) INTO @row_count,@actual_hex,@roundtrip_hex FROM t1 WHERE id=1;
+include/assert.inc [VECTOR columns and text conversions remain available]
+SELECT VECTOR_DISTANCE(STRING_TO_VECTOR('[1,-2,3]'),STRING_TO_VECTOR('[1,0,30]'),'EUCLIDEAN') INTO @distance;
+include/assert.inc [Exact EUCLIDEAN scalar evaluation remains available]
+SET @q=STRING_TO_VECTOR('[0,0,0]');
+# Optional-backend availability checks passed
+include/assert.inc [Base rows survive optional-backend operations]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+include/assert.inc [Removing the last vector index restores exact search]
+SELECT COUNT(*),SUM(id) INTO @hit_count,@id_sum FROM (SELECT id FROM t1 WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+include/assert.inc [Exact fallback returns the three nearest base rows]
 DROP TABLE t1;
-# Check that scam_indexes directory does not exist when vector is disabled.
-"Check that scam_indexes directory does not exist when vector is disabled."
-Pattern found.
-USE test;
-# create table with vector type column when flag is disabled
-CREATE TABLE t2(id int PRIMARY KEY, emb vector(3) USING varbinary);
-# create dummy table to use
-CREATE TABLE t3 (id int PRIMARY KEY, emb VARCHAR(3));
-# add vector column when flag is disabled
-ALTER TABLE t3 ADD COLUMN emb2 vector(3) USING varbinary;
-# attempt to use ANN
-SELECT id FROM t2 ORDER BY APPROX_DISTANCE(emb,string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 10;
-ERROR HY000: Global flag cloudsql_vector is OFF. Please turn on to use this functionality
-# attempt to create vector index when flag is disabled
-CREATE VECTOR INDEX t2_x ON t2(emb) DISTANCE_MEASURE=l2_squared;
-ERROR HY000: Global flag cloudsql_vector is OFF. Please turn on to use this functionality
-# verify we can still use string_to_vector/vector_to_string
-SELECT vector_to_string(string_to_vector('[1.0, -2.0, 3]'));
-vector_to_string(string_to_vector('[1.0, -2.0, 3]'))
-[1.00000e+00,-2.00000e+00,3.00000e+00]
-# verify we can still use vector_distance
-SELECT vector_distance(string_to_vector('[1.0, -2.0, 3]'), string_to_vector('[1.0, 0, 30]'));
-vector_distance(string_to_vector('[1.0, -2.0, 3]'), string_to_vector('[1.0, 0, 30]'))
-733
-# Cleanup
-drop table t2;
+SET SESSION vector_search_probes=DEFAULT;
+Vector type, optional backend availability and exact fallback verified

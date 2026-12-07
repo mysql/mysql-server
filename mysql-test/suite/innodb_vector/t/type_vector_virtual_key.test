@@ -1,0 +1,30 @@
+# IVF_AUX_TABLE does not index a virtual vector: it must be stored in the base row.
+# Reject before creating backend storage, including inline and ALTER forms.
+
+--disable_result_log
+
+CREATE TABLE t_virtual_vector(id INT PRIMARY KEY, raw VARCHAR(64),
+  v VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL);
+INSERT INTO t_virtual_vector VALUES (1,'[1,2,3]',DEFAULT);
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+CREATE VECTOR INDEX vi ON t_virtual_vector(v) USING IVF_AUX_TABLE(lists=1);
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+ALTER TABLE t_virtual_vector ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1);
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+CREATE TABLE t_virtual_inline(id INT PRIMARY KEY, raw VARCHAR(64),
+  v VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL,
+  VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+--let $assert_text=Rejected vector keys preserve generated values
+--let $vector_assert_value= `SELECT VECTOR_DISTANCE(v,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN')=0 FROM t_virtual_vector WHERE id=1`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+--let $assert_text=Rejected vector keys publish no index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t_virtual_vector' AND index_name='vi'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+DROP TABLE t_virtual_vector;
+--enable_result_log
+--enable_query_log
+--echo # Vector index on a virtual generated column rejected

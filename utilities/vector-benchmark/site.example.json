@@ -1,0 +1,19 @@
+{
+  "repository": "/path/to/vector-bench/repository.git",
+  "python": "/usr/bin/python3.11",
+  "cmake": "cmake",
+  "generator": "Ninja",
+  "build_jobs": 4,
+  "build_timeout_seconds": 21600,
+  "minimum_free_gib": 40,
+  "lock": "/path/to/shared/benchmark.lock",
+  "environment": {
+    "CC": "/opt/rh/gcc-toolset-14/root/usr/bin/gcc",
+    "CXX": "/opt/rh/gcc-toolset-14/root/usr/bin/g++"
+  },
+  "cmake_args": ["-DCMAKE_MAKE_PROGRAM=/usr/bin/ninja-build", "-DWITH_UNIT_TESTS=ON", "-DWITH_ROUTER=OFF"],
+  "backend_cmake_args": {
+    "google": [],
+    "two_ivfs": [ "-DWITH_IVF_AUX_TABLE=ON", "-DWITH_HYPERGRAPH_OPTIMIZER=ON"]
+  }
+}

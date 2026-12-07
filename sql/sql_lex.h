@@ -1381,8 +1381,27 @@ class Query_block : public Query_term {
            olap == UNSPECIFIED_OLAP_TYPE;
   }
 
-  /// @return true if this query block has a LIMIT clause
-  bool has_limit() const { return select_limit != nullptr; }
+  /// @returns true if this query block has an OFFSET and/or a LIMIT clause
+  bool has_limits() const { return m_limit != nullptr || m_offset != nullptr; }
+
+  /// @returns true if query block LIMIT clause can be approximate
+  bool has_limit_approximate() const { return m_limit_approximate; }
+
+  /// @returns the item used to evaluate OFFSET, which may be NULL
+  Item *result_offset() const { return m_offset; }
+
+  /// @returns the item used to evaluate LIMIT, which may be NULL
+  Item *result_limit() const { return m_limit; }
+
+  /// Set whether the query block LIMIT can be approximate
+  void set_limit_approximate(bool approximate) {
+    m_limit_approximate = approximate;
+  }
+  /// Set result offset item
+  void set_result_offset(Item *offset) { m_offset = offset; }
+
+  /// Set result limit item
+  void set_result_limit(Item *limit) { m_limit = limit; }
 
   /// @return true if query block references full-text functions
   bool has_ft_funcs() const { return ftfunc_list->elements > 0; }
@@ -2090,12 +2109,18 @@ class Query_block : public Query_term {
   /// Last table for LATERAL join, used by table functions
   Table_ref *end_lateral_table{nullptr};
 
+ private:
   /// LIMIT clause, NULL if no limit is given
-  Item *select_limit{nullptr};
-  /// LIMIT ... OFFSET clause, NULL if no offset is given
-  Item *offset_limit{nullptr};
+  Item *m_limit{nullptr};
+  /// OFFSET clause, NULL if no offset is given
+  Item *m_offset{nullptr};
+  /// Whether an approximate index search can be used to fulfill the limit
+  bool m_limit_approximate{false};
+
   /// Whether we have LIMIT 1 and no OFFSET.
   bool m_limit_1{false};
+
+ public:
   /**
     Circular linked list of aggregate functions in nested query blocks.
     This is needed if said aggregate functions depend on outer values

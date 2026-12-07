@@ -1,12 +1,14 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 # To test various scenerios during shutdown
 
 --let $table_name=test123456789012345678901234567890123456789012345678901234567890
 --let $primary_col_name=prim123456789012345678901234567890123456789012345678901234567890
 --let $vector_col_name=col0123456789012345678901234567890123456789012345678901234567890
 --source suite/vector_index/include/vector_data.inc
---eval CREATE VECTOR INDEX vidx123456789012345678901234567890123456789012345678901234567890 ON $table_name($vector_col_name) DISTANCE_MEASURE=cosine;
+--eval CREATE VECTOR INDEX vidx123456789012345678901234567890123456789012345678901234567890 ON $table_name($vector_col_name) USING IVF_AUX_TABLE(distance=COSINE);
 
 --echo #######################################################################
 --echo #     Test the vector indexes being persisted on a clean shutdown     #
@@ -15,8 +17,8 @@
 SELECT state,corrupted,config FROM information_schema.innodb_all_vector_indexes;
 SELECT * FROM information_schema.innodb_vector_indexes;
 
---eval SELECT $primary_col_name FROM $table_name ORDER BY APPROX_DISTANCE($vector_col_name, string_to_vector('[0.5,0.25,0.125]'), 'distance_measure=cosine'),$primary_col_name  LIMIT 10;
---eval SELECT $primary_col_name FROM $table_name ORDER BY APPROX_DISTANCE($vector_col_name, string_to_vector('[0.1,0.35,0.165]'), 'distance_measure=dot_product'),$primary_col_name  LIMIT 10;
+--eval SELECT $primary_col_name FROM $table_name FORCE INDEX(vidx123456789012345678901234567890123456789012345678901234567890) WHERE $vector_col_name IS NOT NULL ORDER BY VECTOR_DISTANCE($vector_col_name, string_to_vector('[0.5,0.25,0.125]'), COSINE),$primary_col_name  FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--eval SELECT $primary_col_name FROM $table_name FORCE INDEX(vidx123456789012345678901234567890123456789012345678901234567890) WHERE $vector_col_name IS NOT NULL ORDER BY VECTOR_DISTANCE($vector_col_name, string_to_vector('[0.1,0.35,0.165]'), DOT),$primary_col_name  FETCH APPROXIMATE FIRST 10 ROWS ONLY;
 
 SELECT state,corrupted,config FROM information_schema.innodb_all_vector_indexes;
 SELECT * FROM information_schema.innodb_vector_indexes;
@@ -31,8 +33,8 @@ SELECT * FROM information_schema.innodb_vector_indexes;
 --echo ########################################################################
 
 
---eval SELECT $primary_col_name FROM $table_name ORDER BY APPROX_DISTANCE($vector_col_name, string_to_vector('[0.5,0.25,0.125]'), 'distance_measure=cosine'),$primary_col_name  LIMIT 10;
---eval SELECT $primary_col_name FROM $table_name ORDER BY APPROX_DISTANCE($vector_col_name, string_to_vector('[0.1,0.35,0.165]'), 'distance_measure=dot_product'),$primary_col_name  LIMIT 10;
+--eval SELECT $primary_col_name FROM $table_name FORCE INDEX(vidx123456789012345678901234567890123456789012345678901234567890) WHERE $vector_col_name IS NOT NULL ORDER BY VECTOR_DISTANCE($vector_col_name, string_to_vector('[0.5,0.25,0.125]'), COSINE),$primary_col_name  FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--eval SELECT $primary_col_name FROM $table_name FORCE INDEX(vidx123456789012345678901234567890123456789012345678901234567890) WHERE $vector_col_name IS NOT NULL ORDER BY VECTOR_DISTANCE($vector_col_name, string_to_vector('[0.1,0.35,0.165]'), DOT),$primary_col_name  FETCH APPROXIMATE FIRST 10 ROWS ONLY;
 
 SELECT state,corrupted,config FROM information_schema.innodb_all_vector_indexes;
 SELECT * FROM information_schema.innodb_vector_indexes;

@@ -1,0 +1,46 @@
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+# restart: --innodb-force-recovery=1
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+include/assert.inc [Recovery fallback returns the independently known exact nearest rows]
+# restart: --innodb-force-recovery=2
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+include/assert.inc [Recovery fallback returns the independently known exact nearest rows]
+# restart: --innodb-force-recovery=3
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+include/assert.inc [Recovery fallback returns the independently known exact nearest rows]
+# restart: --innodb-force-recovery=4
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+include/assert.inc [Recovery fallback returns the independently known exact nearest rows]
+# restart: --innodb-force-recovery=5
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+include/assert.inc [Recovery fallback returns the independently known exact nearest rows]
+# restart: --innodb-force-recovery=6
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+include/assert.inc [Recovery fallback returns the independently known exact nearest rows]
+# restart: --innodb-force-recovery=0
+include/assert.inc [Requested recovery mode is active]
+include/assert.inc [Base rows survive each clean restart]
+include/assert.inc [Vector scans are available normally and excluded during forced recovery]
+include/assert.inc [Forced-index query still returns three distinct base rows]
+Vector recovery fallback and normal-mode restoration verified.

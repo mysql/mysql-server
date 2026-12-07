@@ -1,80 +1,172 @@
 # Copyright 2026 Google LLC
 
---echo #
---echo # mysqldump test when we have vector data
---echo #
-
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--disable_query_log
+CALL mtr.add_suppression('Failed to train vector index: not enough data points');
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
-CREATE VECTOR INDEX vectorIndext1 ON t1(j) DISTANCE_MEASURE=cosine;
+--disable_query_log
+CREATE TABLE parent(id INT PRIMARY KEY);
+INSERT INTO parent VALUES (1);
+ALTER TABLE t1 ADD parent_id INT DEFAULT 1,
+  ADD CONSTRAINT fk_parent FOREIGN KEY(parent_id) REFERENCES parent(id),
+  ADD CONSTRAINT positive_parent CHECK(parent_id>0),
+  ADD COLUMN note VARCHAR(80) DEFAULT 'VECTOR INDEX fake(j) USING IVF_AUX_TABLE (a,b)';
+CREATE VECTOR INDEX `tab,)(` ON t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=sq8) COMMENT 'quote\' and comma,()';
+CREATE VECTOR INDEX second_idx ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=sq8);
+CREATE TEMPORARY TABLE original_vectors AS
+  SELECT i,CAST(j AS BINARY) AS vector_bytes FROM t1;
+--let $ranking_phase= Before dump
+--source suite/vector_index/include/mysqldump_vector_ranking.inc
+--exec $MYSQL_DUMP --skip-comments --hex-blob test parent t1 > $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
+DROP TABLE t1, parent;
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
+--let $assert_text= Dump restores every vector without changing its bytes or primary key
+SELECT COUNT(*), SUM(NOT(CAST(t.j AS BINARY)<=>o.vector_bytes)) FROM t1 t JOIN original_vectors o USING(i)
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1000 AND
+  [SELECT @assert_count_2] = 0;
+--source include/assert.inc
+--let $assert_text= Dump restores no extra rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+DROP TEMPORARY TABLE original_vectors;
+--let $assert_text= Both vector index definitions survive restore
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_type='VECTOR'] = 2;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text= IVF_AUX_TABLE comment survives quote and delimiter handling
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name='tab,)(' AND index_comment=CONCAT('quote',CHAR(39),' and comma,()')] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--error ER_NO_REFERENCED_ROW_2
+UPDATE t1 SET parent_id=2 WHERE i=1;
+--error ER_CHECK_CONSTRAINT_VIOLATED
+UPDATE t1 SET parent_id=0 WHERE i=1;
+SET @q=TO_VECTOR('[0.15,0.725,0.6125]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(`tab,)(`) WHERE j IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(j,@q,COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= Restored IVF_AUX_TABLE supports the common ANN access path
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+SET vector_search_probes=8,vector_search_max_neighbors=5000,
+    vector_search_max_expansion_postings=0;
+SELECT COUNT(*) INTO @restored_postings FROM
+  (SELECT i FROM t1 FORCE INDEX(`tab,)(`) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT @restored_postings;
+--let $assert_text= Restored IVF_AUX_TABLE finds every restored posting
+let $assert_cond=
+  [SELECT @restored_postings] = 1000;
+--source include/assert.inc
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(second_idx) WHERE j IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY;
+--let $assert_text= Restored second IVF_AUX_TABLE supports the common ANN access path
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @second_postings,@second_distinct FROM
+  (SELECT i FROM t1 FORCE INDEX(second_idx) WHERE j IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+--let $assert_text= Restored second IVF_AUX_TABLE finds every restored posting exactly once
+--let $assert_cond= [SELECT @second_postings=1000 AND @second_distinct=1000] = 1
+--source include/assert.inc
+--echo # Data, both vector indexes, comments, foreign keys and checks restored
+--let $ranking_phase= After restore
+--source suite/vector_index/include/mysqldump_vector_ranking.inc
 
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t1;
+# --tab cannot put training-dependent DDL into its pre-import schema file.
+--error 1
+--exec $MYSQL_DUMP --tab=$MYSQLTEST_VARDIR/tmp test t1 > $MYSQLTEST_VARDIR/tmp/vector_tab.out 2> $MYSQLTEST_VARDIR/tmp/vector_tab.err
+--let $assert_text= Tab output reports the unsupported restore order
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector_tab.err
+--let $assert_select= --tab is not supported
+--let $assert_count= 1
+--source include/assert_grep.inc
+--error 1
+--exec $MYSQL_DUMP --no-create-info --tab=$MYSQLTEST_VARDIR/tmp test t1 > $MYSQLTEST_VARDIR/tmp/vector_tab_data.out 2> $MYSQLTEST_VARDIR/tmp/vector_tab_data.err
+--let $assert_text= Data-only tab output cannot bypass the rejection
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector_tab_data.err
+--let $assert_select= --tab is not supported
+--let $assert_count= 1
+--source include/assert_grep.inc
+--echo # --tab rejects IVF_AUX_TABLE explicitly
 
---exec $MYSQL_DUMP --skip-comments test t1 > $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
+# Data-only dumps must not try to recreate any indexes.
+--exec $MYSQL_DUMP --no-create-info --skip-comments --hex-blob test t1 > $MYSQLTEST_VARDIR/tmp/vector_data_only.sql
+--let $assert_text= Data-only output contains no deferred DDL
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector_data_only.sql
+--let $assert_select= ADD VECTOR INDEX
+--let $assert_count= 0
+--source include/assert_grep.inc
+
+# Schema-only restore creates the base table, then fails explicitly when the
+# deferred index has no training data. It must not silently lose the index.
+--exec $MYSQL_DUMP --no-data --skip-comments test t1 > $MYSQLTEST_VARDIR/tmp/vector_schema.sql
 DROP TABLE t1;
-
+--error 1
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/vector_schema.sql > $MYSQLTEST_VARDIR/tmp/vector_schema.out 2> $MYSQLTEST_VARDIR/tmp/vector_schema.err
+--let $assert_text= schema restore fails specifically because training data is insufficient
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector_schema.err
+--let $assert_select= Not enough data to train
+--let $assert_count= 1
+--source include/assert_grep.inc
+--let $assert_text= Schema-only restore leaves the empty base table available
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 0;
+--source include/assert.inc
+--let $assert_text= Failed training does not publish an IVF_AUX_TABLE index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name='tab,)('] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+DROP TABLE t1;
 --exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
 
-# verify show create table + dump/load with a check constraint still works
-ALTER TABLE t1 ADD column k INT;
-ALTER TABLE t1 ADD CONSTRAINT chk1 CHECK (k IS NULL);
-SHOW CREATE TABLE t1;
-CREATE VECTOR INDEX vectorIndext1 ON t1(j) DISTANCE_MEASURE=cosine;
-
-# Table with Foreign Key
-CREATE TABLE t2 (id INT PRIMARY KEY);
---let $table_name=t3
---source suite/vector_index/include/vector_data.inc
-ALTER TABLE t3 ADD COLUMN t2_id INT, ADD CONSTRAINT fk_t3_t2 FOREIGN KEY (t2_id) REFERENCES t2(id);
-CREATE VECTOR INDEX vectorIndext3 ON t3(j) DISTANCE_MEASURE=cosine;
-
-# Table with Foreign Key and Additional Check Constraint
---let $table_name=t4
---source suite/vector_index/include/vector_data.inc
-ALTER TABLE t4 ADD COLUMN t2_id INT, ADD CONSTRAINT fk_t4_t2 FOREIGN KEY (t2_id) REFERENCES t2(id), ADD CONSTRAINT chk_id CHECK (t2_id > 0);
-CREATE VECTOR INDEX vectorIndext4 ON t4(j) DISTANCE_MEASURE=cosine;
-
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t1;
-
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t3;
-
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t4;
-
---exec $MYSQL_DUMP --skip-comments test t1 t3 t4 > $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
+# A filtered dump has the same explicit failure policy, keeping restored data.
+--exec $MYSQL_DUMP --where="i=1" --skip-comments --hex-blob test t1 > $MYSQLTEST_VARDIR/tmp/vector_small.sql
 DROP TABLE t1;
-DROP TABLE t3;
-DROP TABLE t4;
-
---exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
-
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t1;
-
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t3;
-
---replace_regex /vector_dimensions_chk_[0-9]*/vector_dimensions_chk_cons/
-SHOW CREATE TABLE t4;
-
-# mysqldump and restor does not restor vector index, this is known issue.
-SELECT state,corrupted,config FROM information_schema.innodb_all_vector_indexes;
-SELECT * FROM information_schema.innodb_vector_indexes;
-
-# This will fall back to KNN query as the table does not have vector index.
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[0.15,0.725,0.6125]'), 'distance_measure=cosine'),i  LIMIT 10;
-
-CREATE VECTOR INDEX vectorIndext1 ON t1(j) DISTANCE_MEASURE=cosine;
-ANALYZE TABLE t1;
-
-# This will be ANN query.
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[0.15,0.725,0.6125]'), 'distance_measure=cosine'),i  LIMIT 10;
-
-DROP TABLE t1;
-DROP TABLE t3;
-DROP TABLE t4;
-DROP TABLE t2;
+--error 1
+--exec $MYSQL test < $MYSQLTEST_VARDIR/tmp/vector_small.sql > $MYSQLTEST_VARDIR/tmp/vector_small.out 2> $MYSQLTEST_VARDIR/tmp/vector_small.err
+--let $assert_text= small restore fails specifically because training data is insufficient
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector_small.err
+--let $assert_select= Not enough data to train
+--let $assert_count= 1
+--source include/assert_grep.inc
+--let $assert_text= Insufficient-data restore leaves the restored row available
+SELECT COUNT(*), MIN(i) FROM t1
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1 AND
+  [SELECT @assert_count_2] = 1;
+--source include/assert.inc
+--echo # Schema-only and insufficient-data restores report training failure
+DROP TABLE t1, parent;
 --remove_file $MYSQLTEST_VARDIR/tmp/mysqldump_vector.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_data_only.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_schema.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_small.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/t1.sql
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_schema.err
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_schema.out
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_small.err
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_small.out
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_tab.err
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_tab.out
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_tab_data.err
+--remove_file $MYSQLTEST_VARDIR/tmp/vector_tab_data.out
+--enable_query_log

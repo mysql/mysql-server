@@ -1,0 +1,99 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET cte_max_recursion_depth=2100;
+SET vector_search_probes=2,vector_search_max_expansion_postings=1000000,
+    vector_search_max_neighbors=3000;
+CREATE TABLE partition_order_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO partition_order_docs
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2050)
+SELECT i,TO_VECTOR(CONCAT('[',100*FLOOR((i-1)/410),',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON partition_order_docs(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=5,encoding=SQ8);
+
+# Five populated lists and groups of two require more than one continuation.
+# At query 100, centroids 0 and 200 tie across the first group's boundary.
+# Check that continuation visits every list once, including this tied case.
+# The test makes no claim that ScaNN's partial and full tie orders differ.
+SET @q=TO_VECTOR('[100,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM partition_order_docs FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+--let $assert_text=Continuation coverage must use ANN even with a large LIMIT
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+
+--let $parallel_modes=2
+while ($parallel_modes)
+{
+ eval SET vector_search_parallel=($parallel_modes=1);
+ # Test mode may randomize the switch above; one thread guarantees serial.
+ eval SET innodb_parallel_read_threads=IF($parallel_modes=1,4,1);
+ SELECT queries INTO @before FROM information_schema.innodb_vector_indexes
+  WHERE table_name='test.partition_order_docs' AND index_name='vi';
+ SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+  (SELECT id FROM partition_order_docs FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+ --let $assert_text=Every list must be reachable without spending the allowance on repeated lists
+ let $assert_cond=
+  [SELECT @n] = 2050 AND
+  [SELECT @unique_n] = 2050 AND
+  [SELECT @sum_ids] = 2102275;
+ --source include/assert.inc
+ SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+  (SELECT id FROM partition_order_docs FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+ --let $assert_text=A small LIMIT still returns its four nearest candidates
+ let $assert_cond=
+  [SELECT @n] = 4 AND
+  [SELECT @unique_n] = 4;
+ --source include/assert.inc
+ SELECT queries INTO @after FROM information_schema.innodb_vector_indexes
+  WHERE table_name='test.partition_order_docs' AND index_name='vi';
+ --let $assert_text=Both searches must actually execute the vector backend
+ let $assert_cond= [SELECT @after] = [SELECT @before] + 2;
+ --source include/assert.inc
+ --dec $parallel_modes
+}
+
+# Remove both lists nearest query zero after training. Keeping their centroids
+# makes the first group empty; LIMIT 4 must then reach a populated later group.
+DELETE FROM partition_order_docs WHERE id<=820;
+SET @q=TO_VECTOR('[0,0,0]');
+--let $parallel_modes=2
+while ($parallel_modes)
+{
+ eval SET vector_search_parallel=($parallel_modes=1);
+ # Test mode may randomize the switch above; one thread guarantees serial.
+ eval SET innodb_parallel_read_threads=IF($parallel_modes=1,4,1);
+ SELECT queries INTO @before FROM information_schema.innodb_vector_indexes
+  WHERE table_name='test.partition_order_docs' AND index_name='vi';
+ SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+  (SELECT id FROM partition_order_docs FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+ --let $assert_text=An empty first probe group must not end the search
+ let $assert_cond=
+  [SELECT @n] = 4 AND
+  [SELECT @unique_n] = 4;
+ --source include/assert.inc
+ SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+  (SELECT id FROM partition_order_docs FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+ --let $assert_text=Continuation must still exhaust all remaining lists exactly once
+ let $assert_cond=
+  [SELECT @n] = 1230 AND
+  [SELECT @unique_n] = 1230 AND
+  [SELECT @sum_ids] = 1765665;
+ --source include/assert.inc
+ SELECT queries INTO @after FROM information_schema.innodb_vector_indexes
+  WHERE table_name='test.partition_order_docs' AND index_name='vi';
+ --let $assert_text=Both sparse searches must execute the vector backend
+ let $assert_cond= [SELECT @after] = [SELECT @before] + 2;
+ --source include/assert.inc
+ --dec $parallel_modes
+}
+DROP TABLE partition_order_docs;
+SET cte_max_recursion_depth=DEFAULT,vector_search_probes=DEFAULT,
+    vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT,
+    vector_search_parallel=DEFAULT,
+    innodb_parallel_read_threads=DEFAULT;
+--enable_result_log
+--enable_query_log
+--echo # IVF_AUX_TABLE partition-order continuation passed

@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -38,14 +39,76 @@
 
 namespace research_scann {
 
+namespace fast_top_neighbors_internal {
+
+constexpr size_t kPadding = 96;
+
+// Keep the state before the optional buffers, as in the original collector.
+// Preserve the alignment imposed by the original zero-length index array.
+template <typename DistT, typename DatapointIndexT>
+struct alignas(std::max({alignof(DatapointIndexT), alignof(void*),
+                         alignof(std::atomic<DistT>)})) State {
+  DatapointIndexT* indices_ = nullptr;
+  DistT* distances_ = nullptr;
+  size_t sz_ = 0;
+  bool mutator_held_ = false;
+  uint32_t* masks_ = nullptr;
+  size_t max_results_ = 0;
+  size_t capacity_ = 0;
+  size_t max_capacity_ = 0;
+  std::atomic<DistT> epsilon_ = MaxOrInfinity<DistT>();
+  unique_ptr<DatapointIndexT[]> dynamic_indices_;
+  unique_ptr<DistT[]> dynamic_distances_;
+  unique_ptr<uint32_t[]> dynamic_masks_;
+};
+
+template <size_t FixedCapacity>
+struct FixedBufferSizes {
+  static constexpr size_t kAlignedCapacity =
+      NextMultipleOf(2 * FixedCapacity, 32);
+  static constexpr size_t kIndices =
+      FixedCapacity == 0 ? 0 : 2 * kAlignedCapacity + kPadding;
+  static constexpr size_t kDistances =
+      FixedCapacity == 0 ? 0 : kAlignedCapacity + kPadding;
+  static constexpr size_t kMasks =
+      FixedCapacity == 0 ? 0 : kAlignedCapacity / 32 + 2;
+};
+
+template <typename DistT, typename DatapointIndexT, size_t FixedCapacity>
+struct Storage : State<DistT, DatapointIndexT> {
+  using BufferSizes = FixedBufferSizes<FixedCapacity>;
+  DatapointIndexT fixed_indices_[BufferSizes::kIndices];
+  DistT fixed_distances_[BufferSizes::kDistances];
+  uint32_t fixed_masks_[BufferSizes::kMasks];
+};
+
+// No buffers, including empty wrappers, in the dynamic-only specialization.
+template <typename DistT, typename DatapointIndexT>
+struct Storage<DistT, DatapointIndexT, 0> : State<DistT, DatapointIndexT> {};
+
+}  // namespace fast_top_neighbors_internal
+
 template <typename DistT, typename DatapointIndexT = DatapointIndex,
           size_t FixedCapacity = 0>
-class FastTopNeighbors {
+class FastTopNeighbors
+    : private fast_top_neighbors_internal::Storage<DistT, DatapointIndexT,
+                                                  FixedCapacity> {
+  using Storage = fast_top_neighbors_internal::Storage<DistT, DatapointIndexT,
+                                                       FixedCapacity>;
+  using State = fast_top_neighbors_internal::State<DistT, DatapointIndexT>;
+  using BufferSizes = fast_top_neighbors_internal::FixedBufferSizes<FixedCapacity>;
  public:
-  FastTopNeighbors() = default;
+  FastTopNeighbors() {
+    static_assert(FixedCapacity != 0 || sizeof(FastTopNeighbors) == sizeof(State));
+    static_assert(FixedCapacity != 0 ||
+                  alignof(FastTopNeighbors) == alignof(State));
+  }
 
   explicit FastTopNeighbors(size_t max_results,
                             DistT epsilon = MaxOrInfinity<DistT>()) {
+    static_assert(FixedCapacity != 0 || sizeof(FastTopNeighbors) == sizeof(State));
+    static_assert(FixedCapacity != 0 ||
+                  alignof(FastTopNeighbors) == alignof(State));
     Init(max_results, epsilon);
   }
 
@@ -56,23 +119,25 @@ class FastTopNeighbors {
 
   FastTopNeighbors& operator=(FastTopNeighbors&& rhs) noexcept {
     if (rhs.dynamic_indices_ == nullptr) {
-      std::copy(rhs.fixed_indices_, rhs.fixed_indices_ + rhs.sz_,
-                fixed_indices_);
-      indices_ = fixed_indices_;
+      if constexpr (FixedCapacity != 0) {
+        std::copy_n(rhs.FixedIndicesData(), rhs.sz_, FixedIndicesData());
+      }
+      indices_ = FixedIndicesData();
     } else {
       dynamic_indices_ = std::move(rhs.dynamic_indices_);
       indices_ = dynamic_indices_.get();
     }
     if (rhs.dynamic_distances_ == nullptr) {
-      std::copy(rhs.fixed_distances_, rhs.fixed_distances_ + rhs.sz_,
-                fixed_distances_);
-      distances_ = fixed_distances_;
+      if constexpr (FixedCapacity != 0) {
+        std::copy_n(rhs.FixedDistancesData(), rhs.sz_, FixedDistancesData());
+      }
+      distances_ = FixedDistancesData();
     } else {
       dynamic_distances_ = std::move(rhs.dynamic_distances_);
       distances_ = dynamic_distances_.get();
     }
     if (rhs.dynamic_masks_ == nullptr) {
-      masks_ = fixed_masks_;
+      masks_ = FixedMasksData();
     } else {
       dynamic_masks_ = std::move(rhs.dynamic_masks_);
       masks_ = dynamic_masks_.get();
@@ -238,15 +303,21 @@ class FastTopNeighbors {
   void MoveTopNToFront(size_t num_elements);
 
  protected:
-  DatapointIndexT* indices_ = nullptr;
-
-  DistT* distances_ = nullptr;
-
-  size_t sz_ = 0;
-
-  bool mutator_held_ = false;
+  using Storage::indices_;
+  using Storage::distances_;
+  using Storage::sz_;
+  using Storage::mutator_held_;
 
  private:
+  using Storage::masks_;
+  using Storage::max_results_;
+  using Storage::capacity_;
+  using Storage::max_capacity_;
+  using Storage::epsilon_;
+  using Storage::dynamic_indices_;
+  using Storage::dynamic_distances_;
+  using Storage::dynamic_masks_;
+
   SCANN_INLINE void GarbageCollectApproximate() {
     if (capacity_ < max_capacity_) {
       return ReallocateForPureEnn();
@@ -267,32 +338,31 @@ class FastTopNeighbors {
     sz_ = pushes_remaining_negated + capacity_;
   }
 
-  uint32_t* masks_ = nullptr;
+  constexpr static size_t kPadding = fast_top_neighbors_internal::kPadding;
 
-  size_t max_results_ = 0;
-
-  size_t capacity_ = 0;
-
-  size_t max_capacity_ = 0;
-
-  std::atomic<DistT> epsilon_ = MaxOrInfinity<DistT>();
-
-  constexpr static size_t kPadding = 96;
-  constexpr static size_t AlignedFixedCapacity() {
-    return NextMultipleOf(2 * FixedCapacity, 32);
+  DatapointIndexT* FixedIndicesData() {
+    if constexpr (FixedCapacity == 0) {
+      return nullptr;
+    } else {
+      return this->fixed_indices_;
+    }
   }
 
-  unique_ptr<DatapointIndexT[]> dynamic_indices_;
-  unique_ptr<DistT[]> dynamic_distances_;
-  unique_ptr<uint32_t[]> dynamic_masks_;
-  DatapointIndexT fixed_indices_[FixedCapacity == 0
-                                     ? 0
-                                     : 2 * AlignedFixedCapacity() + kPadding];
-  DistT fixed_distances_[FixedCapacity == 0
-                             ? 0
-                             : AlignedFixedCapacity() + kPadding];
-  uint32_t
-      fixed_masks_[FixedCapacity == 0 ? 0 : AlignedFixedCapacity() / 32 + 2];
+  DistT* FixedDistancesData() {
+    if constexpr (FixedCapacity == 0) {
+      return nullptr;
+    } else {
+      return this->fixed_distances_;
+    }
+  }
+
+  uint32_t* FixedMasksData() {
+    if constexpr (FixedCapacity == 0) {
+      return nullptr;
+    } else {
+      return this->fixed_masks_;
+    }
+  }
 
   friend class Mutator;
   friend class FastTopNeighborsTest;
@@ -482,18 +552,18 @@ void FastTopNeighbors<DistT, DatapointIndexT, FixedCapacity>::AllocateArrays(
   size_t indices_capacity = 2 * capacity_ + kPadding;
   size_t distances_capacity = capacity_ + kPadding;
   size_t mask_capacity = 2 * capacity_ / 32 + 2;
-  indices_ = fixed_indices_;
-  distances_ = fixed_distances_;
-  masks_ = fixed_masks_;
-  if (sizeof(DatapointIndexT) * indices_capacity > sizeof(fixed_indices_)) {
+  indices_ = FixedIndicesData();
+  distances_ = FixedDistancesData();
+  masks_ = FixedMasksData();
+  if (indices_capacity > BufferSizes::kIndices) {
     dynamic_indices_.reset(new DatapointIndexT[indices_capacity]);
     indices_ = dynamic_indices_.get();
   }
-  if (sizeof(DistT) * distances_capacity > sizeof(fixed_distances_)) {
+  if (distances_capacity > BufferSizes::kDistances) {
     dynamic_distances_.reset(new DistT[distances_capacity]);
     distances_ = dynamic_distances_.get();
   }
-  if (sizeof(uint32_t) * mask_capacity > sizeof(fixed_masks_)) {
+  if (mask_capacity > BufferSizes::kMasks) {
     dynamic_masks_.reset(new uint32_t[mask_capacity]);
     masks_ = dynamic_masks_.get();
   }
@@ -522,15 +592,19 @@ void FastTopNeighbors<DistT, DatapointIndexT,
   AllocateArrays(std::min(capacity_ * 2, max_capacity_));
 
   if (old_indices == nullptr) {
-    if (indices_ != fixed_indices_) {
-      std::copy(fixed_indices_, fixed_indices_ + sz_, indices_);
+    if constexpr (FixedCapacity != 0) {
+      if (indices_ != FixedIndicesData()) {
+        std::copy_n(FixedIndicesData(), sz_, indices_);
+      }
     }
   } else {
     std::copy(old_indices.get(), old_indices.get() + sz_, indices_);
   }
   if (old_distances == nullptr) {
-    if (distances_ != fixed_distances_) {
-      std::copy(fixed_distances_, fixed_distances_ + sz_, distances_);
+    if constexpr (FixedCapacity != 0) {
+      if (distances_ != FixedDistancesData()) {
+        std::copy_n(FixedDistancesData(), sz_, distances_);
+      }
     }
   } else {
     std::copy(old_distances.get(), old_distances.get() + sz_, distances_);
@@ -595,7 +669,8 @@ FastTopNeighbors<DistT, DatapointIndexT, FixedCapacity>::FinishSorted(
   EXTERN_OR template size_t ApproxNthElement<DistT, DatapointIndexT>(    \
       size_t keep_min, size_t keep_max, size_t sz, DatapointIndexT * ii, \
       DistT * dd, uint32_t * mm);                                        \
-  EXTERN_OR std::string FTN_DebugLogArrayContents(                       \
+  EXTERN_OR template std::string                                       \
+  FTN_DebugLogArrayContents<DistT, DatapointIndexT>(                     \
       DatapointIndexT* indices, DistT* values, uint32_t* masks, size_t sz);
 
 SCANN_INSTANTIATE_FAST_TOP_NEIGHBORS(extern, int16_t, uint32_t);

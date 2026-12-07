@@ -22,46 +22,33 @@
 #include "row0mysql.h"
 #include "sql/current_thd.h"
 #include "sql/dd/properties.h"
-#include "vector0subtable.h"
 #include "univ.i"
 #include "ut0core.h"
 #include "ut0dbg.h"
 #include "ut0log.h"
+#include "vector0dd.h"
+#include "vector0subtable.h"
 
 namespace ib_vector {
 
 std::string vector_generate_sub_table_name(const char *table_name,
-                                  table_id_t table_id, space_index_t index_id) {
-  const char* db_name_end = std::strchr(table_name, '/');
+                                           table_id_t table_id,
+                                           space_index_t index_id) {
+  const char *db_name_end = std::strchr(table_name, '/');
   size_t db_name_len = db_name_end - table_name + 1 /* +1 for back slash */;
   ut_ad(db_name_end);
   // sub table name format is dbname/vector_index_<table_id>_<index_id>
-  return std::format("{:.{}}{}{:016x}_{:016x}",
-                                          table_name, db_name_len,
-                                          "vector_index_", table_id, index_id);
+  return std::format("{:.{}}{}{:016x}_{:016x}", table_name, db_name_len,
+                     "vector_index_", table_id, index_id);
 }
 
 std::string vector_generate_sub_table_name(dict_table_t *table,
-                                  dict_index_t *index) {
-  return vector_generate_sub_table_name(table->name.m_name,
-                                        table->id, index->id);
+                                           dict_index_t *index) {
+  return vector_generate_sub_table_name(table->name.m_name, table->id,
+                                        index->id);
 }
 
-std::string vector_generate_sub_table_name(dict_table_t *table) {
-  dict_index_t *vector_index = nullptr;
-  /* TODO : Replace with wrapper function available */
-  for (vector_index = table->first_index(); vector_index;
-    vector_index = vector_index->next()) {
-    if (dict_index_is_vector(vector_index)) {
-      break;
-    }
-  }
-  ut_ad(vector_index != nullptr);
-  return vector_generate_sub_table_name(table->name.m_name,
-                                 table->id, vector_index->id);
-}
-
-dict_table_t* create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
+dict_table_t *create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
   dict_table_t *parent_table;
   dict_table_t *sub_table = nullptr;
   dberr_t error;
@@ -77,7 +64,7 @@ dict_table_t* create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
   ut_d(dict_sys_mutex_enter());
   ut_ad(parent_table->get_ref_count() >= 1);
   ut_d(dict_sys_mutex_exit());
-  ut_ad(dict_index_is_vector(index));
+  ut_ad(is_table_index(index));
 
   std::string sub_table_name =
       vector_generate_sub_table_name(parent_table, index);
@@ -85,20 +72,24 @@ dict_table_t* create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
   ut_ad(parent_table->flags2 & DICT_TF2_USE_FILE_PER_TABLE);
   ut_ad(!(parent_table->flags2 & DICT_TF2_TEMPORARY));
   /* sub table must use file per table and encryption file per table flags */
-  //uint32_t flags2 = (DICT_TF2_USE_FILE_PER_TABLE |
-  //                   DICT_TF2_ENCRYPTION_FILE_PER_TABLE);
-  uint32_t flags2 = ((parent_table->flags2 & DICT_TF2_USE_FILE_PER_TABLE) |
-                     (parent_table->flags2 &
-                      DICT_TF2_ENCRYPTION_FILE_PER_TABLE) |
-                     (parent_table->flags2 & DICT_TF2_TEMPORARY));
+  // uint32_t flags2 = (DICT_TF2_USE_FILE_PER_TABLE |
+  //                    DICT_TF2_ENCRYPTION_FILE_PER_TABLE);
+  uint32_t flags2 =
+      ((parent_table->flags2 & DICT_TF2_USE_FILE_PER_TABLE) |
+       (parent_table->flags2 & DICT_TF2_ENCRYPTION_FILE_PER_TABLE) |
+       (parent_table->flags2 & DICT_TF2_TEMPORARY));
 
-  sub_table = dict_mem_table_create(sub_table_name.c_str(),
-                                    parent_table->space,
+  sub_table = dict_mem_table_create(sub_table_name.c_str(), parent_table->space,
                                     3 /*number of columns */, 0, 0,
                                     parent_table->flags, flags2);
   ut_ad(sub_table != nullptr);
+  // Mark the cached table before any CREATE/DROP or failure cleanup uses it.
+  sub_table->is_vector_sub_table = true;
+  sub_table->parent_id = parent_table->id;
 
   mem_heap_t *heap = mem_heap_create(1024, UT_LOCATION_HERE);
+  // These are real DD columns, in the same order as the SQL table below.
+  // Hiding the auxiliary table does not remove its TABLE::field[] positions.
   dict_mem_table_add_col(sub_table, 0, heap, "partition_id", DATA_INT,
                          DATA_NOT_NULL, 8, true);
   dict_mem_table_add_col(sub_table, 1, heap, "base_pk", DATA_BINARY,
@@ -135,8 +126,8 @@ dict_table_t* create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
     goto exit;
   }
 
-  sub_table_index = dict_mem_index_create(
-      sub_table_name.c_str(), "base_pk", sub_table->space, DICT_UNIQUE, 1);
+  sub_table_index = dict_mem_index_create(sub_table_name.c_str(), "base_pk",
+                                          sub_table->space, DICT_UNIQUE, 1);
   sub_table_index->add_field("base_pk", 0, true);
 
   op = trx_get_dict_operation(trx);
@@ -163,17 +154,11 @@ exit:
   return error == DB_SUCCESS ? sub_table : nullptr;
 }
 
-dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table) {
+dberr_t create_vector_index_dd_sub_table(dict_index_t *index) {
+  auto *parent_table = index->table;
   dberr_t error = DB_SUCCESS;
   MDL_ticket *mdl_ticket = nullptr;
-  dict_index_t *index = parent_table->first_index();
-  for (; index != nullptr; index = index->next()) {
-    if (dict_index_is_vector(index) && index->fill_dd) {
-      /* only one vector index is allowed per table */
-      break;
-    }
-  }
-  ut_ad(index != nullptr && dict_index_is_vector(index));
+  ut_ad(is_table_index(index) && index->fill_dd);
   dict_table_t *sub_table = nullptr;
   CHARSET_INFO *charset;
   dict_field_t *field;
@@ -185,16 +170,16 @@ dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table) {
   std::string sub_table_qualified_name =
       vector_generate_sub_table_name(parent_table, index);
 
-  sub_table = dd_table_open_on_name_in_mem(
-      sub_table_qualified_name.c_str(), false);
+  sub_table =
+      dd_table_open_on_name_in_mem(sub_table_qualified_name.c_str(), false);
   ut_ad(sub_table != nullptr);
 
   ut_ad(charset != nullptr);
 
   std::string sub_table_db_name;
   std::string sub_table_name;
-  dict_name::get_table(sub_table_qualified_name,
-                       sub_table_db_name, sub_table_name);
+  dict_name::get_table(sub_table_qualified_name, sub_table_db_name,
+                       sub_table_name);
 
   /* Create dd::Table object */
   THD *thd = current_thd;
@@ -223,7 +208,7 @@ dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table) {
   dd_table->set_engine(innobase_hton_name);
   /* sub table should be hidden. For debugging reasons, adding
      a simulation point to make sub table visible for debug builds.
-     Usage : 
+     Usage :
      SET SESSION debug='+d,skip_sub_table_hidden';
      CREATE VECTOR INDEX ....
      SELECT * FROM <sub_table>;
@@ -246,9 +231,9 @@ dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table) {
   table_options->set("key_block_size", 0);
 
   dd::Properties *se_private_data = &dd_table->se_private_data();
-  se_private_data->set(dd_table_key_strings[DD_TABLE_VECTOR_SUB_TABLE_PARENT_ID],
-                       parent_table->id);
+  se_private_data->set("ivf_aux_table_parent_id", parent_table->id);
   sub_table->is_vector_sub_table = true;
+  sub_table->parent_id = parent_table->id;
 
   /* 1st column: partition_id */
   const char *col_name = nullptr;
@@ -260,7 +245,6 @@ dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table) {
   col->set_nullable(false);
   col->set_char_length(8);
   col->set_collation_id(charset->number);
-
 
   dd::Column *key_col1 = col;
 
@@ -329,8 +313,8 @@ dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table) {
   char *filename = fil_space_get_first_path(sub_table->space);
 
   bool ret = dd_create_implicit_tablespace(client, sub_table->space,
-                                      sub_table->name.m_name, filename, false,
-                                      dd_space_id);
+                                           sub_table->name.m_name, filename,
+                                           false, dd_space_id);
 
   ut::free(filename);
   if (ret) {
@@ -387,23 +371,30 @@ dberr_t drop_vector_index_sub_table(dict_table_t *parent_table,
     return DB_TABLE_NOT_FOUND;
   }
 
+  // Take the auxiliary DD lock before its physical DROP. The base table's
+  // exclusive DDL ownership already excludes its mutations and parent-aware
+  // purge. Do not wait for MDL while holding the dictionary mutex.
+  dict_sys_mutex_exit();
+  error = lock_vector_index_sub_table(thd, sub_table);
+  dict_sys_mutex_enter();
   dd_table_close(sub_table, thd, &mdl, true);
+  if (error != DB_SUCCESS) {
+    return error;
+  }
 
   error = row_drop_table_for_mysql(sub_table_name.c_str(), trx, false, nullptr);
 
   if (error != DB_SUCCESS) {
     ib::error(ER_IB_MSG_464)
         << "Unable to drop vector index sub table for table "
-        << parent_table->name.m_name
-        << ": " << ut_strerr(error);
+        << parent_table->name.m_name << ": " << ut_strerr(error);
     return (error);
   }
   return drop_vector_index_dd_sub_table(parent_table, index, trx);
 }
 
 dberr_t drop_vector_index_dd_sub_table(dict_table_t *parent_table,
-                                       dict_index_t *index,
-                                       trx_t *trx) {
+                                       dict_index_t *index, trx_t *) {
   dberr_t error = DB_SUCCESS;
   dd::Object_id dd_space_id;
   const dd::Table *dd_table = nullptr;
@@ -450,8 +441,8 @@ err_exit:
   return error;
 }
 
-void pin_vector_index_sub_table(dict_table_t *table) {
-  std::string table_name = vector_generate_sub_table_name(table);
+void pin_vector_index_sub_table(dict_index_t *index) {
+  std::string table_name = vector_generate_sub_table_name(index->table, index);
   dict_table_t *index_table;
   ut_ad(dict_sys_mutex_own());
   index_table = dd_table_open_on_name_in_mem(table_name.c_str(), true);
@@ -463,24 +454,6 @@ void pin_vector_index_sub_table(dict_table_t *table) {
   }
 }
 
-void unpin_vector_index_sub_table(dict_table_t *table, bool dict_locked) {
-  if (!dict_locked) {
-    dict_sys_mutex_enter();
-  }
-  std::string table_name = vector_generate_sub_table_name(table);
-
-  dict_table_t *index_table;
-  index_table = dd_table_open_on_name_in_mem(table_name.c_str(), true);
-  if (index_table != nullptr && !index_table->can_be_evicted) {
-    dict_table_allow_eviction(index_table);
-  }
-  if (index_table != nullptr) {
-    dd_table_close(index_table, nullptr, nullptr, true);
-  }
-  if (!dict_locked) {
-    dict_sys_mutex_exit();
-  }
-}
 dberr_t lock_vector_index_sub_table(THD *thd, dict_table_t *table) {
   ut_ad(table->is_vector_sub_table);
   std::string table_name = table->name.m_name;
@@ -488,8 +461,8 @@ dberr_t lock_vector_index_sub_table(THD *thd, dict_table_t *table) {
   std::string table_n;
   dict_name::get_table(table_name, db_n, table_n);
   MDL_ticket *mdl_ticket = nullptr;
-  if (dd::acquire_exclusive_table_mdl(thd, db_n.c_str(), table_n.c_str(),
-                                      false, &mdl_ticket)) {
+  if (dd::acquire_exclusive_table_mdl(thd, db_n.c_str(), table_n.c_str(), false,
+                                      &mdl_ticket)) {
     return (DB_ERROR);
   }
   return (DB_SUCCESS);

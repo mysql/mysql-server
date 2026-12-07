@@ -92,7 +92,7 @@
 #include "strmake.h"
 #include "strxmov.h"
 #include "template_utils.h"
-#include "vector-common/vector_constants.h"  // get_dimensions
+#include "vector-common/vector_constants.h"  // dimensions
 
 #ifndef MYSQL_SERVER
 #include "client/mysqlbinlog.h"
@@ -2039,7 +2039,7 @@ static size_t log_event_print_value(IO_CACHE *file, const uchar *ptr, uint type,
       }
       length = uint4korr(ptr);
       ptr += 4;
-      uint dims = get_dimensions(length, sizeof(float));
+      uint dims = dimensions(length, sizeof(float));
       my_b_printf(file, "[");
       const uint tmp_length = 40;
       char tmp[tmp_length];

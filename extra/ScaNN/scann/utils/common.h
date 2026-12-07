@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -50,7 +51,17 @@
 #include "scann/oss_wrappers/scann_serialize.h"
 #include "scann/oss_wrappers/scann_status.h"
 
+// MSVC uses a different spelling for the same no-alias qualifier.
+#if defined(_MSC_VER) && !defined(__clang__) && !defined(__restrict__)
+#define __restrict__ __restrict
+#endif
+
 namespace research_scann {
+
+#if defined(_MSC_VER)
+// ScaNN uses this POSIX type for signed sizes and loop strides, not OS I/O.
+using ssize_t = std::make_signed_t<size_t>;
+#endif
 
 using ::std::array;
 using ::std::make_shared;

@@ -1,0 +1,5 @@
+[hypergraph]
+optimizer-switch=hypergraph_optimizer=on
+
+[traditional]
+optimizer-switch=hypergraph_optimizer=off

@@ -229,6 +229,7 @@ extern PSI_memory_key mem_key_std;
 extern PSI_memory_key mem_key_trx_sys_t_rw_trx_ids;
 extern PSI_memory_key mem_key_undo_spaces;
 extern PSI_memory_key mem_key_ut_lock_free_hash_t;
+extern PSI_memory_key mem_key_vector_own_keys;
 /* Please obey alphabetical order in the definitions above. */
 
 /** Setup the internal objects needed for `ut::*_withkey()` to operate.
@@ -289,6 +290,7 @@ static constexpr const char *auto_event_names[] = {
     "i_s",
     "ibuf0ibuf",
     "innorwlocktest",
+    "kmeans0searcher",
     "lexyy",
     "lob0undo",
     "lock0lock",
@@ -310,7 +312,6 @@ static constexpr const char *auto_event_names[] = {
     "row0log",
     "row0mysql",
     "row0pread",
-    "row0pread-range",
     "row0sel",
     "srv0srv",
     "srv0start",
@@ -338,6 +339,7 @@ static constexpr const char *auto_event_names[] = {
     "ut0pool",
     "ut0rbt",
     "ut0wqueue",
+    "vector0tab_parallel",
 };
 
 static constexpr size_t n_auto = UT_ARR_SIZE(auto_event_names);

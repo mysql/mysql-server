@@ -50,6 +50,9 @@ this program; if not, write to the Free Software Foundation, Inc.,
 static void row_ext_cache_fill(const dict_index_t *index, row_ext_t *ext,
                                ulint i, const page_size_t &page_size,
                                IF_DEBUG(bool is_sdi, ) const dfield_t *dfield) {
+  DBUG_EXECUTE_IF("vector_forbid_maintenance_lob_read", {
+    ut_a(dtype_get_mysql_type(dfield_get_type(dfield)) != MYSQL_TYPE_VECTOR);
+  });
   const byte *field = static_cast<const byte *>(dfield_get_data(dfield));
   ulint f_len = dfield_get_len(dfield);
   byte *buf = ext->buf + i * ext->max_len;

@@ -1,0 +1,9 @@
+include/assert.inc [Rejected transport preserves all base rows]
+include/assert.inc [Rejected transport leaves vector maintenance healthy]
+include/assert.inc [Rejected transport retains the ANN access path]
+id
+5
+include/assert.inc [Transport without vector indexes allows rebuilding them]
+include/assert.inc [Ordinary transport preserves the modified rows]
+id
+5

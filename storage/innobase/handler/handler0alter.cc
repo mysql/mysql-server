@@ -106,14 +106,14 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "row0log.h"
 #include "row0mysql.h"
 #include "row0sel.h"
-#include "vector0dd.h"
-#include "vector0subtable.h"
 #include "sql/create_field.h"
 #include "srv0mon.h"
 #include "trx0roll.h"
 #include "trx0trx.h"
 #include "ut0new.h"
 #include "ut0stage.h"
+#include "vector0common.h"
+#include "vector0interface.h"
 
 /* For supporting Native InnoDB Partitioning. */
 #include "ha_innopart.h"
@@ -127,7 +127,6 @@ inline uint16_t instant_type_to_int(Instant_Type type) {
 /** Operations for creating secondary indexes (no rebuild needed) */
 static const Alter_inplace_info::HA_ALTER_FLAGS INNOBASE_ONLINE_CREATE =
     Alter_inplace_info::ADD_INDEX | Alter_inplace_info::ADD_UNIQUE_INDEX |
-    Alter_inplace_info::ADD_VECTOR_INDEX |
     Alter_inplace_info::ADD_SPATIAL_INDEX;
 
 /** Operations for rebuilding a table in place */
@@ -337,59 +336,6 @@ struct ha_innobase_inplace_ctx : public inplace_alter_handler_ctx {
     sequence = ha_ctx->sequence;
   }
 
-  /** Check if we are dealing with a vector index. */
-  bool is_vector_index_build() const {
-    for (size_t i = 0; i < num_to_add_index; ++i) {
-      if (add_index[i]->type == DICT_VECTOR) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Validate that a context is set up properly for a vector index build. */
-  bool validate_vector_index_build() const {
-    ut_a(is_vector_index_build());
-
-    DBUG_EXECUTE_IF("vector_index_invalid_ddl", return false;);
-    DBUG_EXECUTE_IF("vector_index_invalid_ddl_crash", DBUG_SUICIDE(););
-    /* Only one index allowed */
-    if (num_to_add_index != 1) {
-      ib::error() << "Only one vector index allowed in DDL. num_indexes: "
-                  << num_to_add_index;
-      return false;
-    }
-
-    /* Online operation is not allowed. */
-    if (online) {
-      ib::error() << "Online vector index build operation is not allowed";
-      return false;
-    }
-
-    /* Vector index build is considered in place operation.*/
-    if (new_table != old_table) {
-      ib::error() << "Vector index build should be an in place operation";
-      return false;
-    }
-
-    /* There must be a vector column in the table. */
-    if (new_table->vector_col_info == nullptr) {
-      ib::error() << "Vector index build requires a vector column in the table";
-      return false;
-    }
-
-    /* Code invariants. */
-    auto vec_info = ib_vector::dict_table_get_vector_index_info(new_table);
-    ut_a(vec_info != nullptr);
-    ut_a(vec_info->sub_table_id() != 0);
-
-    /* No other DDL should be part of this statement. */
-    return (num_to_drop_index == 0 && num_to_rename == 0 &&
-            num_to_add_fk == 0 && num_to_drop_fk == 0 && add_vcol == nullptr &&
-            drop_vcol == nullptr && col_map == nullptr &&
-            fts_drop_aux_vec == nullptr);
-  }
-
  private:
   // Disable copying
   ha_innobase_inplace_ctx(const ha_innobase_inplace_ctx &);
@@ -441,6 +387,16 @@ static UNIV_COLD void my_error_innodb(
       break;
     case DB_INTERRUPTED:
       my_error(ER_QUERY_INTERRUPTED, MYF(0));
+      break;
+    case DB_VEC_INDEX_CONFIG_ERROR:
+    case DB_VEC_INDEX_NOT_ENOUGH_DATA:
+    case DB_VEC_INDEX_OUT_OF_MEMORY:
+    case DB_VEC_INDEX_TRAIN_FAILED:
+    case DB_VEC_INDEX_BUILD_FAILED:
+    case DB_VEC_INDEX_PERSIST_FAILED:
+      /* Backend-owned builds now report through the ordinary ALTER path.
+      Preserve their diagnostic instead of exposing an internal error number. */
+      my_error(ER_VECTOR_INDEX_CREATE_SE_ERROR, MYF(0), ut_strerr(error));
       break;
     case DB_OUT_OF_MEMORY:
       my_error(ER_OUT_OF_RESOURCES, MYF(0));
@@ -1064,6 +1020,24 @@ secondary indexes.
   return (!!(ha_alter_info->handler_flags & INNOBASE_ALTER_REBUILD));
 }
 
+/** Check the surviving vector indexes before rebuilding a table.
+@param[in] altered_table Final table definition, including indexes being added
+@return true if every surviving backend supports a rebuild; otherwise report
+an SQL error and return false. */
+[[nodiscard]] static bool innobase_vector_rebuild_is_supported(
+    const TABLE *altered_table) {
+  for (uint i = 0; i < altered_table->s->keys; ++i) {
+    const auto *backend =
+        innobase_vector_resolve_backend(&altered_table->key_info[i]);
+    if (backend != nullptr && !backend->supports_table_rebuild()) {
+      my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+               "table rebuild with this vector index backend");
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Check if InnoDB supports a particular alter table in-place
 @param altered_table TABLE object for new version of table.
 @param ha_alter_info Structure describing changes to be done
@@ -1216,6 +1190,16 @@ enum_alter_inplace_result ha_innobase::check_if_supported_inplace_alter(
         ha_alter_info->handler_trivial_ctx = instant_type_to_int(instant_type);
         return HA_ALTER_INPLACE_INSTANT;
     }
+  }
+
+  /* Some backends require an already published base-table identity. Reject
+  their rebuilds before preparing replacement indexes or auxiliary storage.
+  Inspect the new definition so dropping such an index does not prevent an
+  otherwise supported rebuild. Keep the generic INSTANT diagnostic for an
+  explicitly requested operation that cannot be instant. */
+  if (!is_instant_requested && innobase_need_rebuild(ha_alter_info) &&
+      !innobase_vector_rebuild_is_supported(altered_table)) {
+    return HA_ALTER_ERROR;
   }
 
   /* Only support NULL -> NOT NULL change if strict table sql_mode
@@ -1394,12 +1378,6 @@ enum_alter_inplace_result ha_innobase::check_if_supported_inplace_alter(
         innobase_get_err_msg(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_GIS);
     online = false;
   }
-  if (ha_alter_info->handler_flags & Alter_inplace_info::ADD_VECTOR_INDEX) {
-    ha_alter_info->unsupported_reason =
-        innobase_get_err_msg(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_VECTOR);
-    online = false;
-  }
-
 
   if (m_prebuilt->table->fts && innobase_fulltext_exist(altered_table)) {
     /* FULLTEXT indexes are supposed to remain. */
@@ -1476,7 +1454,11 @@ enum_alter_inplace_result ha_innobase::check_if_supported_inplace_alter(
     /* Building a full-text index requires a lock.
     We could do without a lock if the table already contains
     an FTS_DOC_ID column, but in that case we would have
-    to apply the modification log to the full-text indexes. */
+    to apply the modification log to the full-text indexes.
+
+    Building a vector index also requires a lock for now. The vector
+    index is backfilled from the DDL table scan; supporting LOCK=NONE
+    would require applying the online modification log to its postings too. */
 
     for (uint i = 0; i < ha_alter_info->index_add_count; i++) {
       const KEY *key =
@@ -1487,6 +1469,22 @@ enum_alter_inplace_result ha_innobase::check_if_supported_inplace_alter(
                    HA_BINARY_PACK_KEY)));
         ha_alter_info->unsupported_reason =
             innobase_get_err_msg(ER_ALTER_OPERATION_NOT_SUPPORTED_REASON_FTS);
+        online = false;
+        break;
+      }
+
+      if (key->flags & HA_VECTOR) {
+        online = false;
+        break;
+      }
+    }
+  }
+
+  /* Rebuilding a vector index uses locked backfill; applying the
+  online row log to vector postings is not supported. */
+  if (online && innobase_need_rebuild(ha_alter_info)) {
+    for (uint i = 0; i < altered_table->s->keys; ++i) {
+      if (altered_table->key_info[i].flags & HA_VECTOR) {
         online = false;
         break;
       }
@@ -1551,18 +1549,6 @@ static void dd_commit_inplace_update_partition_instant_meta(
     const Ha_innopart_share *part_share, uint16_t n_parts,
     const dd::Table *old_dd_tab, dd::Table *new_dd_tab);
 
-/** Check whether the table has the FTS_DOC_ID column
-@param[in]      table           InnoDB table object
-@param[in]      altered_table   MySQL table object
-@param[in,out]  fts_doc_col_no  The column number for
-                                Doc ID, or ULINT_UNDEFINED
-                                if it is of wrong type
-@param[in,out]  num_v           number of virtual column
-@return whether there exists an FTS_DOC_ID column */
-static bool innobase_fts_check_doc_id_col(const dict_table_t *table,
-                                          const TABLE *altered_table,
-                                          ulint *fts_doc_col_no, ulint *num_v);
-
 /** Allows InnoDB to update internal structures with concurrent
 writes blocked (provided that check_if_supported_inplace_alter()
 did not return HA_ALTER_INPLACE_NO_LOCK).
@@ -1591,28 +1577,6 @@ bool ha_innobase::prepare_inplace_alter_table(TABLE *altered_table,
     ut_ad(!m_prebuilt->table->is_temporary());
     my_error(ER_NOT_ALLOWED_COMMAND, MYF(0));
     return true;
-  }
-
-  /** If we have a vector index, we don't allow any ALTER TABLE operation
-  involving a rebuild. We'll also force a rebuild if we are building an FTS
-  index and we don't already have FTS_DOC_ID column. */
-  if (altered_table->s->has_vector_key()) {
-    if (innobase_need_rebuild(ha_alter_info)) {
-      my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0),
-               "ALTER TABLE (needs rebuild)");
-      return true;
-    }
-
-    if (innobase_fulltext_exist(altered_table)) {
-      ulint doc_col_no;
-      ulint num_v = 0;
-      if (!innobase_fts_check_doc_id_col(m_prebuilt->table, altered_table,
-                                         &doc_col_no, &num_v)) {
-        my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0),
-                 "ALTER TABLE (needs rebuild)");
-        return true;
-      }
-    }
   }
 
   if (altered_table->found_next_number_field != nullptr) {
@@ -1798,7 +1762,9 @@ bool ha_innobase::commit_inplace_alter_table(TABLE *altered_table,
             : nullptr);
 
     /* Execute Instant DDL */
-    if (executor.commit_instant_ddl()) return true;
+    if (executor.commit_instant_ddl()) {
+      return true;
+    }
   } else if (!(ha_alter_info->handler_flags & ~INNOBASE_INPLACE_IGNORE) ||
              ctx == nullptr) {
     ut_ad(!res);
@@ -2054,7 +2020,7 @@ static bool innobase_init_foreign(
   index = table->first_index();
 
   while (index != nullptr) {
-    if (!(index->type & DICT_FTS) && !dict_index_is_vector(index) &&
+    if (!(index->type & DICT_FTS) &&
         dict_foreign_qualify_index(table, col_names, columns, n_cols, index,
                                    nullptr, true, 0)) {
       for (ulint i = 0; i < n_drop_index; i++) {
@@ -2816,6 +2782,15 @@ static void innobase_create_index_def(const TABLE *altered_table,
   index_def->m_n_fields = n_fields;
   index_def->m_name = mem_heap_strdup(heap, key->name);
   index_def->m_rebuild = new_clustered;
+  index_def->m_is_vector = (key->flags & HA_VECTOR) != 0;
+  index_def->m_vector_metadata = {};
+  if (index_def->m_is_vector) {
+    const auto *backend = innobase_vector_resolve_backend(key);
+    ut_a(backend != nullptr &&
+         backend->fill_metadata_from_key(key, &index_def->m_vector_metadata));
+    index_def->m_vector_metadata.dimensions =
+        static_cast<uint32_t>(key->key_part[0].length / sizeof(float));
+  }
 
   /* If this is a spatial index, we need to fetch the SRID */
   if (key->flags & HA_SPATIAL) {
@@ -2835,7 +2810,9 @@ static void innobase_create_index_def(const TABLE *altered_table,
       size_t geom_col_idx;
       for (geom_col_idx = 0; geom_col_idx < dd_index->elements().size();
            ++geom_col_idx) {
-        if (!dd_index->elements()[geom_col_idx]->column().is_se_hidden()) break;
+        if (!dd_index->elements()[geom_col_idx]->column().is_se_hidden()) {
+          break;
+        }
       }
       const dd::Column &col = dd_index->elements()[geom_col_idx]->column();
       bool has_value = col.srs_id().has_value();
@@ -2910,8 +2887,6 @@ static void innobase_create_index_def(const TABLE *altered_table,
     } else {
       index_def->m_fields[0].m_is_v_col = false;
     }
-  } else if (key ->flags & HA_VECTOR) {
-      index_def->m_ind_type = DICT_VECTOR;
   } else {
     index_def->m_ind_type = (key->flags & HA_NOSAME) ? DICT_UNIQUE : 0;
   }
@@ -2920,6 +2895,12 @@ static void innobase_create_index_def(const TABLE *altered_table,
     for (i = 0; i < n_fields; i++) {
       innobase_create_index_field_def(altered_table, &key->key_part[i],
                                       &index_def->m_fields[i], new_clustered);
+
+      if (index_def->m_is_vector) {
+        // A logical vector field represents its complete value. Its byte
+        // length is carried separately by m_vector_metadata.dimensions.
+        index_def->m_fields[i].m_prefix_len = 0;
+      }
 
       if (index_def->m_fields[i].m_is_v_col) {
         index_def->m_ind_type |= DICT_VIRTUAL;
@@ -2934,7 +2915,7 @@ static void innobase_create_index_def(const TABLE *altered_table,
 
 /** Check whether the table has the FTS_DOC_ID column
  @return whether there exists an FTS_DOC_ID column */
-static bool innobase_fts_check_doc_id_col(
+bool innobase_fts_check_doc_id_col(
     const dict_table_t *table, /*!< in: InnoDB table with
                                fulltext index */
     const TABLE *altered_table,
@@ -3234,6 +3215,8 @@ index for FTS index */
       index_def->m_rebuild = true;
       index_def->m_key_number = std::numeric_limits<size_t>::max();
       index_def->m_is_ngram = false;
+      index_def->m_is_vector = false;
+      index_def->m_vector_metadata = {};
       primary_key_number = ULINT_UNDEFINED;
       goto created_clustered;
     } else {
@@ -3329,6 +3312,8 @@ index for FTS index */
 
     /* TODO: assign a real MySQL key number for this */
     index_def->m_key_number = ULINT_UNDEFINED;
+    index_def->m_is_vector = false;
+    index_def->m_vector_metadata = {};
     n_add++;
   }
 
@@ -3345,6 +3330,12 @@ index for FTS index */
     ulint max_col_len,   /*!< in: maximum column length */
     const KEY *key_info) /*!< in: Indexes to be created */
 {
+  /* The selected vector backend validates its own dimensions and storage
+   * layout. */
+  if (key_info->flags & HA_VECTOR) {
+    return false;
+  }
+
   for (ulint key_part = 0; key_part < key_info->user_defined_key_parts;
        key_part++) {
     if (key_info->key_part[key_part].length > max_col_len) {
@@ -3402,7 +3393,7 @@ static dict_ordering_mask_t compute_col_ordering_mask(const dict_table_t *table,
                                                       ulint col_no, bool is_v) {
   dict_ordering_mask_t mask;
   for (const auto *index : table->indexes) {
-    if (index->type & DICT_FTS) {
+    if ((index->type & DICT_FTS) || index->is_vector()) {
       continue;
     }
     /* Match dictionary insertion: the clustered key only, but all secondary
@@ -3434,6 +3425,7 @@ static inline void reset_column_ord_part(dict_table_t *table) {
   for (ulint i = 0; i < table->get_n_cols(); i++) {
     if (!check_col_exists_in_indexes(table, i, false)) {
       table->cols[i].ord_part = 0;
+      table->cols[i].needs_ordering_undo = 0;
       table->cols[i].store_ordering_indexes({});
     } else {
       table->cols[i].store_ordering_indexes(
@@ -3444,6 +3436,7 @@ static inline void reset_column_ord_part(dict_table_t *table) {
   for (ulint i = 0; i < dict_table_get_n_v_cols(table); i++) {
     if (!check_col_exists_in_indexes(table, i, true)) {
       table->v_cols[i].m_col.ord_part = 0;
+      table->v_cols[i].m_col.needs_ordering_undo = 0;
       table->v_cols[i].m_col.store_ordering_indexes({});
     } else {
       table->v_cols[i].m_col.store_ordering_indexes(
@@ -4173,7 +4166,9 @@ static bool prepare_inplace_drop_virtual(Alter_inplace_info *ha_alter_info,
     const Field *field;
     ulint old_i;
 
-    if (drop->type != Alter_drop::COLUMN) continue;
+    if (drop->type != Alter_drop::COLUMN) {
+      continue;
+    }
 
     for (old_i = 0; table->field[old_i]; old_i++) {
       const Field *n_field = table->field[old_i];
@@ -4652,7 +4647,6 @@ template <typename Table>
   ddl::Index_defn *index_defs; /* index definitions */
   dict_table_t *user_table;
   dict_index_t *fts_index = nullptr;
-  dict_index_t *vector_index = nullptr;
   dberr_t error;
   ulint num_fts_index;
   dict_add_v_col_t *add_v = nullptr;
@@ -4749,6 +4743,14 @@ template <typename Table>
       add_fts_doc_id, add_fts_doc_id_idx);
 
   bool new_clustered = DICT_CLUSTERED & index_defs[0].m_ind_type;
+
+  /* Some rebuilds are implicit and are not represented by the handler flags
+  checked earlier. In particular, the first FULLTEXT index can add a hidden
+  FTS_DOC_ID. Check the effective plan before creating a replacement table or
+  preparing auxiliary storage against its unpublished DD identity. */
+  if (new_clustered && !innobase_vector_rebuild_is_supported(altered_table)) {
+    goto error_handled;
+  }
 
   if (num_fts_index > 1) {
     my_error(ER_INNODB_FT_LIMIT, MYF(0));
@@ -5192,9 +5194,6 @@ template <typename Table>
       fts_index = ctx->add_index[a];
     }
 
-    if (ctx->add_index[a]->type & DICT_VECTOR) {
-      vector_index = ctx->add_index[a];
-    }
     /* If only online ALTER TABLE operations have been
     requested, allocate a modification log. If the table
     will be locked anyway, the modification
@@ -5260,34 +5259,6 @@ template <typename Table>
     trx_assign_read_view(ctx->prebuilt->trx);
   }
 
-  if (vector_index) {
-    /* If it is a vector index, then it cannot be
-     * > online index
-     * > clustered index
-     * > need_rebuild set to true*/
-    ut_ad(!ctx->online);
-    ut_ad(!new_clustered);
-    ut_ad(!ctx->need_rebuild());
-    ut_ad(ctx->trx->dict_operation_lock_mode == RW_X_LATCH);
-    ut_ad(dict_sys_mutex_own());
-    ut_ad(rw_lock_own(dict_operation_lock, RW_LOCK_X));
-    dict_sys_mutex_exit();
-    dict_table_t *vector_index_sub_table =
-        ib_vector::create_vector_index_sub_table(ctx->trx, vector_index);
-    dict_sys_mutex_enter();
-
-    DBUG_EXECUTE_IF("vector_index_sub_table_err", vector_index_sub_table = nullptr;);
-    DBUG_EXECUTE_IF("vector_index_sub_table_crash", DBUG_SUICIDE(););
-    if (vector_index_sub_table == nullptr) {
-      error = DB_ERROR;
-      goto error_handling;
-    }
-    auto vec_index_info = ib_vector::dict_table_get_vector_index_info(ctx->new_table);
-    ut_a(vec_index_info != nullptr);
-    ut_a(vec_index_info->sub_table_id() == 0);
-    ut_a(vec_index_info->index() == nullptr);
-    vec_index_info->set_sub_table_id(vector_index_sub_table->id);
-  }
   if (fts_index) {
     /* Ensure that the dictionary operation mode will
     not change while creating the auxiliary tables. */
@@ -5364,9 +5335,6 @@ template <typename Table>
   if (build_fts_common || fts_index) {
     fts_freeze_aux_tables(ctx->new_table);
   }
-  if (vector_index) {
-    ib_vector::pin_vector_index_sub_table(ctx->new_table);
-  }
 
   row_mysql_unlock_data_dictionary(ctx->prebuilt->trx);
   ut_ad(ctx->trx == ctx->prebuilt->trx);
@@ -5387,12 +5355,6 @@ template <typename Table>
 
     if (fts_index) {
       error = fts_create_index_dd_tables(ctx->new_table);
-      if (error != DB_SUCCESS) {
-        goto error_handling;
-      }
-    }
-    if (vector_index) {
-      error = ib_vector::create_vector_index_dd_sub_table(ctx->new_table);
       if (error != DB_SUCCESS) {
         goto error_handling;
       }
@@ -5434,9 +5396,6 @@ error_handled:
   ctx->prebuilt->trx->error_index = nullptr;
   ctx->trx->error_state = DB_SUCCESS;
 
-  if (vector_index) {
-    ib_vector::unpin_vector_index_sub_table(ctx->new_table, dict_locked);
-  }
   if (!dict_locked) {
     row_mysql_lock_data_dictionary(ctx->prebuilt->trx, UT_LOCATION_HERE);
     ut_ad(ctx->trx == ctx->prebuilt->trx);
@@ -5606,12 +5565,8 @@ static void rename_index_in_cache(dict_index_t *index, const char *new_name) {
                                 /* Presumed topmost element of the heap: */
                                 index->name, old_name_len + 1, new_name);
   }
-
-  if (dict_index_is_vector(index)) {
-    auto vec_index = ib_vector::dict_table_get_vector_index_ptr(index->table);
-    if (vec_index != nullptr) {
-      vec_index->set_name(new_name);
-    }
+  if (index->is_vector() && index->vector_index != nullptr) {
+    index->vector_index->on_index_renamed();
   }
 }
 
@@ -5920,11 +5875,6 @@ bool ha_innobase::prepare_inplace_alter_table_impl(
       assert(!(key->flags & HA_KEYFLAG_MASK &
                ~(HA_FULLTEXT | HA_PACK_KEY | HA_BINARY_PACK_KEY)));
       add_fts_idx = true;
-      continue;
-    }
-    if (key->flags & HA_VECTOR) {
-      /* The column length does not matter for
-      vector indexes. */
       continue;
     }
 
@@ -6589,26 +6539,6 @@ bool ha_innobase::inplace_alter_table_impl(TABLE *altered_table,
   DBUG_EXECUTE_IF("innodb_OOM_inplace_alter",
                   return clean_up(DB_OUT_OF_MEMORY););
 
-  if (ctx->is_vector_index_build()) {
-    if (!ctx->validate_vector_index_build()) {
-      my_error(ER_VECTOR_INDEX_INCOMPATIBLE_CREATE_DDL, myf(0));
-      return true;
-    }
-
-    ib_vector::CreateVectorIndexInfo cr_info(
-        ha_alter_info, m_prebuilt->trx, altered_table, ctx->add_key_numbers[0],
-        m_prebuilt->table, ctx->add_index[0], ctx->m_stage);
-    auto ret = ib_vector::create_persistent_vector_index(&cr_info);
-    /** In case of success, DB_INTERRUPTED or an error from the ddl::Context we
-    let the existing upstream code handle it. */
-    if (ret == DB_SUCCESS || ret == DB_INTERRUPTED || cr_info.m_build_error) {
-      return clean_up(ret);
-    } else {
-      my_error(ER_VECTOR_INDEX_CREATE_SE_ERROR, myf(0), ut_strerr(ret));
-      return true;
-    }
-  }
-
   const auto trx = m_prebuilt->trx;
   const auto old_isolation_level = trx->isolation_level;
 
@@ -6638,8 +6568,7 @@ bool ha_innobase::inplace_alter_table_impl(TABLE *altered_table,
                    altered_table, ctx->add_cols, ctx->col_map, ctx->add_autoinc,
                    ctx->sequence, ctx->skip_pk_sort, ctx->m_stage, add_v,
                    eval_table, thd_ddl_buffer_size(m_prebuilt->trx->mysql_thd),
-                   thd_ddl_threads(m_prebuilt->trx->mysql_thd),
-                   false);
+                   thd_ddl_threads(m_prebuilt->trx->mysql_thd), nullptr);
 
   const auto err = clean_up(ddl.build());
 
@@ -7222,6 +7151,29 @@ when rebuilding the table.
     }
   }
 
+  /* Finish the exact dictionary indexes populated by the rebuild, before
+  publishing the replacement table. The original table remains intact if
+  creation fails and the DDL transaction rolls back. */
+  for (dict_index_t *index = rebuilt_table->first_index(); index;
+       index = index->next()) {
+    if (!index->is_vector()) {
+      continue;
+    }
+
+    if (index->vector_index == nullptr ||
+        (!index->vector_index->uses_own_build_scan() &&
+         !index->vector_index->finish_build(trx, /*dict_locked=*/true))) {
+      if (current_thd && current_thd->killed) {
+        my_error(ER_QUERY_INTERRUPTED, MYF(0));
+      } else {
+        my_error(ER_INTERNAL_ERROR, MYF(0),
+                 "InnoDB vector index initialization failed: could not "
+                 "create vector storage");
+      }
+      return true;
+    }
+  }
+
   if (innobase_update_foreign_try(ctx, trx, table_name)) {
     return true;
   }
@@ -7431,6 +7383,27 @@ the table.
       !(ha_alter_info->handler_flags & Alter_inplace_info::DROP_FOREIGN_KEY) ||
       ctx->num_to_drop_fk > 0);
 
+  /* Runtime close can fail while consumers are still admitted. Check every
+  vector drop in the fallible phase, before cache removal or reclamation logs.
+  If another DDL step later fails, the unchanged roots can be reopened normally.
+  Native DDL exclusion prevents new consumers before commit_cache_norebuild. */
+  for (ulint i = 0; i < ctx->num_to_drop_index; ++i) {
+    dict_index_t *index = ctx->drop_index[i];
+    if (!index->is_vector()) {
+      continue;
+    }
+    dict_sys_mutex_exit();
+    const bool closed =
+        index->vector_index != nullptr &&
+        index->vector_index->drop_index(trx, /*dict_locked=*/false);
+    dict_sys_mutex_enter();
+    if (!closed) {
+      my_error(ER_INTERNAL_ERROR, MYF(0),
+               "InnoDB vector index teardown failed: could not close runtime");
+      return true;
+    }
+  }
+
   for (ulint i = 0; i < ctx->num_to_add_index; i++) {
     dict_index_t *index = ctx->add_index[i];
     assert(dict_index_get_online_status(index) == ONLINE_INDEX_COMPLETE);
@@ -7448,6 +7421,20 @@ the table.
       with a detailed reason once
       WL#6379 has been implemented. */
       my_error(ER_DUP_UNKNOWN_IN_INDEX, MYF(0), index->name());
+      return true;
+    }
+
+    if (index->is_vector() &&
+        (index->vector_index == nullptr ||
+         (!index->vector_index->uses_own_build_scan() &&
+          !index->vector_index->finish_build(trx, /*dict_locked=*/true)))) {
+      if (current_thd && current_thd->killed) {
+        my_error(ER_QUERY_INTERRUPTED, MYF(0));
+      } else {
+        my_error(ER_INTERNAL_ERROR, MYF(0),
+                 "InnoDB vector index initialization failed: could not "
+                 "create vector storage");
+      }
       return true;
     }
   }
@@ -7536,9 +7523,6 @@ after a successful commit_try_norebuild() call.
         fts_drop_index(index->table, index, trx, ctx->fts_drop_aux_vec,
                        adding_fts_index);
       }
-      if (index->type & DICT_VECTOR) {
-        ib_vector::drop_vector_index_sub_table(index->table, index, trx);
-      }
 
       /* It is a single table tablespace and the .ibd file is
       missing if root is FIL_NULL, do nothing. */
@@ -7558,6 +7542,7 @@ after a successful commit_try_norebuild() call.
   for (col_it = drop_list.begin(); col_it != drop_list.end(); ++col_it) {
     if (!check_col_exists_in_indexes(ctx->new_table, *col_it, false)) {
       ctx->new_table->cols[*col_it].ord_part = 0;
+      ctx->new_table->cols[*col_it].needs_ordering_undo = 0;
       ctx->new_table->cols[*col_it].store_ordering_indexes({});
     } else {
       ctx->new_table->cols[*col_it].store_ordering_indexes(
@@ -7568,6 +7553,7 @@ after a successful commit_try_norebuild() call.
   for (col_it = v_drop_list.begin(); col_it != v_drop_list.end(); ++col_it) {
     if (!check_col_exists_in_indexes(ctx->new_table, *col_it, true)) {
       ctx->new_table->v_cols[*col_it].m_col.ord_part = 0;
+      ctx->new_table->v_cols[*col_it].m_col.needs_ordering_undo = 0;
       ctx->new_table->v_cols[*col_it].m_col.store_ordering_indexes({});
     } else {
       ctx->new_table->v_cols[*col_it].m_col.store_ordering_indexes(
@@ -8330,7 +8316,9 @@ class ha_innopart_inplace_ctx : public inplace_alter_handler_ctx {
   ~ha_innopart_inplace_ctx() override {
     if (ctx_array) {
       for (uint i = 0; i < m_tot_parts; i++) {
-        if (ctx_array[i] != nullptr) ::destroy_at(ctx_array[i]);
+        if (ctx_array[i] != nullptr) {
+          ::destroy_at(ctx_array[i]);
+        }
       }
       ut::free(ctx_array);
     }
@@ -8383,6 +8371,17 @@ class Altered_partitions {
     m_new_table_parts[new_part_id] = part;
     part->skip_alter_undo = true;
     m_sql_stat_start.set(new_part_id);
+  }
+
+  /** Complete every new destination, including those receiving no rows. */
+  bool finish_vector_builds() {
+    for (size_t i = 0; i < m_num_new_parts; ++i) {
+      if (m_new_table_parts[i] != nullptr &&
+          !innobase_vector_finish_copy(m_new_table_parts[i])) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Get lower level internal table object for partition.
@@ -8528,6 +8527,9 @@ class alter_part {
   @return the InnoDB table object or nullptr if not applicable */
   dict_table_t *new_table() { return (m_new); }
 
+  /** Announce the destination-copy protocol before creating vector storage. */
+  void set_copy_build(bool copy_build) { m_copy_build = copy_build; }
+
   /** Set the freed old partition to nullptr to avoid dangling pointer
   @param check_in_cache whether we need to check table in cache
   @param part_name      Partitioned table name .*/
@@ -8653,6 +8655,9 @@ class alter_part {
 
   /** The InnoDB table object for newly created partition */
   dict_table_t *m_new;
+
+  /** This destination will receive copied rows before becoming usable. */
+  bool m_copy_build{false};
 };
 
 bool alter_part::build_partition_name(const dd::Partition *dd_part, bool temp,
@@ -8694,8 +8699,9 @@ int alter_part::create(const dd::Table *old_part_table, const char *part_name,
 
   dd::Properties &part_options = dd_part->options();
   dd::String_type data_file_name;
-  if (part_options.exists(data_file_name_key))
+  if (part_options.exists(data_file_name_key)) {
     (void)part_options.get(data_file_name_key, &data_file_name);
+  }
   /* index_file_name is not allowed for now */
   char full_path[FN_REFLEN];
   if (!data_file_name.empty()) {
@@ -8731,7 +8737,7 @@ int alter_part::create(const dd::Table *old_part_table, const char *part_name,
 
   return (innobase_basic_ddl::create_impl<dd::Partition>(
       current_thd, part_name, table, &create_info, dd_part, file_per_table,
-      false, false, 0, 0, old_part_table));
+      false, false, 0, 0, old_part_table, m_copy_build));
 }
 
 typedef std::vector<alter_part *, ut::allocator<alter_part *>> alter_part_array;
@@ -10225,6 +10231,7 @@ int alter_parts::prepare_or_commit_for_new(const dd::Table &old_dd_tab,
     ut_ad(alter_part != nullptr);
 
     if (prepare) {
+      alter_part->set_copy_build(m_new_partitions != nullptr);
       error = alter_part->prepare(altered_table, old_part, new_part);
       if (error != 0) {
         return (error);
@@ -10234,6 +10241,11 @@ int alter_parts::prepare_or_commit_for_new(const dd::Table &old_dd_tab,
         m_new_partitions->set_part(new_part_id, alter_part->new_table());
       }
     } else {
+      if (alter_part->new_table() != nullptr) {
+        // Copied destinations were completed before entering commit
+        // preparation.
+        dd_complete_vector_index_metadata(new_part, alter_part->new_table());
+      }
       error =
           alter_part->try_commit(nullptr, altered_table, old_part, new_part);
       if (error != 0) {
@@ -10503,6 +10515,15 @@ enum_alter_inplace_result ha_innopart::check_if_supported_inplace_alter(
            Alter_inplace_info::ALTER_REBUILD_PARTITION));
 
     if (alter_parts::need_copy(ha_alter_info)) {
+      for (uint i = 0; i < altered_table->s->keys; ++i) {
+        const auto *backend =
+            innobase_vector_resolve_backend(&altered_table->key_info[i]);
+        if (backend != nullptr && !backend->supports_copy_build()) {
+          ha_alter_info->unsupported_reason =
+              "vector backend does not support destination-copy builds";
+          return HA_ALTER_INPLACE_NOT_SUPPORTED;
+        }
+      }
       return HA_ALTER_INPLACE_SHARED_LOCK_AFTER_PREPARE;
     } else {
       return HA_ALTER_INPLACE_NO_LOCK_AFTER_PREPARE;
@@ -10895,7 +10916,9 @@ end:
                 : nullptr);
 
         /* Execute Instant DDL */
-        if (executor.commit_instant_ddl()) return true;
+        if (executor.commit_instant_ddl()) {
+          return true;
+        }
       } else if (!(ha_alter_info->handler_flags & ~INNOBASE_INPLACE_IGNORE) ||
                  ctx == nullptr) {
         dd_commit_inplace_no_change(ha_alter_info, old_part, new_part, true);
@@ -11086,6 +11109,9 @@ bool ha_innopart::inplace_alter_partition(Alter_inplace_info *ha_alter_info) {
   int res;
 
   res = copy_partitions(&deleted);
+  if (res == 0 && !m_new_partitions->finish_vector_builds()) {
+    res = HA_ERR_GENERIC;
+  }
 
   set_part_info(old_part_info, false);
 
@@ -11440,6 +11466,12 @@ bool ha_innobase::bulk_load_check(THD *) const {
 
   if (dict_table_has_fts_index(table) || table->fts_doc_id_index != nullptr) {
     my_error(ER_FEATURE_UNSUPPORTED, MYF(0), "Full-Text Index",
+             "LOAD DATA ALGORITHM = BULK");
+    return false;
+  }
+
+  if (table->has_vector_index()) {
+    my_error(ER_FEATURE_UNSUPPORTED, MYF(0), "Vector Index",
              "LOAD DATA ALGORITHM = BULK");
     return false;
   }

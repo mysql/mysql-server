@@ -1,0 +1,96 @@
+SET vector_search_probes=4,
+vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=128,
+vector_search_parallel=OFF;
+SET @q=TO_VECTOR('[0,0,0]');
+CREATE TABLE ann_accept(
+id INT NOT NULL,label VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+v VECTOR(3) NOT NULL,w VECTOR(3) NOT NULL,
+PRIMARY KEY(id,label));
+INSERT INTO ann_accept VALUES
+(1,REPEAT('a',80),TO_VECTOR('[0,0,0]'),TO_VECTOR('[30,0,0]')),
+(2,'b',TO_VECTOR('[10,0,0]'),TO_VECTOR('[20,0,0]')),
+(3,REPEAT('c',80),TO_VECTOR('[20,0,0]'),TO_VECTOR('[10,0,0]')),
+(4,'d',TO_VECTOR('[30,0,0]'),TO_VECTOR('[0,0,0]'));
+INSERT INTO ann_accept WITH RECURSIVE n(i) AS
+(SELECT 1001 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+SELECT i,'far',TO_VECTOR('[0,1000,0]'),TO_VECTOR('[0,1000,0]') FROM n;
+CREATE VECTOR INDEX vi ON ann_accept(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+CREATE VECTOR INDEX wi ON ann_accept(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+CREATE TABLE ann_accept_fanout(id INT NOT NULL,n INT NOT NULL,KEY(id));
+INSERT INTO ann_accept_fanout VALUES(1,0),(1,1),(2,0),(2,1),(3,0),(3,1),(4,0),(4,1);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_accept FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS direct_scan_uses_ann;
+direct_scan_uses_ann
+1
+include/assert.inc [The direct iterator test uses ANN]
+EXPLAIN ANALYZE SELECT id FROM ann_accept FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+EXPLAIN FORMAT=JSON INTO @plan SELECT a.id,f.n FROM ann_accept a FORCE INDEX(vi)
+STRAIGHT_JOIN ann_accept_fanout f ON f.id=a.id WHERE a.id%2=0
+ORDER BY VECTOR_DISTANCE(a.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS joined_scan_uses_ann;
+joined_scan_uses_ann
+1
+include/assert.inc [The joined profiling test also uses ANN]
+EXPLAIN ANALYZE SELECT a.id,f.n FROM ann_accept a FORCE INDEX(vi)
+STRAIGHT_JOIN ann_accept_fanout f ON f.id=a.id WHERE a.id%2=0
+ORDER BY VECTOR_DISTANCE(a.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT COUNT(*),COUNT(DISTINCT id),MIN(id),MAX(id)
+INTO @fanout_rows,@fanout_ids,@fanout_min,@fanout_max
+FROM (SELECT a.id,f.n FROM ann_accept a FORCE INDEX(vi)
+STRAIGHT_JOIN ann_accept_fanout f ON f.id=a.id WHERE a.id%2=0
+ORDER BY VECTOR_DISTANCE(a.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Filtering and fanout retain four outputs from two vector rows]
+EXPLAIN FORMAT=JSON INTO @plan SELECT a.id,b.id FROM
+(SELECT id FROM ann_accept FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) a
+CROSS JOIN
+(SELECT id FROM ann_accept FORCE INDEX(wi) ORDER BY VECTOR_DISTANCE(w,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) b;
+SELECT COALESCE(JSON_LENGTH(JSON_SEARCH(@plan,'all','index_distance_scan')),0)
+AS ann_scans_in_plan;
+ann_scans_in_plan
+2
+include/assert.inc [Both independent subqueries use their own ANN index]
+SELECT COUNT(*),COUNT(DISTINCT a.id),COUNT(DISTINCT b.id),SUM(a.id=b.id)
+INTO @join_rows,@left_ids,@right_ids,@matching_ids
+FROM (SELECT id FROM ann_accept FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) a
+CROSS JOIN
+(SELECT id FROM ann_accept FORCE INDEX(wi)
+ORDER BY VECTOR_DISTANCE(w,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) b;
+include/assert.inc [Overlapping PKs in independent scans are not deduplicated across scans]
+START TRANSACTION;
+UPDATE ann_accept SET label=CONCAT(label,'x') WHERE id<=4;
+PREPARE accept_ps FROM 'SELECT COUNT(*),SUM(id) INTO @hits,@sum FROM (SELECT id FROM ann_accept FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits';
+EXECUTE accept_ps;
+EXECUTE accept_ps;
+include/assert.inc [Repeated execution starts with an empty accepted set]
+DEALLOCATE PREPARE accept_ps;
+ROLLBACK;
+SET vector_search_probes=4,
+vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=128,
+vector_search_parallel=OFF;
+START TRANSACTION;
+UPDATE ann_accept SET label=CONCAT(label,'x') WHERE id<=4;
+SET @q=TO_VECTOR('[0,0,0]'),@pause=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_accept FORCE INDEX(vi)
+WHERE id<>2 OR @pause=0 OR SLEEP(300)=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS cancellation_probe_uses_ann;
+cancellation_probe_uses_ann
+1
+include/assert.inc [The cancellation probe really uses ANN]
+PREPARE cancel_ps FROM 'SELECT COUNT(*),SUM(id) INTO @hits,@sum FROM (SELECT id FROM ann_accept FORCE INDEX(vi) WHERE id<>2 OR @pause=0 OR SLEEP(300)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits';
+EXECUTE cancel_ps;
+KILL QUERY <connection_id>;
+ERROR 70100: Query execution was interrupted
+SET @pause=0;
+EXECUTE cancel_ps;
+include/assert.inc [Cancellation does not leave accepted keys in the next execution]
+DEALLOCATE PREPARE cancel_ps;
+ROLLBACK;
+DROP TABLE ann_accept_fanout,ann_accept;
+SET vector_search_probes=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT,
+vector_search_parallel=DEFAULT;
+# ANN iterator ownership, independent scans, profiling and re-execution verified

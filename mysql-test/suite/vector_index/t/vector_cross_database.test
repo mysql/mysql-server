@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 # Initial data
 CREATE DATABASE db1;
 USE db1;
@@ -7,12 +9,12 @@ USE db1;
 --source suite/vector_index/include/vector_data.inc
 
 #Create vector index with all options
---eval CREATE VECTOR INDEX t1_j ON $table_name($vector_col_name) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=cosine NUM_LEAVES=10;
+--eval CREATE VECTOR INDEX t1_j ON $table_name($vector_col_name) USING IVF_AUX_TABLE(distance=COSINE,encoding=SQ8,lists=10);
 
 # Show we can select from t1 without breaking things
 --eval SELECT i, vector_to_string(j) from $table_name LIMIT 4;
 --replace_numeric_round 4
---eval SELECT i, approx_distance(j, string_to_vector('[0.3,0.4,0.5]'), 'distance_measure=cosine') app from $table_name order by app, i LIMIT 4;
+--eval SELECT i, VECTOR_DISTANCE(j, string_to_vector('[0.3,0.4,0.5]'), 'COSINE') dist from $table_name FORCE INDEX(t1_j) WHERE j IS NOT NULL order by dist, i FETCH APPROXIMATE FIRST 4 ROWS ONLY;
 
 SELECT * FROM information_schema.innodb_vector_indexes;
 

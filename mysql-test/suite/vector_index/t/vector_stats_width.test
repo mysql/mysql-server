@@ -1,0 +1,7 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+# Counters and model memory must not narrow the backend's uint64_t values.
+SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.columns
+WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME='INNODB_VECTOR_INDEXES'
+  AND COLUMN_NAME IN ('QUERIES','MUTATIONS','TREE_MEMORY')
+ORDER BY COLUMN_NAME;

@@ -40,6 +40,9 @@ SET debug = '-d,handlerton_supports_distance_scan';
 --replace_regex $elide_costs
 EXPLAIN FORMAT=TREE SELECT ST_Distance(location, POINT(0,0)) as d FROM cafe ORDER BY d ASC;
 
+# Vector support must not enable the unfinished spatial scan in normal mode.
+SELECT id FROM cafe ORDER BY ST_Distance(location, POINT(0,0)) LIMIT 3;
+
 # test for errors in the query
 SET debug = '+d,handlerton_supports_distance_scan';
 # this currently return without error but should return error when innodb part is implemented

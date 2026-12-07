@@ -1,0 +1,46 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+
+SET @saved_debug = @@GLOBAL.debug;
+SET @saved_lock_wait_timeout = @@SESSION.lock_wait_timeout;
+CREATE TABLE t1(i INT PRIMARY KEY, j VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i, STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX vi ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+
+# Stop after closing the auxiliary table, before acquiring the parent's MDL.
+# DROP INDEX can then remove the auxiliary table while the parent survives.
+SET GLOBAL innodb_purge_stop_now=ON;
+SET GLOBAL debug='+d,purge_aux_table_before_parent_open';
+DELETE FROM t1 WHERE i=1;
+SET GLOBAL innodb_purge_run_now=ON;
+SET DEBUG_SYNC='now WAIT_FOR purge_aux_table_closed TIMEOUT 60';
+DROP INDEX vi ON t1;
+SET DEBUG_SYNC='now SIGNAL purge_aux_table_continue';
+SET DEBUG_SYNC='now WAIT_FOR purge_aux_parent_closed TIMEOUT 60';
+SET GLOBAL debug=@saved_debug;
+--source include/wait_innodb_all_purged.inc
+--disable_query_log
+
+--let $assert_text= Purging a disappeared auxiliary table releases the parent MDL
+let $assert_cond= [SELECT COUNT(*) FROM performance_schema.metadata_locks m JOIN performance_schema.threads t ON t.THREAD_ID=m.OWNER_THREAD_ID WHERE m.OBJECT_SCHEMA="test" AND m.OBJECT_NAME="t1" AND t.NAME LIKE "thread/innodb/srv_purge%" AND m.LOCK_STATUS="GRANTED"] = 0;
+--source include/assert.inc
+--disable_query_log
+--let $assert_text= Dropping the vector index preserves all remaining base rows
+SELECT COUNT(*),MIN(i),MAX(i) INTO @row_count,@min_id,@max_id FROM t1;
+let $assert_cond= [SELECT @row_count] = 999 AND [SELECT @min_id] = 2 AND [SELECT @max_id] = 1000;
+--source include/assert.inc
+--disable_query_log
+SET SESSION lock_wait_timeout=5;
+SET DEBUG_SYNC='RESET';
+--enable_result_log
+--enable_query_log
+--echo # A disappeared auxiliary table leaves no purge lock on its parent.
+DROP TABLE t1;
+--disable_query_log
+SET SESSION lock_wait_timeout=@saved_lock_wait_timeout;
+--enable_query_log

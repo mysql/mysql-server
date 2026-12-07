@@ -1,0 +1,134 @@
+CREATE TABLE ivf (ivf INT PRIMARY KEY, ivf_aux_table VECTOR(3));
+INSERT INTO ivf WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i, STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+SELECT WORD, RESERVED FROM information_schema.KEYWORDS
+WHERE WORD='IVF_AUX_TABLE' ORDER BY WORD;
+WORD	RESERVED
+IVF_AUX_TABLE	0
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table)
+COMMENT 'before' USING IVF_AUX_TABLE(lists=1) VISIBLE;
+SHOW CREATE TABLE ivf;
+Table	Create Table
+ivf	CREATE TABLE `ivf` (
+  `ivf` int NOT NULL,
+  `ivf_aux_table` vector(3) DEFAULT NULL,
+  PRIMARY KEY (`ivf`),
+  VECTOR INDEX `vi` (`ivf_aux_table`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=1, encoding=sq8) COMMENT 'before'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+DROP INDEX vi ON ivf;
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table)
+COMMENT 'before' USING IVF_AUX_TABLE(lists=1) VISIBLE;
+DROP INDEX vi ON ivf;
+CREATE TABLE inline_aux (id INT PRIMARY KEY, v VECTOR(3),
+VECTOR INDEX vi(v) COMMENT 'before' USING IVF_AUX_TABLE(lists=1) VISIBLE);
+ERROR 42000: This version of MySQL doesn't yet support 'untrained IVF_AUX_TABLE creation; populate the table before CREATE INDEX'
+PREPARE stmt FROM 'CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) COMMENT "before" USING IVF_AUX_TABLE(lists=1) VISIBLE';
+EXECUTE stmt;
+DROP INDEX vi ON ivf;
+EXECUTE stmt;
+DROP INDEX vi ON ivf;
+DEALLOCATE PREPARE stmt;
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING BTREE;
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING BTREE;
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) USING BTREE);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING BTREE USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING BTREE USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING BTREE USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) TYPE HASH;
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) TYPE HASH;
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) TYPE HASH);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) TYPE HASH USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) TYPE HASH USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) TYPE HASH USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE VECTOR INDEX vi USING IVF_AUX_TABLE(lists=1) ON ivf(ivf_aux_table);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'USING IVF_AUX_TABLE(lists=1) ON ivf(ivf_aux_table)' at line 1
+CREATE INDEX vi USING IVF_AUX_TABLE(lists=1) ON ivf(ivf_aux_table);
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+CREATE INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+ALTER TABLE ivf ADD INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+CREATE TABLE bad (id INT, v VECTOR(3), INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+CREATE VECTOR INDEX vi USING BTREE ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'USING BTREE ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1)' at line 1
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table);
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table);
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+CREATE TABLE bad (id INT, v VECTOR(3), VECTOR INDEX vi(v));
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING BTREE TYPE HASH;
+ERROR HY000: Incorrect usage of vector index and USING|TYPE
+SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('ivf','bad')
+ORDER BY TABLE_NAME, INDEX_NAME;
+TABLE_NAME	INDEX_NAME
+ivf	PRIMARY
+ALTER TABLE ivf ADD (added_column INT, VECTOR INDEX vi(ivf_aux_table) COMMENT 'before' USING IVF_AUX_TABLE(distance='EUCLIDEAN', lists 1, encoding='sq8') VISIBLE, KEY ordinary(ivf));
+ERROR 42000: This version of MySQL doesn't yet support 'table rebuild with this vector index backend'
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ivf' ORDER BY INDEX_NAME;
+INDEX_NAME	INDEX_TYPE
+PRIMARY	BTREE
+ALTER TABLE ivf ADD (VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: Incorrect usage of vector index and multiple USING|TYPE clauses
+CREATE TABLE option_forms (id INT PRIMARY KEY, v VECTOR(3));
+INSERT INTO option_forms SELECT ivf,ivf_aux_table FROM ivf;
+CREATE VECTOR INDEX vi ON option_forms(v)
+USING IVF_AUX_TABLE(distance EUCLIDEAN, lists=1, encoding='sq8');
+DROP INDEX vi ON option_forms;
+CREATE VECTOR INDEX vi ON option_forms(v)
+USING IVF_AUX_TABLE(distance='EUCLIDEAN', lists 1, encoding sq8);
+DROP TABLE option_forms;
+DROP TABLE ivf;
+CREATE TABLE legacy (id INT) ENGINE=MEMORY;
+CREATE INDEX k USING HASH ON legacy(id) USING BTREE TYPE HASH;
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='legacy';
+INDEX_NAME	INDEX_TYPE
+k	HASH
+DROP INDEX k ON legacy;
+ALTER TABLE legacy ADD INDEX k USING HASH(id) TYPE HASH USING BTREE;
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='legacy';
+INDEX_NAME	INDEX_TYPE
+k	BTREE
+DROP TABLE legacy;
+CREATE TABLE legacy (id INT, INDEX k USING HASH(id) USING BTREE TYPE HASH)
+ENGINE=MEMORY;
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='legacy';
+INDEX_NAME	INDEX_TYPE
+k	HASH
+DROP TABLE legacy;
+CREATE TABLE vector_column (id INT PRIMARY KEY);
+ALTER TABLE vector_column ADD vector INT DEFAULT 7;
+ALTER TABLE vector_column DROP COLUMN vector;
+ALTER TABLE vector_column ADD COLUMN vector INT DEFAULT 9;
+ALTER TABLE vector_column DROP vector;
+ALTER TABLE vector_column ADD (vector INT DEFAULT 11);
+INSERT INTO vector_column(id) VALUES (1);
+SELECT vector FROM vector_column;
+vector
+11
+DROP TABLE vector_column;

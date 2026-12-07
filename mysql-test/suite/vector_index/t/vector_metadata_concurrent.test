@@ -1,0 +1,67 @@
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+CREATE TABLE metadata_build(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO metadata_build WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+
+--connect(builder,localhost,root,,test)
+SET DEBUG_SYNC='ivf_aux_table_before_training_metadata SIGNAL metadata_registered WAIT_FOR metadata_generate TIMEOUT 60';
+SET DEBUG_SYNC='ivf_aux_table_after_training_metadata SIGNAL metadata_generated WAIT_FOR metadata_train TIMEOUT 60';
+--send CREATE VECTOR INDEX vi ON metadata_build(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN)
+
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR metadata_registered TIMEOUT 60';
+# The index is already registered, although CREATE still owns the table MDL.
+# I_S must be able to inspect progress without waiting for that DDL or taking
+# a search/eviction latch. No generated list count exists yet.
+--let $assert_text=Published training metadata is readable before defaults are generated
+SELECT COUNT(*),MIN(status),MIN(state),MIN(dimension),MIN(num_leaves) INTO @metadata_count,@status,@state,@dimension,@leaves FROM information_schema.innodb_vector_indexes WHERE table_name='test.metadata_build' AND index_name='vi';
+let $assert_cond=
+ [SELECT @metadata_count] = 1 AND
+ "[SELECT @status]" = "Training" AND
+ "[SELECT @state]" = "INDEX_PENDING_TRAIN" AND
+ [SELECT @dimension] = 3 AND
+ [SELECT @leaves] = 0;
+--source include/assert.inc
+SET DEBUG_SYNC='now SIGNAL metadata_generate';
+SET DEBUG_SYNC='now WAIT_FOR metadata_generated TIMEOUT 60';
+# Generated defaults mutate the same configuration that I_S reads. The short
+# metadata lock must be released before expensive training starts.
+--let $assert_text=Generated list and probe counts are visible while CREATE is still in progress
+SELECT COUNT(*),MIN(status),MIN(state),MIN(num_leaves),MIN(num_leaves_to_search) INTO @metadata_count,@status,@state,@leaves,@probes FROM information_schema.innodb_vector_indexes WHERE table_name='test.metadata_build' AND index_name='vi';
+let $assert_cond=
+ [SELECT @metadata_count] = 1 AND
+ "[SELECT @status]" = "Training" AND
+ "[SELECT @state]" = "INDEX_PENDING_TRAIN" AND
+ [SELECT @leaves] > 0 AND
+ [SELECT @probes] > 0;
+--source include/assert.inc
+SET DEBUG_SYNC='now SIGNAL metadata_train';
+--connection builder
+--reap
+SET DEBUG_SYNC='RESET';
+--disconnect builder
+--connection default
+--let $assert_text=Completed training publishes ready metadata
+SELECT COUNT(*),MIN(status),MIN(state) INTO @metadata_count,@status,@state FROM information_schema.innodb_vector_indexes WHERE table_name='test.metadata_build' AND index_name='vi';
+let $assert_cond=
+ [SELECT @metadata_count] = 1 AND
+ "[SELECT @status]" = "Ready" AND
+ "[SELECT @state]" = "INDEX_READY_TO_USE";
+--source include/assert.inc
+
+# Names belong to the same metadata snapshot; registry readers do not acquire
+# the table's MDL and therefore need synchronization with these updates too.
+ALTER TABLE metadata_build RENAME INDEX vi TO vi_renamed;
+RENAME TABLE metadata_build TO metadata_renamed;
+--let $assert_text=Diagnostics reflect renamed table and index
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name="test.metadata_renamed" AND index_name="vi_renamed" AND status="Ready"] = 1;
+--source include/assert.inc
+DROP TABLE metadata_renamed;
+SET DEBUG_SYNC='RESET';
+--enable_result_log
+--enable_query_log
+--echo Training progress, generated defaults and renamed metadata remain readable.

@@ -1,0 +1,24 @@
+CREATE TABLE metadata_build(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO metadata_build WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+SET DEBUG_SYNC='ivf_aux_table_before_training_metadata SIGNAL metadata_registered WAIT_FOR metadata_generate TIMEOUT 60';
+SET DEBUG_SYNC='ivf_aux_table_after_training_metadata SIGNAL metadata_generated WAIT_FOR metadata_train TIMEOUT 60';
+CREATE VECTOR INDEX vi ON metadata_build(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SET DEBUG_SYNC='now WAIT_FOR metadata_registered TIMEOUT 60';
+SELECT COUNT(*),MIN(status),MIN(state),MIN(dimension),MIN(num_leaves) INTO @metadata_count,@status,@state,@dimension,@leaves FROM information_schema.innodb_vector_indexes WHERE table_name='test.metadata_build' AND index_name='vi';
+include/assert.inc [Published training metadata is readable before defaults are generated]
+SET DEBUG_SYNC='now SIGNAL metadata_generate';
+SET DEBUG_SYNC='now WAIT_FOR metadata_generated TIMEOUT 60';
+SELECT COUNT(*),MIN(status),MIN(state),MIN(num_leaves),MIN(num_leaves_to_search) INTO @metadata_count,@status,@state,@leaves,@probes FROM information_schema.innodb_vector_indexes WHERE table_name='test.metadata_build' AND index_name='vi';
+include/assert.inc [Generated list and probe counts are visible while CREATE is still in progress]
+SET DEBUG_SYNC='now SIGNAL metadata_train';
+SET DEBUG_SYNC='RESET';
+SELECT COUNT(*),MIN(status),MIN(state) INTO @metadata_count,@status,@state FROM information_schema.innodb_vector_indexes WHERE table_name='test.metadata_build' AND index_name='vi';
+include/assert.inc [Completed training publishes ready metadata]
+ALTER TABLE metadata_build RENAME INDEX vi TO vi_renamed;
+RENAME TABLE metadata_build TO metadata_renamed;
+include/assert.inc [Diagnostics reflect renamed table and index]
+DROP TABLE metadata_renamed;
+SET DEBUG_SYNC='RESET';
+Training progress, generated defaults and renamed metadata remain readable.

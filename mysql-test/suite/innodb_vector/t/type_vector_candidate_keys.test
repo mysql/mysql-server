@@ -1,0 +1,44 @@
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION cte_max_recursion_depth=2100;
+SET vector_search_probes=1,vector_search_max_neighbors=5000,
+    vector_search_max_expansion_postings=0;
+SET @q=TO_VECTOR('[1,2,3]');
+CREATE TABLE t_tab(
+  n INT NOT NULL, v VECTOR(3), s VARCHAR(96) COLLATE utf8mb4_bin NOT NULL,
+  tail VARCHAR(12) COLLATE utf8mb4_bin NOT NULL, PRIMARY KEY(s,n,tail)
+) ENGINE=InnoDB;
+INSERT INTO t_tab
+  WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+  SELECT i-1024,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',',MOD(i,31),']')),
+         IF(MOD(i,3)=0,'',CONCAT(REPEAT('x',MOD(i,90)),CHAR(0),'z')),
+         IF(MOD(i,2)=0,'',CONCAT('t',i)) FROM seq;
+CREATE VECTOR INDEX vi ON t_tab(v) USING IVF_AUX_TABLE(lists=1,encoding=SQ8);
+
+# Fetch every candidate, rather than asserting approximate top-K membership.
+# This tests borrowed keys with variable/empty fields, embedded zeroes, signed
+# integers, and PK field order different from table-column order.
+--let $name= t_tab
+eval EXPLAIN FORMAT=JSON INTO @plan SELECT n,s,tail FROM $name FORCE INDEX(vi)
+  WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY;
+--let $assert_text= Borrowed-key test must use the vector index
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+eval SELECT COUNT(*),SUM(n),BIT_XOR(CRC32(CONCAT(HEX(s),':',n,':',HEX(tail))))
+  INTO @expected_n,@expected_sum,@expected_hash FROM $name IGNORE INDEX(vi);
+--let $repeat= 3
+while ($repeat)
+{
+  eval SELECT COUNT(*),SUM(n),BIT_XOR(CRC32(CONCAT(HEX(s),':',n,':',HEX(tail))))
+    INTO @actual_n,@actual_sum,@actual_hash FROM
+    (SELECT n,s,tail FROM $name FORCE INDEX(vi) WHERE v IS NOT NULL
+     ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+  --let $assert_text= Every borrowed composite key must fetch its exact base row
+  --let $assert_cond= [SELECT @actual_n=@expected_n AND @actual_sum=@expected_sum AND @actual_hash=@expected_hash] = 1
+  --source include/assert.inc
+  --dec $repeat
+}
+DROP TABLE t_tab;
+--echo # IVF_AUX_TABLE repeatedly returns exact composite keys through borrowed tuples
+--enable_query_log

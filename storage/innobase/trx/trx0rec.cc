@@ -65,6 +65,46 @@ class Spatial_reference_system;
 
 /*=========== UNDO LOG RECORD CREATION AND DECODING ====================*/
 
+#ifdef UNIV_DEBUG
+/** Diagnostic for the undo-layout experiment. Emit only a successfully written
+record, including its framing bytes; the offline reader decodes the actual
+serialization rather than predicting it from the SQL operation. Disabled unless
+the connection enables undo_record_audit. Never used by production builds. */
+static void trx_undo_audit(const dict_index_t *index, const byte *begin,
+                           const byte *end) {
+  DBUG_EXECUTE_IF("undo_record_audit", {
+    const char *label = "unlabelled";
+    for (const char *candidate :
+         {"ua_insert", "ua_delete", "ua_same", "ua_move", "ua_unindexed",
+          "ua_indexed", "ua_pk", "ua_pk_case", "ua_to_null", "ua_from_null",
+          "ua_null_delete", "ua_reuse", "ua_noop", "ua_768"}) {
+      if (DBUG_EVALUATE_IF(candidate, true, false)) {
+        label = candidate;
+      }
+    }
+    std::string bytes;
+    constexpr char hex[] = "0123456789abcdef";
+    bytes.reserve(2 * (end - begin));
+    for (auto p = begin; p != end; ++p) {
+      bytes += hex[*p >> 4];
+      bytes += hex[*p & 15];
+    }
+    std::string columns;
+    for (ulint i = 0; i < index->n_fields; ++i) {
+      if (i) {
+        columns += ',';
+      }
+      columns += index->table->get_col_name(
+          dict_col_get_no(index->table, index->get_col(i)));
+    }
+    ib::info() << "UNDO_AUDIT case=" << label
+               << " table=" << index->table->name.m_name
+               << " unique=" << dict_index_get_n_unique(index)
+               << " columns=" << columns << " hex=" << bytes;
+  });
+}
+#endif
+
 /** Writes the mtr log entry of the inserted undo log record on the undo log
  page. */
 static inline void trx_undof_page_add_undo_rec_log(
@@ -421,7 +461,7 @@ static bool trx_undo_report_insert_virtual(page_t *undo_page,
 
     const dict_v_col_t *col = dict_table_get_nth_v_col(table, col_no);
 
-    if (col->m_col.ord_part) {
+    if (col->m_col.needs_ordering_undo) {
       /* make sure enough space to write the length */
       if (trx_undo_left(undo_page, *ptr) < 5) {
         return (false);
@@ -546,7 +586,11 @@ static ulint trx_undo_page_report_insert(
     }
   }
 
-  return (trx_undo_page_set_next_prev_and_add(undo_page, ptr, mtr));
+  const auto written = trx_undo_page_set_next_prev_and_add(undo_page, ptr, mtr);
+  if (written != 0) {
+    ut_d(trx_undo_audit(index, undo_page + written, ptr + 2));
+  }
+  return written;
 }
 
 /** Reads from an undo log record the general parameters.
@@ -1433,7 +1477,7 @@ static ulint trx_undo_page_report_modify(
 
         ptr = trx_undo_page_report_modify_ext(
             trx, index, ptr,
-            col->ord_part && !ignore_prefix &&
+            col->needs_ordering_undo && !ignore_prefix &&
                     flen < REC_ANTELOPE_MAX_INDEX_COL_LEN
                 ? ext_buf
                 : nullptr,
@@ -1544,6 +1588,12 @@ static ulint trx_undo_page_report_modify(
     for (col_no = 0; col_no < table->get_n_cols(); col_no++) {
       const dict_col_t *col = table->get_col(col_no);
 
+      DBUG_EXECUTE_IF("vector_no_ordering_undo", {
+        if ((col->prtype & DATA_MYSQL_TYPE_MASK) == MYSQL_TYPE_VECTOR) {
+          ut_a(!col->needs_ordering_undo &&
+               col->load_ordering_indexes().none());
+        }
+      });
       if ((col->ordering_index_mask() & affected_indexes).any()) {
         ulint pos;
         spatial_status_t spatial_status;
@@ -1631,7 +1681,7 @@ static ulint trx_undo_page_report_modify(
 
       const dict_v_col_t *col = dict_table_get_nth_v_col(table, col_no);
 
-      if (col->m_col.ord_part) {
+      if (col->m_col.needs_ordering_undo) {
         ulint pos = col_no;
         ulint max_v_log_len = dict_max_v_field_len_store_undo(table, pos);
 
@@ -1729,6 +1779,7 @@ static ulint trx_undo_page_report_modify(
   /* Write to the REDO log about this change in the UNDO log */
 
   trx_undof_page_add_undo_rec_log(undo_page, first_free, ptr - undo_page, mtr);
+  ut_d(trx_undo_audit(index, undo_page + first_free, ptr));
   return first_free;
 }
 
@@ -2099,7 +2150,8 @@ const byte *trx_undo_rec_get_partial_row(
       /* If the prefix of this column is indexed,
       ensure that enough prefix is stored in the
       undo log record. */
-      if (!ignore_prefix && col->ord_part && spatial_status != SPATIAL_ONLY) {
+      if (!ignore_prefix && col->needs_ordering_undo &&
+          spatial_status != SPATIAL_ONLY) {
         ut_a(dfield_get_len(dfield) >= BTR_EXTERN_FIELD_REF_SIZE);
         ut_a(dict_table_has_atomic_blobs(index->table) ||
              dfield_get_len(dfield) >=
@@ -2200,8 +2252,8 @@ dberr_t trx_undo_report_row_operation(
 
   /* Temporary tables do not go into INFORMATION_SCHEMA.TABLES,
   so do not bother adding it to the list of modified tables by
-  the transaction - this list is only used for maintaining
-  INFORMATION_SCHEMA.TABLES.UPDATE_TIME. */
+  the transaction. This list maintains INFORMATION_SCHEMA.TABLES.UPDATE_TIME
+  and lets vector scans identify permanent tables without own writes. */
   bool is_new_non_temp_table = false;
   if (!is_temp_table) {
     is_new_non_temp_table = trx->mod_tables.insert(index->table).second;

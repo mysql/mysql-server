@@ -4,6 +4,7 @@
 # Test script to test CHECK TABLE for tables with vector indexes.
 #############
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
 --source include/have_debug.inc
 
 # Test - 1: Happy path with no corruption

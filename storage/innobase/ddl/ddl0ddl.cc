@@ -37,7 +37,8 @@ Created 2020-11-01 by Sunny Bains. */
 #include "handler0alter.h"
 #include "lock0lock.h"
 #include "row0log.h"
-#include "vector0subtable.h"
+#include "vector0common.h"
+#include "vector0interface.h"
 
 /* Ignore posix_fadvise() on those platforms where it does not exist */
 #if defined _WIN32
@@ -206,6 +207,26 @@ dict_index_t *create_index(trx_t *trx, dict_table_t *table,
   ut_a(index);
 
   index->set_committed(index_def->m_rebuild);
+#ifndef UNIV_HOTBACKUP
+  /* Preserve vector identity before adding the prototype to the dictionary
+  cache. Cache insertion then maintains table->n_vector_indexes, and the DDL
+  builders can recognize and backfill the vector index. */
+  if (index_def->m_is_vector) {
+    index->type |= DICT_VECTOR;
+  }
+  if (index->is_vector()) {
+    /* SQL validated the DDL options before building this prototype. Bind its
+    owned implementation once, before cache insertion and backfill. */
+    if (!innobase_vector_create_instance(index, index_def->m_vector_metadata)) {
+      trx->error_state = innobase_vector_resolve_backend(
+                             index_def->m_vector_metadata.algorithm)
+                             ? DB_OUT_OF_MEMORY
+                             : DB_UNSUPPORTED;
+      dict_mem_index_free(index);
+      return nullptr;
+    }
+  }
+#endif
 
   bool has_new_v_col{};
 
@@ -249,6 +270,10 @@ dict_index_t *create_index(trx_t *trx, dict_table_t *table,
   ut_ad(index != nullptr);
 
   err = dict_create_index_tree_in_mem(index, trx);
+  if (err == DB_SUCCESS && index->is_vector() &&
+      !index->vector_index->prepare_build(trx)) {
+    err = trx->error_state == DB_SUCCESS ? DB_ERROR : trx->error_state;
+  }
 
   dict_sys_mutex_enter();
 
@@ -448,9 +473,6 @@ static void drop_secondary_indexes(trx_t *trx, dict_table_t *table) noexcept {
         fts_drop_index(table, index, trx, nullptr);
       }
 
-      if (index->type & DICT_VECTOR) {
-        ib_vector::drop_vector_index_sub_table(table, index, trx);
-      }
       switch (dict_index_get_online_status(index)) {
         case ONLINE_INDEX_CREATION:
           /* This state should only be possible when
@@ -496,6 +518,15 @@ void drop_indexes(trx_t *trx, dict_table_t *table, bool locked) noexcept {
 
   A concurrent purge will be prevented by dict_operation_lock. */
 
+  // Release backend preparation resources even if cache removal is deferred.
+  // Do not invoke the committed-index DROP contract during DDL rollback.
+  for (auto *index = table->first_index(); index; index = index->next()) {
+    if (!index->is_committed() && index->is_vector() &&
+        index->vector_index != nullptr) {
+      index->vector_index->abort_build();
+    }
+  }
+
   if (!locked && table->get_ref_count() > 1) {
     /* Mark the secondary indexes as aborted/offline. */
     mark_secondary_indexes(trx, table);
@@ -510,7 +541,10 @@ dberr_t Row::build(ddl::Context &ctx, mem_heap_t *heap) noexcept {
 
   /* Build a row based on the clustered index. */
 
-  auto col_table = ctx.m_vec_index_build ? ctx.m_old_table : ctx.m_new_table;
+  /* Auxiliary IVF backfill scans the base row, whose column layout differs
+  from the destination auxiliary table. */
+  const auto *col_table =
+      ctx.m_build_adapter ? ctx.m_old_table : ctx.m_new_table;
   m_ptr = row_build_w_add_vcol(ROW_COPY_POINTERS, index, m_rec, m_offsets,
                                col_table, m_add_cols, ctx.m_add_v,
                                ctx.m_col_map, &m_ext, heap);

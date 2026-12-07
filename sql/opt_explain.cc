@@ -863,12 +863,12 @@ bool Explain_setop_result::explain_table_name() {
     op_type = "<except";
   } else {
     if (order_list) {
-      if (query_block->select_limit != nullptr) {
+      if (query_block->has_limits()) {
         op_type = "<ordered/limited";
       } else {
         op_type = "<ordered";
       }
-    } else if (query_block->select_limit != nullptr) {
+    } else if (query_block->has_limits()) {
       op_type = "<limited";
     } else {
       op_type = "<ordered";
@@ -1551,6 +1551,11 @@ bool Explain_join::explain_id() {
 }
 
 bool Explain_join::explain_join_type() {
+  if (const AccessPath *scan = join->vector_access_path();
+      scan != nullptr && scan->index_distance_scan().table == table) {
+    fmt->entry()->col_join_type.set_const("index_distance_scan");
+    return false;
+  }
   const join_type j_t = type == JT_UNKNOWN ? JT_ALL : type;
   const char *str = join_type_str[j_t];
   if ((j_t == JT_EQ_REF || j_t == JT_REF || j_t == JT_REF_OR_NULL) &&
@@ -1571,6 +1576,10 @@ bool Explain_join::explain_join_type() {
 
 bool Explain_join::explain_key_and_len() {
   if (!tab) return false;
+  if (const AccessPath *scan = join->vector_access_path();
+      scan != nullptr && scan->index_distance_scan().table == table) {
+    return explain_key_and_len_index(scan->index_distance_scan().idx);
+  }
   if (tab->ref().key_parts)
     return explain_key_and_len_index(tab->ref().key, tab->ref().key_length,
                                      tab->ref().key_parts);

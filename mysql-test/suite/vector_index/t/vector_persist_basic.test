@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 #
 # vector_index.vector_persist_basic :
 # Test the persistence of vector index
@@ -14,9 +16,9 @@
 
 set global log_error_verbosity = 3;
 
-CREATE VECTOR INDEX l2_sq ON t1(j) DISTANCE_MEASURE=l2_squared NUM_LEAVES=5;
-CREATE VECTOR INDEX cos ON t2(j) DISTANCE_MEASURE=cosine NUM_LEAVES=20;
-CREATE VECTOR INDEX dot ON t3(j) DISTANCE_MEASURE=dot_product NUM_LEAVES=50;
+CREATE VECTOR INDEX l2_sq ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=5);
+CREATE VECTOR INDEX cos ON t2(j) USING IVF_AUX_TABLE(distance=COSINE,lists=20);
+CREATE VECTOR INDEX dot ON t3(j) USING IVF_AUX_TABLE(distance=DOT,lists=50);
 
 --sorted_result
 select * from information_schema.innodb_vector_indexes;

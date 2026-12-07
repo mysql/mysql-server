@@ -1,0 +1,70 @@
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET SESSION innodb_parallel_read_threads=1,innodb_ddl_threads=1;
+CREATE TABLE cache_cancel(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO cache_cancel WITH RECURSIVE seq(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+  SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi_cache_cancel ON cache_cancel(v)
+  USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+
+--connect(victim,localhost,root,,test)
+SET SESSION innodb_parallel_read_threads=1;
+SET vector_search_parallel=OFF,vector_search_probes=1,
+    vector_search_max_neighbors=500,vector_search_max_expansion_postings=1000000;
+SET @q=TO_VECTOR('[0,0,0]');
+--let $victim_id=`SELECT CONNECTION_ID()`
+EXPLAIN FORMAT=JSON INTO @plan
+  SELECT id FROM cache_cancel FORCE INDEX(vi_cache_cancel)
+  WHERE id=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text=The cached-candidate cancellation fixture uses ANN
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+--source include/assert.inc
+--let $assert_escape=0
+
+# This hook is above the vector engine: it is reached only after a candidate
+# has been obtained from the completed group's collector, before looking up
+# its base row. The collector still owns the other cached candidates. Kill
+# here to exercise unwinding with that storage live, rather than cancellation
+# while a posting scan is still building it.
+# This is a cleanup/interruptibility regression test, not proof that one
+# particular cancellation check (or clustered lookup path) handles the kill.
+SET DEBUG_SYNC='innodb_vector_before_clustered_lookup SIGNAL cache_ready WAIT_FOR cache_continue TIMEOUT 30';
+--send SELECT id FROM cache_cancel FORCE INDEX(vi_cache_cancel) WHERE id=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY
+
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR cache_ready TIMEOUT 30';
+--replace_result $victim_id <connection_id>
+eval KILL QUERY $victim_id;
+SET DEBUG_SYNC='now SIGNAL cache_continue';
+--connection victim
+--error ER_QUERY_INTERRUPTED
+--reap
+SET DEBUG_SYNC='RESET';
+
+# Leave the interrupted connection open. Check DDL before reusing its cursor
+# so that a fresh initialization cannot hide a leaked model/table reference.
+--connection default
+SET SESSION lock_wait_timeout=5;
+DROP INDEX vi_cache_cancel ON cache_cancel;
+CREATE VECTOR INDEX vi_cache_cancel ON cache_cancel(v)
+  USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+
+--connection victim
+SET @found=NULL;
+SELECT id INTO @found FROM cache_cancel FORCE INDEX(vi_cache_cancel)
+  WHERE id=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text=The interrupted connection can drain a fresh candidate cache
+let $assert_cond=
+  [SELECT @found] = 400;
+--source include/assert.inc
+--disconnect victim
+--connection default
+DROP TABLE cache_cancel;
+SET SESSION lock_wait_timeout=DEFAULT;
+SET DEBUG_SYNC='RESET';
+--echo Cached candidate cancellation permits DDL and cursor reuse.

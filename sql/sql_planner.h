@@ -80,9 +80,12 @@ class Optimize_table_order {
     Entry point to table join order optimization.
     For further description, see class header and private function headers.
 
+    @param ann_driver If non-null, fix the first access to this ANN scan and
+                      cost a streaming join alternative; inner order/access
+                      selection still uses the ordinary search.
     @return false if successful, true if error
   */
-  bool choose_table_order();
+  bool choose_table_order(const AccessPath *ann_driver = nullptr);
 
   void recalculate_lateral_deps(uint first_tab_no);
 
@@ -138,6 +141,11 @@ class Optimize_table_order {
 
   /// Set true when we have decided to return with a "good enough" plan.
   bool use_best_so_far{false};
+
+  // A separately costed ANN alternative fixes only the driving access. The
+  // normal join search still chooses the order and access of the inner tables.
+  // Its joins must stream so the survivor LIMIT can stop candidate production.
+  const AccessPath *m_ann_driver{nullptr};
 
   inline Key_use *find_best_ref(const JOIN_TAB *tab,
                                 const table_map remaining_tables,

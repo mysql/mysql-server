@@ -1,0 +1,25 @@
+SET SESSION innodb_parallel_read_threads=1;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=4;
+SET SESSION vector_search_max_neighbors=100;
+SET SESSION vector_search_max_expansion_postings=0;
+CREATE TABLE reader_final (id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO reader_final WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON reader_final(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET @q=TO_VECTOR('[10,10,1]');
+SET SESSION debug='+d,parallel_reader_final_page_callback_oom';
+SELECT id FROM reader_final FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,parallel_reader_final_page_callback_oom';
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_final FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+DROP TABLE reader_final;
+Final-page callback errors reach both the scan and reader error states

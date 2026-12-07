@@ -1075,6 +1075,17 @@ static monitor_info_t innodb_counter_info[] = {
     {"index_page_discards", "index", "Number of index pages discarded",
      MONITOR_NONE, MONITOR_DEFAULT_START, MONITOR_INDEX_DISCARD},
 
+    {"index_vector_long_chain_operations", "index",
+     "Completed vector locator operations examining more than two chain pages",
+     MONITOR_DEFAULT_ON, MONITOR_DEFAULT_START,
+     MONITOR_INDEX_VECTOR_LONG_CHAIN},
+
+    {"index_vector_split_density_limited", "index",
+     "Long-chain vector locator operations observed at a hash round boundary "
+     "where the density ceiling prevents discretionary splitting",
+     MONITOR_DEFAULT_ON, MONITOR_DEFAULT_START,
+     MONITOR_INDEX_VECTOR_SPLIT_DENSITY_LIMITED},
+
     /* ========== Counters for Adaptive Hash Index ========== */
     {"module_adaptive_hash", "adaptive_hash_index", "Adaptive Hash Index",
      MONITOR_MODULE, MONITOR_DEFAULT_START, MONITOR_MODULE_ADAPTIVE_HASH},

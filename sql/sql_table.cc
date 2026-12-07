@@ -446,7 +446,6 @@ handlerton *get_viable_handlerton_for_create(THD *thd, const char *table_name,
            : nullptr});
 }
 
-static bool check_if_vector_key_exists(KEY *start, KEY *end);
 static bool check_if_keyname_exists(const char *name, KEY *start, KEY *end);
 static const char *make_unique_key_name(const char *field_name, KEY *start,
                                         KEY *end);
@@ -464,7 +463,8 @@ const dd::Index *find_fk_parent_key(THD *thd, handlerton *hton,
 static int copy_data_between_tables(
     THD *thd, PSI_stage_progress *psi, TABLE *from, TABLE *to,
     List<Create_field> &create, ha_rows *copied, ha_rows *deleted,
-    Alter_info::enum_enable_or_disable keys_onoff, Alter_table_ctx *alter_ctx);
+    Alter_info::enum_enable_or_disable keys_onoff, Alter_table_ctx *alter_ctx,
+    dd::Table *destination_def);
 
 static bool prepare_blob_field(THD *thd, Create_field *sql_field,
                                bool convert_character_set);
@@ -4470,6 +4470,12 @@ static bool check_duplicate_key(THD *thd, const char *error_schema_name,
       continue;
     }
 
+    // Equal backend and column do not imply equal vector indexes: their
+    // normalized construction options also determine the search structure.
+    if ((key->flags & HA_VECTOR) && key->vector_options != k->vector_options) {
+      continue;
+    }
+
     /*
       Keys 'key' and 'k' might be identical.
       Check that the keys have identical columns in the same order.
@@ -4993,13 +4999,13 @@ static bool count_keys(const Mem_root_array<Key_spec *> &key_list,
         'generated', and a generated key is a prefix of the other key.
         Then we do not need the generated shorter key.
 
-        KEYTYPE_SPATIAL and KEYTYPE_FULLTEXT cannot be used as
+        KEYTYPE_SPATIAL, KEYTYPE_FULLTEXT and KEYTYPE_VECTOR cannot be used as
         supporting keys for foreign key constraints even if the
         generated key is prefix of such a key.
       */
       if ((key2->type != KEYTYPE_FOREIGN && key->type != KEYTYPE_FOREIGN &&
            key2->type != KEYTYPE_SPATIAL && key2->type != KEYTYPE_FULLTEXT &&
-           !redundant_keys->at(key2_counter) &&
+           key2->type != KEYTYPE_VECTOR && !redundant_keys->at(key2_counter) &&
            !foreign_key_prefix(key, key2))) {
         /* TODO: issue warning message */
         /* mark that the generated key should be ignored */
@@ -5050,6 +5056,27 @@ static bool count_keys(const Mem_root_array<Key_spec *> &key_list,
     }
   }
   return false;
+}
+
+static bool prepare_vector_index_info(THD *thd, const Key_spec *key,
+                                      KEY *key_info, const handler *file) {
+  if (key->type != KEYTYPE_VECTOR) return false;
+
+  const auto algorithm = key->key_create_info.algorithm;
+  if (algorithm != HA_KEY_ALG_IVF_AUX_TABLE ||
+      !file->is_index_algorithm_supported(algorithm)) {
+    my_error(ER_ILLEGAL_HA_CREATE_OPTION, MYF(0),
+             ha_resolve_storage_engine_name(file->ht),
+             "vector index algorithm");
+    return true;
+  }
+
+  assert(key->columns.size() == 1);
+
+  key_info->flags |= HA_VECTOR;
+  key_info->algorithm = algorithm;
+  return file->validate_vector_index_options(thd, key->key_create_info,
+                                             key_info);
 }
 
 static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
@@ -5107,8 +5134,6 @@ static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
           ER_SPATIAL_FUNCTIONAL_INDEX);
     } else if (key->type == KEYTYPE_VECTOR) {
       errmsg = "Vector index on virtual generated column";
-      functional_index_error_handler.force_error_code(
-          ER_VECTOR_FEATURE_UNSUPPORTED);
     } else if (key->type == KEYTYPE_PRIMARY) {
       errmsg = "Defining a virtual generated column as primary key";
       functional_index_error_handler.force_error_code(
@@ -5138,8 +5163,15 @@ static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
     return true;
   }
 
-  // VECTOR columns cannot be used as non-Cloud SQL vector keys
-  if (sql_field->sql_type == MYSQL_TYPE_VECTOR && key->type != KEYTYPE_VECTOR) {
+  if (key->type == KEYTYPE_VECTOR) {
+    assert(!column->is_explicit());
+    assert(column->get_prefix_length() == 0);
+    if (sql_field->sql_type != MYSQL_TYPE_VECTOR) {
+      my_error(ER_WRONG_KEY_COLUMN, MYF(0), column->get_field_name());
+      return true;
+    }
+  } else if (sql_field->sql_type == MYSQL_TYPE_VECTOR) {
+    // VECTOR columns can only be indexed by vector indexes.
     my_error(ER_NON_SCALAR_USED_AS_KEY, MYF(0), column->get_field_name());
     return true;
   }
@@ -5149,11 +5181,6 @@ static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
       (*auto_increment)--;  // Field is used
   }
 
-  // Vector indexes can be used only on vector columns.
-  if (key->type == KEYTYPE_VECTOR && !sql_field->is_vector_col()) {
-    my_error(ER_BAD_VECTOR_INDEX_COLUMN, MYF(0), column->get_field_name());
-    return true;
-  }
   /*
     Check for duplicate columns.
   */
@@ -5215,7 +5242,6 @@ static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
       case MYSQL_TYPE_STRING:
       case MYSQL_TYPE_VARCHAR:
       case MYSQL_TYPE_ENUM:
-      case MYSQL_TYPE_VECTOR:
       case MYSQL_TYPE_SET:
         column_length =
             column->get_prefix_length() * sql_field->charset->mbmaxlen;
@@ -5428,10 +5454,8 @@ static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
     return true;
   }
 
-  // Skip key length check for VECTOR key type, similar to FULLTEXT key type.
-  if (key->type != KEYTYPE_VECTOR &&
-      key_part_length > file->max_key_part_length(create_info) &&
-      key->type != KEYTYPE_FULLTEXT) {
+  if (key_part_length > file->max_key_part_length(create_info) &&
+      key->type != KEYTYPE_FULLTEXT && key->type != KEYTYPE_VECTOR) {
     key_part_length = file->max_key_part_length(create_info);
     if (key->type == KEYTYPE_MULTIPLE) {
       /* not a critical problem */
@@ -5451,7 +5475,7 @@ static bool prepare_key_column(THD *thd, HA_CREATE_INFO *create_info,
                sql_field->field->table->s->table_name.str, key->name.str,
                key_part_length);
       return true;
-    } else if (key->type != KEYTYPE_VECTOR) {
+    } else {
       if (!is_json_pk_on_external_table(file->ht->flags, key->type,
                                         sql_field->sql_type)) {
         my_error(ER_TOO_LONG_KEY, MYF(0), key_part_length);
@@ -5794,8 +5818,8 @@ static bool prepare_self_ref_fk_parent_key(
   auto fk_columns_lambda = [fk](uint i) { return fk->fk_key_part[i].str; };
   for (const KEY *key = key_info_buffer; key < key_info_buffer + key_count;
        key++) {
-    // We can't use FULLTEXT or SPATIAL indexes.
-    if (key->flags & (HA_FULLTEXT | HA_SPATIAL)) continue;
+    // We can't use FULLTEXT, SPATIAL or VECTOR indexes.
+    if (key->flags & (HA_FULLTEXT | HA_SPATIAL | HA_VECTOR)) continue;
 
     if (hton->foreign_keys_flags &
         HTON_FKS_NEED_DIFFERENT_PARENT_AND_SUPPORTING_KEYS) {
@@ -5997,8 +6021,8 @@ static const KEY *find_fk_supporting_key(handlerton *hton,
 
   for (const KEY *key = key_info_buffer; key < key_info_buffer + key_count;
        key++) {
-    // We can't use FULLTEXT or SPATIAL indexes.
-    if (key->flags & (HA_FULLTEXT | HA_SPATIAL)) continue;
+    // We can't use FULLTEXT, SPATIAL or VECTOR indexes.
+    if (key->flags & (HA_FULLTEXT | HA_SPATIAL | HA_VECTOR)) continue;
 
     if (key->algorithm == HA_KEY_ALG_HASH) {
       if (hton->foreign_keys_flags & HTON_FKS_WITH_SUPPORTING_HASH_KEYS) {
@@ -6509,9 +6533,10 @@ const dd::Index *find_fk_parent_key(THD *thd, handlerton *hton,
   }
 
   for (const dd::Index *idx : parent_table_def->indexes()) {
-    // We can't use FULLTEXT or SPATIAL indexes.
+    // These indexes cannot enforce a foreign-key relationship.
     if (idx->type() == dd::Index::IT_FULLTEXT ||
-        idx->type() == dd::Index::IT_SPATIAL)
+        idx->type() == dd::Index::IT_SPATIAL ||
+        idx->type() == dd::Index::IT_VECTOR)
       continue;
 
     if (hton->foreign_keys_flags &
@@ -6593,9 +6618,10 @@ static const dd::Index *find_fk_supporting_key(handlerton *hton,
   };
 
   for (const dd::Index *idx : table_def->indexes()) {
-    // We can't use FULLTEXT or SPATIAL indexes.
+    // These indexes cannot enforce a foreign-key relationship.
     if (idx->type() == dd::Index::IT_FULLTEXT ||
-        idx->type() == dd::Index::IT_SPATIAL)
+        idx->type() == dd::Index::IT_SPATIAL ||
+        idx->type() == dd::Index::IT_VECTOR)
       continue;
 
     // We also can't use hidden indexes.
@@ -7550,48 +7576,12 @@ static bool prepare_preexisting_foreign_key(
   return false;
 }
 
-/**
- * Helper method used by prepare_key() to check if a table with
- * cloudsql vector column can be created or altered.
- * Steps:
- * 1. Iterate through the PK columns from primary_key_spec
- *  2. Identify the Create_field object for the primary key column, we use field
- *    name comparison
- * 3. Check if the field type is NOT valid for cloudsql vector.
- */
-bool is_pk_valid_for_vector_index(List<Create_field> *create_list,
-                                       const Key_spec *primary_key_spec,
-                                       uint *primary_key_length) {
-  *primary_key_length = 0;
-  List_iterator<Create_field> it(*create_list);
-  for (const Key_part_spec *column : primary_key_spec->columns) {
-    Create_field *sql_field;
-    it.rewind();
-    while ((sql_field = it++)) {
-      const enum_field_types field_type = sql_field->sql_type;
-      /* Compare column names */
-      if (!my_strcasecmp(system_charset_info, sql_field->field_name,
-                         column->get_field_name())) {
-        /* Check if valid PK type for cloudsqlvector */
-        if (!is_pk_type_valid_for_csql_vector(field_type, sql_field->charset,
-                                                sql_field->flags)) {
-          return false;
-        }
-        *primary_key_length += sql_field->key_length();
-        break;
-      }
-    }
-  }
-  return true;
-}
-
 static bool prepare_key(
     THD *thd, const char *error_schema_name, const char *error_table_name,
     HA_CREATE_INFO *create_info, List<Create_field> *create_list,
     const Key_spec *key, KEY **key_info_buffer, KEY *key_info,
     KEY_PART_INFO **key_part_info, Mem_root_array<const KEY *> &keys_to_check,
-    uint key_number, const handler *file, int *auto_increment, bool primary_key,
-    bool is_partitioned, const Key_spec *primary_key_spec) {
+    uint key_number, const handler *file, int *auto_increment) {
   DBUG_TRACE;
   assert(create_list);
   assert(key_info->flags == 0);  // No flags should be set yet
@@ -7618,19 +7608,6 @@ static bool prepare_key(
     return true;
   }
 
-  if (key->key_create_info.algorithm == HA_KEY_ALG_KMEANS &&
-      key->type != KEYTYPE_VECTOR) {
-        my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0),
-                 "TREE algorithm is only supported for VECTOR keys.");
-    return true;
-  }
-  if (key->type == KEYTYPE_VECTOR &&
-      key->key_create_info.m_distance_measure ==
-          distance_measure::DISTANCE_MEASURE_UNSPECIFIED) {
-    my_error(ER_VECTOR_INDEX_OPERATION_ERROR, MYF(0), "Create Index",
-             "Distance measure must be specified for VECTOR keys.");
-    return true;
-  }
   /* Create the key name based on the first column (if not given) */
   if (key->type == KEYTYPE_PRIMARY)
     key_info->name = primary_key_name;
@@ -7661,83 +7638,6 @@ static bool prepare_key(
   if (!key_info->name || check_column_name(to_lex_cstring(key_info->name))) {
     my_error(ER_WRONG_NAME_FOR_INDEX, MYF(0), key_info->name);
     return true;
-  }
-
-  if (key->type == KEYTYPE_VECTOR) {
-    if (check_if_vector_key_exists(*key_info_buffer, key_info)) {
-      my_error(ER_VECTOR_INDEX_OPERATION_ERROR, MYF(0), "create Index",
-              "Vector key on the table already exists.");
-      return true;
-    }
-    int vector_columns = 0;
-    for (Create_field &it : *create_list) {
-      if (it.is_vector_col()) vector_columns++;
-    }
-    /* Vector indexes are not supported on tables with multiple vector columns */
-    if (vector_columns > 1) {
-      my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0), "vector indexes on tables with multiple vector columns");
-      return true;
-    }
-    /* Vector indexes are not supported on non innodb tables */
-    if (create_info->db_type->db_type != DB_TYPE_INNODB) {
-      my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0), "vector indexes on non innodb tables");
-      return true;
-    }
-    /* Vector indexes are not supported with temporary tables */
-    if (create_info->options & HA_LEX_CREATE_TMP_TABLE) {
-      my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0), "vector indexes on temporary tables");
-      return true;
-    }
-    /* Tables with vector indexes, but without PK are not supported */
-    if (!primary_key) {
-      my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0), "vector indexes without primary key");
-      return true;
-    }
-    /* Vector indexes are not supported with partitioned tables */
-    if (is_partitioned) {
-      my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0), "vector indexes with partitioned tables");
-      return true;
-    }
-
-    /* Vector columns are not supported with unsupported primary key datatype */
-    uint primary_key_length = 0;
-    bool is_primary_key_type_supported = true;
-    if (primary_key_spec) {
-      is_primary_key_type_supported =
-          is_pk_valid_for_vector_index(
-              create_list, primary_key_spec, &primary_key_length);
-    }
-    if (!is_primary_key_type_supported) {
-      my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0),
-               "Vector column specified with unsupported primary key datatype");
-      return true;
-    } else if (primary_key_length > VECTOR_MAX_ALLOWED_PRIMARY_KEY_LENGTH) {
-      std::stringstream ss;
-      ss << "Vector column specified with unsupported primary key length: "
-         << primary_key_length;
-      my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0), ss.str().c_str());
-      return true;
-    }
-    /* Vector columns are not supported with row type non dynamic or
-       default (default is dynamic in 8.0.36+ cases) */
-    if (create_info->row_type != ROW_TYPE_DYNAMIC &&
-        create_info->row_type != ROW_TYPE_DEFAULT) {
-      my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0),
-               "Vector column is not supported with row type non dynamic");
-      return true;
-    }
-    /* Vector columns are not supported if tablespace is not file per table */
-    Tablespace_type tt;
-    if (create_info->db_type &&
-        !create_info->db_type->get_tablespace_type_by_name(
-            create_info->tablespace, &tt)) {
-      if (tt != Tablespace_type::SPACE_TYPE_IMPLICIT) {
-        my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0),
-                 "Vector column is not supported when tablespace is not "
-                 "file per table");
-        return true;
-      }
-    }
   }
 
   key_info->comment.length = key->key_create_info.comment.length;
@@ -7773,6 +7673,7 @@ static bool prepare_key(
 #endif /* NDEBUG */
   switch (key->type) {
     case KEYTYPE_MULTIPLE:
+    case KEYTYPE_VECTOR:
       break;
     case KEYTYPE_FULLTEXT:
       if (!(file->ha_table_flags() & HA_CAN_FULLTEXT)) {
@@ -7801,15 +7702,15 @@ static bool prepare_key(
     case KEYTYPE_UNIQUE:
       key_info->flags |= HA_NOSAME;
       break;
-    case KEYTYPE_VECTOR:
-      key_info->flags |= HA_VECTOR;
-      break;
     default:
       assert(false);
       return true;
   }
   // Verify that no bits set before switch have been cleared.
   assert((key_info->flags & flags_before_switch) == flags_before_switch);
+
+  if (prepare_vector_index_info(thd, key, key_info, file)) return true;
+
   if (key->generated) key_info->flags |= HA_GENERATED_KEY;
 
   key_info->algorithm = key->key_create_info.algorithm;
@@ -7819,9 +7720,6 @@ static bool prepare_key(
   key_info->usable_key_parts = key_number;
   key_info->is_algorithm_explicit = false;
   key_info->is_visible = key->key_create_info.is_visible;
-  key_info->distance_measure = key->key_create_info.m_distance_measure;
-  key_info->quantizer = key->key_create_info.m_quantizer_option;
-  key_info->m_num_partitions = key->key_create_info.m_num_partitions;
 
   /*
     Make SPATIAL to be RTREE by default
@@ -7831,23 +7729,17 @@ static bool prepare_key(
     checking for proper key parts number:
   */
 
-  if (key_info->flags & HA_SPATIAL) {
+  if (key_info->flags & HA_VECTOR) {
+    // USING selects a concrete backend, including when ALTER reconstructs
+    // the definition from DD. Preserve that selection and its provenance.
+    key_info->is_algorithm_explicit =
+        key->key_create_info.is_algorithm_explicit;
+  } else if (key_info->flags & HA_SPATIAL) {
     assert(!key->key_create_info.is_algorithm_explicit);
     key_info->algorithm = HA_KEY_ALG_RTREE;
   } else if (key_info->flags & HA_FULLTEXT) {
     assert(!key->key_create_info.is_algorithm_explicit);
     key_info->algorithm = HA_KEY_ALG_FULLTEXT;
-  } else if (key_info->flags & HA_VECTOR) {
-    if (!key->key_create_info.is_algorithm_explicit) {
-       key_info->algorithm = HA_KEY_ALG_KMEANS;
-    } else {
-       if (key->key_create_info.algorithm != HA_KEY_ALG_KMEANS) {
-        my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0),
-                 "Only TREE algorithm is supported for VECTOR keys.");
-        return true;
-       }
-       key_info->algorithm = key->key_create_info.algorithm;
-    }
   } else {
     if (key->key_create_info.is_algorithm_explicit) {
       if (key->key_create_info.algorithm != HA_KEY_ALG_RTREE) {
@@ -7913,12 +7805,8 @@ static bool prepare_key(
   }
   key_info->actual_flags = key_info->flags;
 
-  /*
-    Skip kip key part length check for VECTOR key type, similar to FULLTEXT.
-  */
-  if (key->type != KEYTYPE_VECTOR &&
-      key_info->key_length > file->max_key_length() &&
-      key->type != KEYTYPE_FULLTEXT) {
+  if (key_info->key_length > file->max_key_length() &&
+      key->type != KEYTYPE_FULLTEXT && !(key_info->flags & HA_VECTOR)) {
     my_error(ER_TOO_LONG_KEY, MYF(0), file->max_key_length());
     if (thd->is_error())  // May be silenced - see Bug#20629014
       return true;
@@ -8699,7 +8587,6 @@ bool mysql_prepare_create_table(
 
   uint key_number = 0;
   bool primary_key = false;
-  const Key_spec *primary_key_spec = nullptr;
 
   // First prepare non-foreign keys so that they are ready when
   // we prepare foreign keys.
@@ -8713,7 +8600,6 @@ bool mysql_prepare_create_table(
         my_error(ER_MULTIPLE_PRI_KEY, MYF(0));
         return true;
       }
-      primary_key_spec = key;
       primary_key = true;
     }
 
@@ -8721,7 +8607,7 @@ bool mysql_prepare_create_table(
       if (prepare_key(thd, error_schema_name, error_table_name, create_info,
                       &alter_info->create_list, key, key_info_buffer, key_info,
                       &key_part_info, keys_to_check, key_number, file,
-                      &auto_increment, primary_key, is_partitioned, primary_key_spec))
+                      &auto_increment))
         return true;
       key_info++;
       key_number++;
@@ -11282,11 +11168,12 @@ bool mysql_create_table(THD *thd, Table_ref *create_table,
           result = store_create_info(thd, create_table, &query, create_info,
                                      true /* show_database */,
                                      false /* SHOW CREATE TABLE */);
-          assert(result == 0);  // store_create_info() always return 0
-
-          // Write generated CREATE TABLE statement to binlog.
-          result =
-              write_bin_log(thd, true, query.ptr(), query.length(), is_trans);
+          // A failed serialization can leave a partial CREATE statement. Do
+          // not binlog it or overwrite its error; still close the opened table
+          // below before the normal DDL rollback handles the failure.
+          if (!result)
+            result =
+                write_bin_log(thd, true, query.ptr(), query.length(), is_trans);
 
           /*
             Handle TABLE instance created for the non-temporary table here to
@@ -11432,16 +11319,6 @@ bool mysql_create_table(THD *thd, Table_ref *create_table,
 
 end:
   return result;
-}
-
-/*
-** Check if vector index already exists
-**/
-
-static bool check_if_vector_key_exists(KEY *start, KEY *end) {
-  for (KEY *key = start; key != end; key++)
-    if (key->flags & HA_VECTOR) return true;
-  return false;
 }
 
 /*
@@ -12225,11 +12102,9 @@ bool mysql_create_like_table(THD *thd, Table_ref *table, Table_ref *src_table,
           create_info->used_fields |= HA_CREATE_USED_ENGINE;
           create_info->used_fields |= HA_CREATE_USED_EXPLICIT_ENGINE;
 
-          const bool result [[maybe_unused]] = store_create_info(
-              thd, table, &query, create_info, true /* show_database */,
-              false /* SHOW CREATE TABLE */);
-
-          assert(result == 0);  // store_create_info() always return 0
+          const bool result = store_create_info(thd, table, &query, create_info,
+                                                true /* show_database */,
+                                                false /* SHOW CREATE TABLE */);
 
           if (new_table) {
             assert(thd->open_tables == table->table);
@@ -12242,7 +12117,10 @@ bool mysql_create_like_table(THD *thd, Table_ref *table, Table_ref *src_table,
             table->table = nullptr;
           }
 
-          if (write_bin_log(thd, true, query.ptr(), query.length(), is_trans))
+          // Close the newly opened table even if serialization failed, then
+          // roll back without logging the incomplete CREATE statement.
+          if (result ||
+              write_bin_log(thd, true, query.ptr(), query.length(), is_trans))
             goto err;
         }
         // clang-format off
@@ -13043,6 +12921,13 @@ static bool has_index_def_changed(Alter_inplace_info *ha_alter_info,
       (table_key->user_defined_key_parts != new_key->user_defined_key_parts))
     return true;
 
+  // A same-name DROP + ADD can keep the algorithm and columns while changing
+  // vector construction options. Such a change needs a new index, not the
+  // no-op ALTER path or a metadata-only update of the existing index.
+  if ((table_key->flags & HA_VECTOR) &&
+      table_key->vector_options != new_key->vector_options)
+    return true;
+
   /*
     If an index comment is added/dropped/changed, then mark it for a
     fast/INPLACE alteration.
@@ -13747,8 +13632,6 @@ static bool fill_alter_inplace_info(THD *thd, TABLE *table,
     } else {
       if (new_key->flags & HA_SPATIAL) {
         ha_alter_info->handler_flags |= Alter_inplace_info::ADD_SPATIAL_INDEX;
-      } else if (new_key->flags & HA_VECTOR) {
-        ha_alter_info->handler_flags |= Alter_inplace_info::ADD_VECTOR_INDEX;
       } else {
         ha_alter_info->handler_flags |= Alter_inplace_info::ADD_INDEX;
       }
@@ -14045,6 +13928,13 @@ bool mysql_compare_tables(THD *thd, TABLE *table, Alter_info *alter_info,
         ((table_key->flags & HA_KEYFLAG_MASK) !=
          (new_key->flags & HA_KEYFLAG_MASK)) ||
         (table_key->user_defined_key_parts != new_key->user_defined_key_parts))
+      return false;
+
+    // EXCHANGE PARTITION swaps physical indexes without rebuilding them. Their
+    // vector options must match too, or the receiving table would describe the
+    // swapped index with the wrong metric, encoding or number of lists.
+    if ((table_key->flags & HA_VECTOR) &&
+        table_key->vector_options != new_key->vector_options)
       return false;
 
     /* Check that the key parts remain compatible. */
@@ -16328,7 +16218,11 @@ bool prepare_fields_and_keys(THD *thd, const dd::Table *src_table, TABLE *table,
         index_column_dropped = true;
         continue;  // Field is removed
       }
-      uint key_part_length = key_part->length;
+      // A vector key always covers the whole column. Reconstruct it without a
+      // prefix even when DROP COLUMN + ADD COLUMN kept its name: in that case
+      // cfield->field is null, so the old-field adjustments below do not run.
+      uint key_part_length =
+          (key_info->flags & HA_VECTOR) ? 0 : key_part->length;
       if (cfield->field)  // Not new field
       {
         /*
@@ -16376,6 +16270,7 @@ bool prepare_fields_and_keys(THD *thd, const dd::Table *src_table, TABLE *table,
           key_part->key_part_flag & HA_REVERSE_SORT
               ? ORDER_DESC
               : ((key_part->field->type() == MYSQL_TYPE_GEOMETRY ||
+                  key_part->field->type() == MYSQL_TYPE_VECTOR ||
                   key_part->field->is_array())
                      ? ORDER_NOT_RELEVANT
                      : ORDER_ASC);
@@ -16430,7 +16325,7 @@ bool prepare_fields_and_keys(THD *thd, const dd::Table *src_table, TABLE *table,
         else
           ++it;
 
-      if (key_info->is_algorithm_explicit) {
+      if (key_info->is_algorithm_explicit || (key_info->flags & HA_VECTOR)) {
         key_create_info.algorithm = key_info->algorithm;
         key_create_info.is_algorithm_explicit = true;
       } else {
@@ -16452,6 +16347,9 @@ bool prepare_fields_and_keys(THD *thd, const dd::Table *src_table, TABLE *table,
         key_create_info.parser_name = *plugin_name(key_info->parser);
       if (key_info->flags & HA_USES_COMMENT)
         key_create_info.comment = key_info->comment;
+      if (key_info->flags & HA_VECTOR) {
+        key_create_info.vector_options = key_info->vector_options;
+      }
 
       if (key_info->engine_attribute.str != nullptr)
         key_create_info.m_engine_attribute = key_info->engine_attribute;
@@ -16473,7 +16371,9 @@ bool prepare_fields_and_keys(THD *thd, const dd::Table *src_table, TABLE *table,
         }
       }
 
-      if (key_info->flags & HA_SPATIAL)
+      if (key_info->flags & HA_VECTOR)
+        key_type = KEYTYPE_VECTOR;
+      else if (key_info->flags & HA_SPATIAL)
         key_type = KEYTYPE_SPATIAL;
       else if (key_info->flags & HA_NOSAME) {
         if (!my_strcasecmp(system_charset_info, key_name, primary_key_name))
@@ -16482,12 +16382,6 @@ bool prepare_fields_and_keys(THD *thd, const dd::Table *src_table, TABLE *table,
           key_type = KEYTYPE_UNIQUE;
       } else if (key_info->flags & HA_FULLTEXT)
         key_type = KEYTYPE_FULLTEXT;
-      else if (key_info->flags & HA_VECTOR) {
-        key_type = KEYTYPE_VECTOR;
-        key_create_info.m_distance_measure = key_info->distance_measure;
-        key_create_info.m_quantizer_option = key_info->quantizer;
-        key_create_info.m_num_partitions = key_info->m_num_partitions;
-      }
       else
         key_type = KEYTYPE_MULTIPLE;
 
@@ -17382,24 +17276,6 @@ static bool simple_rename_or_index_change(
       mdl_ticket->downgrade_lock(MDL_SHARED_NO_READ_WRITE);
   }
   return error != 0 || reopen_error;
-}
-
-/* Check if ALTER TABLE statement is valid on a cloudsql vector column.
-   For now, only ADD and DROP cloudsql vector columns are supported */
-static bool is_alter_cloudsql_vector_column_valid(Alter_info *alter_info, TABLE *table) {
-  Create_field *create_field;
-  List_iterator<Create_field> list_it(alter_info->create_list);
-
-  while ((create_field = list_it++)) {
-    if (create_field->change != nullptr) {
-      // If the source/target is a cloudsql vector column, error out.
-      if (((create_field->is_vector_col()) ||
-          (create_field->field->is_vector_col()))) {
-        return !table->s->has_vector_key();
-      }
-    }
-  }
-  return true;
 }
 
 /**
@@ -18332,13 +18208,6 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
                                            alter_info, table))
     return true;
 
-  if (!is_alter_cloudsql_vector_column_valid(alter_info, table))
-  {
-    my_error(ER_VECTOR_FEATURE_UNSUPPORTED, MYF(0),
-             "ALTER TABLE CHANGE/MODIFY not supported on vector columns with a vector index present.");
-    return true;
-  }
-
   /*
     Check if we are changing the SRID specification on a geometry column that
     has a spatial index. If that is the case, reject the change since allowing
@@ -18914,13 +18783,6 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
 
   /* ALTER TABLE using copy algorithm. */
 
-  /* If we have vector index, we don't support ALTER TABLE (copy algorithm). */
-  if (table->s->has_vector_key()) {
-    my_error(ER_VECTOR_INDEX_FEATURE_UNSUPPORTED, MYF(0),
-             "ALTER TABLE (copy algorithm)");
-    goto err_new_table_cleanup;
-  }
-
   /* Check if ALTER TABLE is compatible with foreign key definitions. */
   if (fk_check_copy_alter_table(thd, table_list, old_table_def, alter_info))
     goto err_new_table_cleanup;
@@ -19115,7 +18977,8 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
 
     if (copy_data_between_tables(thd, thd->m_stage_progress_psi, table,
                                  new_table, alter_info->create_list, &copied,
-                                 &deleted, alter_info->keys_onoff, &alter_ctx))
+                                 &deleted, alter_info->keys_onoff, &alter_ctx,
+                                 table_def))
       goto err_new_table_cleanup;
 
     DEBUG_SYNC(thd, "alter_after_copy_table");
@@ -19812,7 +19675,8 @@ bool mysql_trans_commit_alter_copy_data(THD *thd) {
 static int copy_data_between_tables(
     THD *thd, PSI_stage_progress *psi [[maybe_unused]], TABLE *from, TABLE *to,
     List<Create_field> &create, ha_rows *copied, ha_rows *deleted,
-    Alter_info::enum_enable_or_disable keys_onoff, Alter_table_ctx *alter_ctx) {
+    Alter_info::enum_enable_or_disable keys_onoff, Alter_table_ctx *alter_ctx,
+    dd::Table *destination_def) {
   DBUG_TRACE;
 
   int error;
@@ -20092,9 +19956,18 @@ static int copy_data_between_tables(
   iterator.reset();
   free_io_cache(from);
 
-  if (to->file->ha_end_bulk_insert() && error <= 0) {
-    to->file->print_error(my_errno(), MYF(0));
-    error = 1;
+  // Always end bulk insertion so engines can release their resources. A failed
+  // copy must not complete an index build or publish effective DD options:
+  // supplying the definition is the success-only handoff to
+  // finish_copy_build(). Preserve the original copying error if cleanup also
+  // fails.
+  {
+    const int bulk_error =
+        to->file->ha_end_bulk_insert(error <= 0 ? destination_def : nullptr);
+    if (bulk_error && error <= 0) {
+      to->file->print_error(bulk_error, MYF(0));
+      error = 1;
+    }
   }
 
   to->file->ha_extra(HA_EXTRA_END_ALTER_COPY);

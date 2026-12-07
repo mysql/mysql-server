@@ -94,6 +94,7 @@
 #include "sql/join_optimizer/relational_expression.h"
 #include "sql/join_optimizer/secondary_engine_costing_flags.h"
 #include "sql/join_optimizer/subgraph_enumeration.h"
+#include "sql/join_optimizer/vector_index_access.h"
 #include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/join_type.h"
 #include "sql/key.h"
@@ -155,6 +156,8 @@ namespace {
 string PrintAccessPath(THD *thd, AccessPath &path, const JoinHypergraph &graph,
                        const char *description_for_trace);
 void PrintJoinOrder(const AccessPath *path, string *join_order);
+
+bool NeedsAnnSurvivorLimit(const AccessPath &path);
 
 AccessPath *CreateMaterializationPath(
     THD *thd, const JoinHypergraph &graph, JOIN *join, AccessPath *path,
@@ -318,7 +321,7 @@ class CostingReceiver {
       const LogicalOrderings *orderings,
       const Mem_root_array<SortAheadOrdering> *sort_ahead_orderings,
       const Mem_root_array<ActiveIndexInfo> *active_indexes,
-      const Mem_root_array<SpatialDistanceScanInfo> *spatial_indexes,
+      const Mem_root_array<DistanceScanInfo> *distance_indexes,
       const Mem_root_array<FullTextIndexInfo> *fulltext_searches,
       NodeMap fulltext_tables, uint64_t sargable_fulltext_predicates,
       table_map immediate_update_delete_candidates, bool need_rowid,
@@ -334,7 +337,7 @@ class CostingReceiver {
         m_orderings{orderings},
         m_sort_ahead_orderings{sort_ahead_orderings},
         m_active_indexes{active_indexes},
-        m_spatial_indexes{spatial_indexes},
+        m_distance_indexes{distance_indexes},
         m_fulltext_searches{fulltext_searches},
         m_fulltext_tables{fulltext_tables},
         m_sargable_fulltext_predicates{sargable_fulltext_predicates},
@@ -544,8 +547,8 @@ class CostingReceiver {
   /// for index-only scans, or to get interesting orderings.
   const Mem_root_array<ActiveIndexInfo> *m_active_indexes;
 
-  /// List of all active spatial indexes that we can apply in this query.
-  const Mem_root_array<SpatialDistanceScanInfo> *m_spatial_indexes;
+  /// Spatial/vector indexes that can supply distance scans for this query.
+  const Mem_root_array<DistanceScanInfo> *m_distance_indexes;
 
   /// List of all active full-text indexes that we can apply in this query.
   const Mem_root_array<FullTextIndexInfo> *m_fulltext_searches;
@@ -829,7 +832,7 @@ class CostingReceiver {
 
   bool ProposeDistanceIndexScan(TABLE *table, int node_idx,
                                 double force_num_output_rows_after_filter,
-                                const SpatialDistanceScanInfo &order_info,
+                                const DistanceScanInfo &order_info,
                                 int ordering_idx);
   bool ProposeAllUniqueIndexLookupsWithConstantKey(int node_idx, bool *found);
   bool RedundantThroughSargable(
@@ -1932,20 +1935,26 @@ bool CostingReceiver::FoundSingleNode(int node_idx) {
     }
   }
 
-  for (const SpatialDistanceScanInfo &order_info : *m_spatial_indexes) {
-    if (order_info.table != table) {
+  for (const DistanceScanInfo &order_info : *m_distance_indexes) {
+    if (order_info.table != table || order_info.query_key == nullptr ||
+        order_info.query_key_length == 0) {
       continue;
     }
 
-    const int order = m_orderings->RemapOrderingIndex(order_info.forward_order);
-
-    if (table->force_index || order != 0) {
+    const bool ann =
+        (table->key_info[order_info.key_idx].flags & HA_VECTOR) != 0;
+    // ANN is an access alternative discovered from ORDER BY; it contributes
+    // no logical ordering. Offer it without FORCE INDEX, even though the
+    // survivors need a final sort. Spatial indexes keep their order mapping.
+    const int order =
+        ann ? 0 : m_orderings->RemapOrderingIndex(order_info.forward_order);
+    if (table->force_index || order != 0 || ann) {
       if (ProposeDistanceIndexScan(table, node_idx, range_result.row_estimate,
                                    order_info, order)) {
         return true;
       }
+      found_index_scan = true;
     }
-    found_index_scan = true;
   }
 
   if (tl->is_fulltext_searched()) {
@@ -4088,42 +4097,32 @@ ProposeResult CostingReceiver::ProposeIndexScan(
 
 bool CostingReceiver::ProposeDistanceIndexScan(
     TABLE *table, int node_idx, double force_num_output_rows_after_filter,
-    const SpatialDistanceScanInfo &order_info, int ordering_idx) {
-  AccessPath path;
-  unsigned int key_idx = order_info.key_idx;
+    const DistanceScanInfo &order_info, int ordering_idx) {
+  if (order_info.query_key == nullptr || order_info.query_key_length == 0) {
+    return false;
+  }
 
-  path.type = AccessPath::INDEX_DISTANCE_SCAN;
-  path.index_distance_scan().table = table;
-  path.index_distance_scan().idx = key_idx;
+  const uint key_idx = order_info.key_idx;
+  AccessPath *scan = NewDistanceIndexAccessPath(
+      m_thd, table, key_idx,
+      {reinterpret_cast<const uchar *>(order_info.query_key),
+       static_cast<uint>(order_info.query_key_length)},
+      m_query_block->join->query_expression()->select_limit_cnt);
+  if (scan == nullptr) return true;
+  AccessPath path = *scan;
 
-  // TODO: Examine using a different structure with less elements
-  // since max_key parameters are unused.
-  // TODO (Farthest Neighbor): if Overlaps(key_part.key_part_flag,
-  // HA_REVERSE_SORT) is true then create and pass a new flag e.g.
-  // HA_READ_FARTHEST_NEIGHBOR.
-  QUICK_RANGE *range = new (m_thd->mem_root) QUICK_RANGE(
-      m_thd->mem_root, reinterpret_cast<const uchar *>(order_info.coordinates),
-      sizeof(double) * 4, make_keypart_map(0),
-      reinterpret_cast<const uchar *>(order_info.coordinates), 0,
-      0,  // max_key unused
-      0 /*flag*/, HA_READ_NEAREST_NEIGHBOR);
-  path.index_distance_scan().range = range;
-
-  path.ordering_state = m_orderings->SetOrder(ordering_idx);
-
-  double num_output_rows = table->file->stats.records;
-  double cost;
+  // A vector index selects candidates using posting scores, potentially from
+  // quantized vectors or a different row version. Even a sorted batch therefore
+  // need not be ordered by the query-visible base vectors used by SQL. Claiming
+  // a logical ordering here could let the optimizer omit the final sort and
+  // return visibly out-of-order distances. ANN survivors must retain that sort;
+  // approximation affects which rows we find, not their SQL ORDER BY semantics.
+  // Spatial distance scans have a different contract and retain their native
+  // distance-order guarantee.
+  path.ordering_state = m_orderings->SetOrder(
+      (table->key_info[key_idx].flags & HA_VECTOR) ? 0 : ordering_idx);
 
   assert(!table->covering_keys.is_set(key_idx));
-  // Same cost estimation for index scan and distance index scan.
-  cost = table->file->read_cost(key_idx, /*ranges=*/1.0, num_output_rows)
-             .total_cost();
-
-  path.num_output_rows_before_filter = num_output_rows;
-  path.set_init_cost(0.0);
-  path.set_init_once_cost(0.0);
-  path.set_cost(cost);
-  path.set_cost_before_filter(cost);
   if (IsBitSet(node_idx, m_immediate_update_delete_candidates)) {
     path.immediate_update_delete_table = node_idx;
     // Don't allow immediate update of the key that is being scanned.
@@ -5319,6 +5318,13 @@ bool CostingReceiver::AllowHashJoin(NodeMap left, NodeMap right,
                                     const AccessPath &left_path,
                                     const AccessPath &right_path,
                                     const JoinPredicate &edge) const {
+  // A live ANN stream must retain candidate order until its survivor LIMIT.
+  // Both spilling and hash-table refills can reorder the probe stream. An ANN
+  // subquery whose own LIMIT has already been applied has no such obligation.
+  if (NeedsAnnSurvivorLimit(left_path) || NeedsAnnSurvivorLimit(right_path)) {
+    return false;
+  }
+
   if (!SupportedEngineFlag(SecondaryEngineFlag::SUPPORTS_HASH_JOIN)) {
     return false;
   }
@@ -6062,6 +6068,10 @@ bool CostingReceiver::AllowNestedLoopJoin(NodeMap left, NodeMap right,
                                           const AccessPath &left_path,
                                           const AccessPath &right_path,
                                           const JoinPredicate &edge) const {
+  // Reopening ANN for each outer row would no longer enumerate the candidate
+  // stream once in its original order. Explore the ANN-driven join instead.
+  if (NeedsAnnSurvivorLimit(right_path)) return false;
+
   if (!SupportedEngineFlag(SecondaryEngineFlag::SUPPORTS_NESTED_LOOP_JOIN)) {
     // Don't propose a nested loop join when using a secondary engine that does
     // not support nested loop joins. We make one exception to this: If the
@@ -6137,6 +6147,10 @@ void CostingReceiver::ProposeNestedLoopJoin(
 
   // FULL OUTER JOIN is not possible with nested-loop join.
   assert(edge->expr->type != RelationalExpression::FULL_OUTER_JOIN);
+
+  // The inverted semijoin strategy deduplicates the outer input before the
+  // join. Do not turn a live ANN stream into that deduplication input.
+  if (rewrite_semi_to_inner && NeedsAnnSurvivorLimit(*left_path)) return;
 
   // If semijoin strategy, loose scan is forced, but the current plan
   // is to not choose loose scan, we dont need to propose any plan now.
@@ -6480,6 +6494,12 @@ bool HasFlag(uint32_t flags, FuzzyComparisonResult flag) {
   return (flags & static_cast<uint32_t>(flag));
 }
 
+// Until ApplyOrderBy adds ANN's survivor LIMIT, raw ANN costs are not
+// comparable with exhaustive candidates, which must sort all qualifying rows.
+bool NeedsAnnSurvivorLimit(const AccessPath &path) {
+  return FindAnnSurvivorScan(&path) != nullptr;
+}
+
 }  // namespace
 
 // See if one access path is better than the other across all cost dimensions
@@ -6497,6 +6517,10 @@ PathComparisonResult CompareAccessPaths(
     return PathComparisonResult::SECOND_DOMINATES;
   }
 #endif
+
+  if (NeedsAnnSurvivorLimit(a) != NeedsAnnSurvivorLimit(b)) {
+    return PathComparisonResult::DIFFERENT_STRENGTHS;
+  }
 
   uint32_t flags = 0;
 
@@ -6627,7 +6651,6 @@ string PrintAccessPath(THD *thd, AccessPath &path, const JoinHypergraph &graph,
   string join_order;
 
   switch (path.type) {
-    case AccessPath::VECTOR_INDEX_JOIN:
     case AccessPath::NESTED_LOOP_JOIN:
     case AccessPath::NESTED_LOOP_SEMIJOIN_WITH_DUPLICATE_REMOVAL:
     case AccessPath::BKA_JOIN:
@@ -6723,10 +6746,6 @@ void PrintJoinOrder(const AccessPath *path, string *join_order) {
       case AccessPath::NESTED_LOOP_JOIN:
         outer = subpath->nested_loop_join().outer;
         inner = subpath->nested_loop_join().inner;
-        break;
-      case AccessPath::VECTOR_INDEX_JOIN:
-        outer = subpath->vector_index_join().outer;
-        inner = subpath->vector_index_join().inner;
         break;
       case AccessPath::HASH_JOIN:
         outer = subpath->hash_join().outer;
@@ -7113,7 +7132,9 @@ void CostingReceiver::ProposeAccessPathWithOrderings(
   // Don't bother trying sort-ahead if we are done joining;
   // there's no longer anything to be ahead of, so the regular
   // sort operations will take care of it.
-  if (nodes == all_nodes()) {
+  // Sorting live ANN candidates here would consume and reorder them before
+  // joins/filters can select K survivors. ApplyOrderBy owns that final sort.
+  if (nodes == all_nodes() || NeedsAnnSurvivorLimit(*path)) {
     return;
   }
 
@@ -8529,9 +8550,20 @@ AccessPathArray ApplyOrderBy(THD *thd, const CostingReceiver &receiver,
 
   AccessPathArray new_root_candidates(PSI_NOT_INSTRUMENTED);
   for (AccessPath *root_path : root_candidates) {
+    const AccessPath *const vector_scan = FindAnnSurvivorScan(root_path);
+    const bool ann_scan = vector_scan != nullptr;
+    if (ann_scan) {
+      assert(limit_rows != HA_POS_ERROR && offset_rows == 0 &&
+             !join->calc_found_rows);
+      // WHERE and joins have been attached to the input. Count joined output
+      // rows (including fanout), not candidate PKs. Preserve the first K
+      // survivors in approximate batch order, then rerank only that set.
+      root_path = NewAnnSurvivorLimit(thd, root_path, limit_rows);
+    }
     // No sort is needed if the candidate already follows the
     // required ordering.
     const bool sort_needed =
+        ann_scan ||
         !(orderings.DoesFollowOrder(root_path->ordering_state,
                                     order_by_ordering_idx) &&
           ObeysIndexOrderHints(root_path, join, /*grouping=*/false));
@@ -9664,15 +9696,19 @@ static AccessPath *FindBestQueryPlanInner(THD *thd, Query_block *query_block,
   LogicalOrderings orderings(thd);
   Mem_root_array<SortAheadOrdering> sort_ahead_orderings(thd->mem_root);
   Mem_root_array<ActiveIndexInfo> active_indexes(thd->mem_root);
-  Mem_root_array<SpatialDistanceScanInfo> spatial_indexes(thd->mem_root);
+  Mem_root_array<DistanceScanInfo> distance_indexes(thd->mem_root);
   Mem_root_array<FullTextIndexInfo> fulltext_searches(thd->mem_root);
   int order_by_ordering_idx = -1;
   int group_by_ordering_idx = -1;
   int distinct_ordering_idx = -1;
-  BuildInterestingOrders(thd, &graph, query_block, &orderings,
-                         &sort_ahead_orderings, &order_by_ordering_idx,
-                         &group_by_ordering_idx, &distinct_ordering_idx,
-                         &active_indexes, &spatial_indexes, &fulltext_searches);
+  BuildInterestingOrders(
+      thd, &graph, query_block, &orderings, &sort_ahead_orderings,
+      &order_by_ordering_idx, &group_by_ordering_idx, &distinct_ordering_idx,
+      &active_indexes, &distance_indexes, &fulltext_searches);
+  // ANN discovery can fail while evaluating its query vector. Ordering and
+  // access discovery then stops early; its partial output is not a valid
+  // input for plan enumeration.
+  if (thd->is_error()) return nullptr;
 
   const NodeMap nodes_under_limit =
       GetNodesUnderLimit(graph, orderings, distinct_ordering_idx);
@@ -9714,7 +9750,7 @@ static AccessPath *FindBestQueryPlanInner(THD *thd, Query_block *query_block,
 
   CostingReceiver receiver(
       thd, query_block, graph, &orderings, &sort_ahead_orderings,
-      &active_indexes, &spatial_indexes, &fulltext_searches, fulltext_tables,
+      &active_indexes, &distance_indexes, &fulltext_searches, fulltext_tables,
       sargable_fulltext_predicates, immediate_update_delete_candidates,
       need_rowid, nodes_under_limit, EngineFlags(thd), *subgraph_pair_limit,
       secondary_engine_cost_hook,
@@ -9764,7 +9800,7 @@ static AccessPath *FindBestQueryPlanInner(THD *thd, Query_block *query_block,
       // effect as well and do a full reset.
       receiver = CostingReceiver(
           thd, query_block, graph, &orderings, &sort_ahead_orderings,
-          &active_indexes, &spatial_indexes, &fulltext_searches,
+          &active_indexes, &distance_indexes, &fulltext_searches,
           fulltext_tables, sargable_fulltext_predicates,
           immediate_update_delete_candidates, need_rowid, nodes_under_limit,
           EngineFlags(thd), *subgraph_pair_limit, secondary_engine_cost_hook,

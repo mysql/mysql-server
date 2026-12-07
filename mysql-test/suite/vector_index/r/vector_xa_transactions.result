@@ -14,33 +14,34 @@ SELECT COUNT(*) FROM t1 WHERE i=1001;
 COUNT(*)
 0
 XA START 'create_index';
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8);
 ERROR XAE07: XAER_RMFAIL: The command cannot be executed when global transaction is in the  ACTIVE state
 XA END 'create_index';
 XA PREPARE 'create_index';
 XA COMMIT 'create_index';
 SELECT index_name FROM information_schema.innodb_vector_indexes;
 index_name
-CREATE VECTOR INDEX vec_index ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8);
 SELECT index_name FROM information_schema.innodb_vector_indexes;
 index_name
 vec_index
+include/assert.inc [XA visibility checks must exercise the vector distance scan]
 XA START 'insert_row_and_nearest';
 INSERT INTO t1 VALUES (1001, string_to_vector("[1,2,3]"));
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 3;
+SELECT i, vector_to_string(j) FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 3 ROWS ONLY;
 i	vector_to_string(j)
 1001	[1.00000e+00,2.00000e+00,3.00000e+00]
 35	[9.68458e-01,9.98815e-01,9.59338e-01]
 628	[9.67916e-01,9.80959e-01,9.30255e-01]
 XA END 'insert_row_and_nearest';
 XA PREPARE 'insert_row_and_nearest';
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 3;
+SELECT i, vector_to_string(j) FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 3 ROWS ONLY;
 i	vector_to_string(j)
 35	[9.68458e-01,9.98815e-01,9.59338e-01]
 628	[9.67916e-01,9.80959e-01,9.30255e-01]
 8	[7.88571e-01,9.28295e-01,9.60178e-01]
 XA COMMIT 'insert_row_and_nearest';
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 3;
+SELECT i, vector_to_string(j) FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 3 ROWS ONLY;
 i	vector_to_string(j)
 1001	[1.00000e+00,2.00000e+00,3.00000e+00]
 35	[9.68458e-01,9.98815e-01,9.59338e-01]

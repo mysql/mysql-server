@@ -1,0 +1,129 @@
+# restart
+CREATE TABLE upgraded_vectors (
+id INT PRIMARY KEY,
+parent_id INT NOT NULL,
+v VECTOR(3) NOT NULL,
+KEY by_parent(parent_id),
+CONSTRAINT upgraded_vectors_fk FOREIGN KEY(parent_id)
+REFERENCES t2_dynamic(id) ON UPDATE CASCADE ON DELETE CASCADE
+) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO upgraded_vectors WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,1,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM n;
+CREATE VECTOR INDEX vi_second ON upgraded_vectors(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2,encoding=SQ8);
+CREATE VECTOR INDEX vi_aux ON upgraded_vectors(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+USE test;
+SELECT table_name,index_name,index_type,column_name,non_unique
+FROM information_schema.statistics WHERE table_schema='test'
+ AND table_name IN('t2_dynamic','upgraded_vectors')
+ORDER BY table_name,index_name,seq_in_index;
+TABLE_NAME	INDEX_NAME	INDEX_TYPE	COLUMN_NAME	NON_UNIQUE
+t2_dynamic	PRIMARY	BTREE	id	0
+upgraded_vectors	by_parent	BTREE	parent_id	1
+upgraded_vectors	PRIMARY	BTREE	id	0
+upgraded_vectors	vi_aux	VECTOR	v	1
+upgraded_vectors	vi_second	VECTOR	v	1
+SELECT id,OCTET_LENGTH(c1) AS text_bytes,c2 FROM t2_dynamic;
+id	text_bytes	c2
+1	8100	NULL
+SHOW CREATE TABLE upgraded_vectors;
+Table	Create Table
+upgraded_vectors	CREATE TABLE `upgraded_vectors` (
+  `id` int NOT NULL,
+  `parent_id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `by_parent` (`parent_id`),
+  VECTOR INDEX `vi_second` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8),
+  VECTOR INDEX `vi_aux` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8),
+  CONSTRAINT `upgraded_vectors_fk` FOREIGN KEY (`parent_id`) REFERENCES `t2_dynamic` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC
+INSERT INTO upgraded_vectors VALUES(1001,99,TO_VECTOR('[1001,0,0]'));
+ERROR 23000: Cannot add or update a child row: a foreign key constraint fails (`test`.`upgraded_vectors`, CONSTRAINT `upgraded_vectors_fk` FOREIGN KEY (`parent_id`) REFERENCES `t2_dynamic` (`id`) ON DELETE CASCADE ON UPDATE CASCADE)
+SET explain_json_format_version=2;
+SET vector_search_probes=4,vector_search_parallel=OFF;
+SET @q=TO_VECTOR('[1,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM upgraded_vectors FORCE INDEX(vi_second) ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM (
+SELECT id FROM upgraded_vectors FORCE INDEX(vi_second)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY
+) AS candidates;
+SELECT @n AS candidates,@unique_n AS distinct_candidates;
+candidates	distinct_candidates
+5	5
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM upgraded_vectors FORCE INDEX(vi_aux) ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM (
+SELECT id FROM upgraded_vectors FORCE INDEX(vi_aux)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY
+) AS candidates;
+SELECT @n AS candidates,@unique_n AS distinct_candidates;
+candidates	distinct_candidates
+5	5
+# restart
+USE test;
+SELECT table_name,index_name,index_type,column_name,non_unique
+FROM information_schema.statistics WHERE table_schema='test'
+ AND table_name IN('t2_dynamic','upgraded_vectors')
+ORDER BY table_name,index_name,seq_in_index;
+TABLE_NAME	INDEX_NAME	INDEX_TYPE	COLUMN_NAME	NON_UNIQUE
+t2_dynamic	PRIMARY	BTREE	id	0
+upgraded_vectors	by_parent	BTREE	parent_id	1
+upgraded_vectors	PRIMARY	BTREE	id	0
+upgraded_vectors	vi_aux	VECTOR	v	1
+upgraded_vectors	vi_second	VECTOR	v	1
+SELECT id,OCTET_LENGTH(c1) AS text_bytes,c2 FROM t2_dynamic;
+id	text_bytes	c2
+1	8100	NULL
+SHOW CREATE TABLE upgraded_vectors;
+Table	Create Table
+upgraded_vectors	CREATE TABLE `upgraded_vectors` (
+  `id` int NOT NULL,
+  `parent_id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `by_parent` (`parent_id`),
+  VECTOR INDEX `vi_second` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8),
+  VECTOR INDEX `vi_aux` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8),
+  CONSTRAINT `upgraded_vectors_fk` FOREIGN KEY (`parent_id`) REFERENCES `t2_dynamic` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci ROW_FORMAT=DYNAMIC
+INSERT INTO upgraded_vectors VALUES(1001,99,TO_VECTOR('[1001,0,0]'));
+ERROR 23000: Cannot add or update a child row: a foreign key constraint fails (`test`.`upgraded_vectors`, CONSTRAINT `upgraded_vectors_fk` FOREIGN KEY (`parent_id`) REFERENCES `t2_dynamic` (`id`) ON DELETE CASCADE ON UPDATE CASCADE)
+SET explain_json_format_version=2;
+SET vector_search_probes=4,vector_search_parallel=OFF;
+SET @q=TO_VECTOR('[1,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM upgraded_vectors FORCE INDEX(vi_second) ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM (
+SELECT id FROM upgraded_vectors FORCE INDEX(vi_second)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY
+) AS candidates;
+SELECT @n AS candidates,@unique_n AS distinct_candidates;
+candidates	distinct_candidates
+5	5
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM upgraded_vectors FORCE INDEX(vi_aux) ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM (
+SELECT id FROM upgraded_vectors FORCE INDEX(vi_aux)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY
+) AS candidates;
+SELECT @n AS candidates,@unique_n AS distinct_candidates;
+candidates	distinct_candidates
+5	5
+# restart
+# Supported datadir upgrade preserves ordinary metadata and permits both vector indexes after reopen

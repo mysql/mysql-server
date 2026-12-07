@@ -420,9 +420,9 @@ bool Query_block::prepare(THD *thd, mem_root_deque<Item *> *insert_field_list) {
   // Resolve OFFSET and LIMIT clauses
   if (resolve_limits(thd)) return true;
 
-  if (has_limit()) {
-    m_limit_1 = (offset_limit == nullptr && select_limit->const_item() &&
-                 select_limit->val_int() == 1);
+  if (has_limits()) {
+    m_limit_1 = (result_offset() == nullptr && result_limit()->const_item() &&
+                 result_limit()->val_uint() == 1ULL);
   }
 
   /*
@@ -1003,25 +1003,25 @@ void replace_order_item(ORDER *order, Item *old_expr, Item *new_expr) {
 */
 
 bool Query_block::resolve_limits(THD *thd) {
-  if (offset_limit != nullptr) {
-    if (offset_limit->fix_fields(thd, nullptr))
+  if (result_offset() != nullptr) {
+    if (result_offset()->fix_fields(thd, nullptr))
       return true; /* purecov: inspected */
-    if (offset_limit->data_type() == MYSQL_TYPE_INVALID) {
-      if (offset_limit->propagate_type(
+    if (result_offset()->data_type() == MYSQL_TYPE_INVALID) {
+      if (result_offset()->propagate_type(
               thd, Type_properties(MYSQL_TYPE_LONGLONG, true)))
         return true;
-      offset_limit->pin_data_type();
+      result_offset()->pin_data_type();
     }
   }
 
-  if (select_limit != nullptr) {
-    if (select_limit->fix_fields(thd, nullptr))
+  if (result_limit() != nullptr) {
+    if (result_limit()->fix_fields(thd, nullptr))
       return true; /* purecov: inspected */
-    if (select_limit->data_type() == MYSQL_TYPE_INVALID) {
-      if (select_limit->propagate_type(
+    if (result_limit()->data_type() == MYSQL_TYPE_INVALID) {
+      if (result_limit()->propagate_type(
               thd, Type_properties(MYSQL_TYPE_LONGLONG, true)))
         return true;
-      select_limit->pin_data_type();
+      result_limit()->pin_data_type();
     }
   }
   return false;
@@ -1466,12 +1466,12 @@ bool Query_block::resolve_placeholder_tables(THD *thd, bool apply_semijoin) {
   LIMIT/OFFSET.
 */
 bool Query_block::limit_offset_preserves_first_row() const {
-  if (offset_limit != nullptr &&
-      (!offset_limit->const_item() || offset_limit->val_int() != 0))
+  if (result_offset() != nullptr &&
+      (!result_offset()->const_item() || result_offset()->val_uint() != 0))
     return false;
 
-  if (select_limit != nullptr &&
-      (!select_limit->const_item() || select_limit->val_int() == 0))
+  if (result_limit() != nullptr &&
+      (!result_limit()->const_item() || result_limit()->val_uint() == 0))
     return false;
 
   return true;
@@ -3537,7 +3537,7 @@ bool Query_block::merge_derived(THD *thd, Table_ref *derived_table) {
      the outer query contains only one table reference.
     */
     // LIMIT currently blocks derived table merge
-    assert(!derived_query_block->has_limit());
+    assert(!derived_query_block->has_limits());
 
     if ((lex->sql_command == SQLCOM_SELECT ||
          lex->sql_command == SQLCOM_UPDATE ||
@@ -4033,7 +4033,7 @@ bool Query_block::remove_redundant_subquery_clauses(THD *thd) {
   uint possible_changes;
 
   if (subq_predicate->subquery_type() == Item_subselect::SCALAR_SUBQUERY) {
-    if (has_limit()) {
+    if (has_limits()) {
       if (!(m_limit_1 && is_implicitly_grouped())) return false;
       possible_changes = REMOVE_LIMIT | REMOVE_ORDER;
     } else {
@@ -4056,7 +4056,7 @@ bool Query_block::remove_redundant_subquery_clauses(THD *thd) {
 
   if ((possible_changes & static_cast<uint>(REMOVE_LIMIT)) != 0U) {
     changelog |= REMOVE_LIMIT;
-    select_limit = nullptr;
+    set_result_limit(nullptr);
   }
 
   if (((possible_changes & static_cast<uint>(REMOVE_DISTINCT)) != 0U) &&
@@ -4659,14 +4659,6 @@ bool Query_block::setup_group(THD *thd) {
     if (item->data_type() == MYSQL_TYPE_INVALID &&
         item->propagate_type(thd, MYSQL_TYPE_VARCHAR))
       return true;
-
-    // APPROX_DISTANCE for MySQL Vector is not supported in GROUP BY.
-    if (contains_function_of_type(item,
-                                  Item_func::CLOUDSQL_APPROX_DISTANCE_FUNC)) {
-      my_error(ER_UNABLE_TO_EXECUTE_ANN, MYF(0),
-               "APPROX_DISTANCE cannot be used in the GROUP BY list");
-      return true;
-    }
   }
 
   if (olap == GROUPING_SETS_TYPE && get_number_of_grouping_sets() == 1) {
@@ -5669,10 +5661,10 @@ bool Query_block::transform_table_subquery_to_join_with_derived(
     }
   } else if (subq_pred->subquery_type() == Item_subselect::EXISTS_SUBQUERY) {
     if (inner_qb->is_table_value_constructor) {
-      if ((inner_qb->select_limit != nullptr &&
-           !inner_qb->select_limit->const_item()) ||
-          (inner_qb->offset_limit != nullptr &&
-           !inner_qb->offset_limit->const_item())) {
+      if ((inner_qb->result_limit() != nullptr &&
+           !inner_qb->result_limit()->const_item()) ||
+          (inner_qb->result_offset() != nullptr &&
+           !inner_qb->result_offset()->const_item())) {
         subq_pred->strategy = Subquery_strategy::SUBQ_MATERIALIZATION;
         // We can't determine until materialization time whether we have
         // an empty or non-empty result set, skip transform
@@ -5705,19 +5697,19 @@ bool Query_block::transform_table_subquery_to_join_with_derived(
       inner_qb->is_table_value_constructor = false;
       // We checked above that we can evaluate LIMIT/OFFSET, so use that to
       // compute here whether result set is empty or not
-      const ulonglong limit = (inner_qb->select_limit != nullptr)
-                                  ? inner_qb->select_limit->val_uint()
+      const ulonglong limit = (inner_qb->result_limit() != nullptr)
+                                  ? inner_qb->result_limit()->val_uint()
                                   : std::numeric_limits<ulonglong>::max();
-      const ulonglong offset = (inner_qb->offset_limit != nullptr)
-                                   ? inner_qb->offset_limit->val_uint()
+      const ulonglong offset = (inner_qb->result_offset() != nullptr)
+                                   ? inner_qb->result_offset()->val_uint()
                                    : 0;
       const ulonglong actual_rows = inner_qb->row_value_list->size();
       const bool empty_result = limit == 0 || offset >= actual_rows;
       auto limes = new (thd->mem_root) Item_int(empty_result ? 0 : 1);
       if (limes == nullptr) return true;
 
-      inner_qb->select_limit = limes;
-      inner_qb->offset_limit = nullptr;
+      inner_qb->set_result_limit(limes);
+      inner_qb->set_result_offset(nullptr);
     }
 
     Item::Cleanup_after_removal_context ctx(this);
@@ -8598,7 +8590,7 @@ bool Query_block::supported_correlated_scalar_subquery(THD *thd,
       return false;
 
   // Mostly disallow LIMIT and always OFFSET
-  if (has_limit() && (!m_limit_1 || is_explicitly_grouped())) return false;
+  if (has_limits() && (!m_limit_1 || is_explicitly_grouped())) return false;
 
   // Disallow window functions: transform not valid in their presence.
   if (has_windows()) return false;
@@ -8609,7 +8601,7 @@ bool Query_block::supported_correlated_scalar_subquery(THD *thd,
   if (m_limit_1) {
     if (is_implicitly_grouped()) {
       // LIMIT should have been removed by remove_redundant_subquery_clauses
-      assert(select_limit == nullptr);
+      assert(result_limit() == nullptr);
       m_limit_1 = false;
     } else if (!is_explicitly_grouped()) {
       // We will replace LIMIT and any ORDER BY by MAX/MIN.
@@ -8618,7 +8610,7 @@ bool Query_block::supported_correlated_scalar_subquery(THD *thd,
       if (order_list.elements >= 1 &&
           !order_list.first->item_initial->eq(fields[first_visible_index]))
         return false;
-      select_limit = nullptr;  // replaced by MIN or MAX
+      set_result_limit(nullptr);  // replaced by MIN or MAX
     }
   }
   const size_t first_selected = CountHiddenFields(fields);

@@ -1,0 +1,91 @@
+SET @q=STRING_TO_VECTOR('[0,1,2]');
+SET SESSION vector_search_probes=10,vector_search_max_expansion_postings=1000000,
+vector_search_max_neighbors=128;
+CREATE TABLE ann_docs(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO ann_docs WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX vi ON ann_docs(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE TABLE ann_flags(id INT PRIMARY KEY, enabled INT NOT NULL);
+INSERT INTO ann_flags SELECT id,1 FROM ann_docs;
+SET optimizer_trace='enabled=on';
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT d.id FROM ann_docs d JOIN ann_flags f ON f.id=d.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT TRACE INTO @join_trace FROM information_schema.optimizer_trace;
+SET optimizer_trace='enabled=off';
+include/assert.inc [Unhinted joined query considers an ANN access path]
+SELECT GROUP_CONCAT(id) INTO @first_ten FROM
+(SELECT id FROM ann_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+UPDATE ann_flags SET enabled=0 WHERE FIND_IN_SET(id,@first_ten);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT d.id FROM ann_docs d FORCE INDEX(vi) JOIN ann_flags f ON f.id=d.id
+WHERE f.enabled%2=1 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Joined filtered search considers ANN and preserves its stream through nested loops]
+SET @join_queries_before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [Join filtering requests further candidates until ten joined rows survive]
+include/assert.inc [The joined statement actually executed the auxiliary-table ANN backend]
+CREATE TABLE ann_tags(id INT PRIMARY KEY, doc_id INT, KEY(doc_id));
+INSERT INTO ann_tags SELECT id*3,id FROM ann_docs;
+INSERT INTO ann_tags SELECT id*3+1,id FROM ann_docs;
+INSERT INTO ann_tags SELECT id*3+2,id FROM ann_docs;
+include/assert.inc [Fanout and multiple joins count ten output rows rather than ten vector keys]
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT hits.id FROM
+(SELECT id FROM ann_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+JOIN ann_flags f ON f.id=hits.id WHERE f.enabled%2=1;
+include/assert.inc [An ANN subquery remains ANN in a larger joined query]
+include/assert.inc [Outer filtering does not move an explicit subquery LIMIT above its join]
+DELETE FROM ann_flags WHERE FIND_IN_SET(id,@first_ten);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT d.id,f.id AS matched FROM ann_docs d FORCE INDEX(vi)
+LEFT JOIN ann_flags f ON f.id=d.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [ANN may drive the preserved side of a LEFT JOIN]
+include/assert.inc [Outer join preserves unmatched nearest candidates]
+INSERT INTO ann_flags VALUES(2001,1);
+EXPLAIN FORMAT=JSON INTO @plan SELECT  f.id AS fid,d.id AS did FROM ann_flags f LEFT JOIN ann_docs d FORCE INDEX(vi) ON d.id=f.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [An inner-side vector table keeps ordinary access despite FORCE INDEX]
+SELECT GROUP_CONCAT(CONCAT(fid,':',IFNULL(did,'NULL')) ORDER BY fid,did)
+INTO @fallback_ids FROM (SELECT  f.id AS fid,d.id AS did FROM ann_flags f LEFT JOIN ann_docs d FORCE INDEX(vi) ON d.id=f.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT GROUP_CONCAT(CONCAT(fid,':',IFNULL(did,'NULL')) ORDER BY fid,did)
+INTO @oracle_ids FROM
+(SELECT  f.id AS fid,d.id AS did
+FROM ann_flags f LEFT JOIN ann_docs d IGNORE INDEX(vi) ON d.id=f.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The fallback returns the same ten joined rows as ordinary access]
+EXPLAIN FORMAT=JSON INTO @plan SELECT  f.id AS fid,d.id AS did FROM ann_flags f STRAIGHT_JOIN ann_docs d FORCE INDEX(vi) ON d.id=f.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [An inner-side vector table keeps ordinary access despite FORCE INDEX]
+SELECT GROUP_CONCAT(CONCAT(fid,':',IFNULL(did,'NULL')) ORDER BY fid,did)
+INTO @fallback_ids FROM (SELECT  f.id AS fid,d.id AS did FROM ann_flags f STRAIGHT_JOIN ann_docs d FORCE INDEX(vi) ON d.id=f.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT GROUP_CONCAT(CONCAT(fid,':',IFNULL(did,'NULL')) ORDER BY fid,did)
+INTO @oracle_ids FROM
+(SELECT  f.id AS fid,d.id AS did
+FROM ann_flags f STRAIGHT_JOIN ann_docs d IGNORE INDEX(vi) ON d.id=f.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The fallback returns the same ten joined rows as ordinary access]
+EXPLAIN FORMAT=JSON INTO @plan SELECT /*+ JOIN_ORDER(f,d) */ f.id AS fid,d.id AS did FROM ann_flags f JOIN ann_docs d FORCE INDEX(vi) ON d.id=f.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [An inner-side vector table keeps ordinary access despite FORCE INDEX]
+SELECT GROUP_CONCAT(CONCAT(fid,':',IFNULL(did,'NULL')) ORDER BY fid,did)
+INTO @fallback_ids FROM (SELECT /*+ JOIN_ORDER(f,d) */ f.id AS fid,d.id AS did FROM ann_flags f JOIN ann_docs d FORCE INDEX(vi) ON d.id=f.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT GROUP_CONCAT(CONCAT(fid,':',IFNULL(did,'NULL')) ORDER BY fid,did)
+INTO @oracle_ids FROM
+(SELECT /*+ JOIN_ORDER(f,d) */ f.id AS fid,d.id AS did
+FROM ann_flags f JOIN ann_docs d IGNORE INDEX(vi) ON d.id=f.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),f.id FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The fallback returns the same ten joined rows as ordinary access]
+DELETE FROM ann_flags WHERE id=2001;
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT d.id FROM ann_docs d FORCE INDEX(vi) JOIN ann_tags t ON t.doc_id=d.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) OFFSET 3 ROWS FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [OFFSET keeps exact semantics in joined queries]
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT d.id FROM ann_docs d FORCE INDEX(vi) JOIN ann_tags t ON t.doc_id=d.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [A different distance metric cannot select this ANN index]
+DROP TABLE ann_tags,ann_flags,ann_docs;
+SET SESSION vector_search_probes=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT;
+# ANN joins: filtering, fanout, subquery LIMIT, outer join and exact fallback verified

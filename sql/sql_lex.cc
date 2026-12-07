@@ -763,14 +763,14 @@ Query_block *Query_expression::create_post_processing_block(
   qb->include_standalone(this);
   qb->select_number = INT_MAX;
   qb->linkage = GLOBAL_OPTIONS_TYPE;
-  qb->select_limit = nullptr;
+  assert(!qb->has_limits());
 
   qb->set_context(first_qb->context.outer_context);
 
   /* allow item list resolving in fake select for ORDER BY */
   qb->context.resolve_in_select_list = true;
   qb->no_table_names_allowed =
-      !term->is_unary() || first_qb->is_ordered() || first_qb->has_limit();
+      !term->is_unary() || first_qb->is_ordered() || first_qb->has_limits();
   first_qb->parent_lex->pop_context();
   return qb;
 }
@@ -2568,7 +2568,7 @@ void Query_block::mark_as_dependent(Query_block *last, bool aggregate) {
   prohibit using LIMIT clause
 */
 bool Query_block::test_limit() {
-  if (select_limit != nullptr) {
+  if (has_limits()) {
     my_error(ER_NOT_SUPPORTED_YET, MYF(0), "LIMIT & IN/ALL/ANY/SOME subquery");
     return (true);
   }
@@ -2595,8 +2595,8 @@ void Query_expression::set_explain_marker_from(THD *thd,
 }
 
 ha_rows Query_block::get_offset(const THD *) const {
-  if (offset_limit != nullptr)
-    return ha_rows{offset_limit->val_uint()};
+  if (result_offset() != nullptr)
+    return ha_rows{result_offset()->val_uint()};
   else
     return ha_rows{0};
 }
@@ -2607,8 +2607,8 @@ ha_rows Query_block::get_limit(const THD *thd) const {
     of the variable select_limit, unless an explicit limit is set.
     This is used to implement SQL_SELECT_LIMIT for SELECT statements.
   */
-  if (select_limit != nullptr)
-    return ha_rows{select_limit->val_uint()};
+  if (result_limit() != nullptr)
+    return ha_rows{result_limit()->val_uint()};
   else if (m_use_select_limit)
     return ha_rows{thd->variables.select_limit};
   else
@@ -2730,8 +2730,7 @@ void print_set_operation(const THD *thd, Query_term *op, String *str, int level,
                          enum_query_type query_type) {
   if (op->term_type() == QT_QUERY_BLOCK) {
     Query_block *const block = op->query_block();
-    const bool needs_parens =
-        block->has_limit() || block->order_list.elements > 0;
+    const bool needs_parens = block->has_limits() || block->is_ordered();
     if (needs_parens) str->append('(');
     op->query_block()->print(thd, str, query_type);
     if (needs_parens) str->append(')');
@@ -2794,13 +2793,29 @@ void Query_block::print_limit(const THD *thd, String *str,
         type == Item_subselect::ALL_SUBQUERY)
       return;
   }
-  if (has_limit() && !m_internal_limit) {
-    str->append(STRING_WITH_LEN(" limit "));
-    if (offset_limit) {
-      offset_limit->print(thd, str, query_type);
-      str->append(',');
+  if (has_limits() && !m_internal_limit) {
+    if (has_limit_approximate() ||
+        (result_offset() != nullptr && result_limit() == nullptr)) {
+      if (result_offset() != nullptr) {
+        str->append(STRING_WITH_LEN(" offset "));
+        result_offset()->print(thd, str, query_type);
+        str->append(STRING_WITH_LEN(" rows"));
+      }
+      if (result_limit() != nullptr) {
+        str->append(STRING_WITH_LEN(" fetch "));
+        str->append(STRING_WITH_LEN("approximate "));
+        str->append(STRING_WITH_LEN("first "));
+        result_limit()->print(thd, str, query_type);
+        str->append(STRING_WITH_LEN(" rows only"));
+      }
+    } else {
+      str->append(STRING_WITH_LEN(" limit "));
+      if (result_offset() != nullptr) {
+        result_offset()->print(thd, str, query_type);
+        str->append(',');
+      }
+      result_limit()->print(thd, str, query_type);
     }
-    select_limit->print(thd, str, query_type);
   }
 }
 
@@ -3688,8 +3703,9 @@ bool Query_block::accept(Select_lex_visitor *visitor) {
   if (accept_for_order(order_list, visitor)) return true;
 
   // Limit clause
-  if (has_limit()) {
-    if (walk_item(offset_limit, visitor) || walk_item(select_limit, visitor))
+  if (has_limits()) {
+    if (walk_item(result_offset(), visitor) ||
+        walk_item(result_limit(), visitor))
       return true;
   }
   return visitor->visit(this);
@@ -3973,15 +3989,16 @@ bool Query_expression::set_limit(THD *thd, Query_block *provider) {
 }
 
 /**
-  Checks if this query expression has limit defined. For a query expression
-  with set operation it checks if any of the query blocks has limit defined.
+  Checks if this query expression has an offset or limit defined.
+  For a query expression with set operation it checks if any of
+  the query blocks has offset or limit defined.
 
   @returns true if the query expression has limit.
   false otherwise.
 */
 bool Query_expression::has_any_limit() const {
   for (auto qt : query_terms<>())
-    if (qt->query_block()->has_limit()) return true;
+    if (qt->query_block()->has_limits()) return true;
 
   return false;
 }
@@ -4024,7 +4041,7 @@ bool Query_expression::is_mergeable() const {
   Query_block *const select = first_query_block();
   return !select->is_grouped() && select->having_cond() == nullptr &&
          !select->is_distinct() && select->has_tables() &&
-         !select->has_limit() && !select->has_wfs();
+         !select->has_limits() && !select->has_wfs();
 }
 
 /**

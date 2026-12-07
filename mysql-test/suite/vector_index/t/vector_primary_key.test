@@ -1,49 +1,60 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 use test;
 
 --disable_query_log
 --source suite/vector_index/include/setup_gloveds_table.inc
 --enable_query_log
 
-select embeddings from gloveds limit 1 into @value;
+select embeddings from gloveds order by id limit 1 into @value;
 
 --echo # Test case 1: composite PK
 CREATE TABLE t1(
-  id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int, PRIMARY KEY(id, name));
+  id int, emb vector(50), name VARCHAR(20), next_id int, PRIMARY KEY(id, name));
 
 INSERT INTO t1 SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t1 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+--disable_query_log
+EXPLAIN FORMAT=JSON INTO @ann_plan
+  SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+--let $assert_text= Composite-key checks must exercise the vector distance scan
+let $assert_cond= [SELECT JSON_SEARCH(@ann_plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+--enable_query_log
+
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 2: composite PK in different column order than table definition
 CREATE TABLE t2(
-  id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int, PRIMARY KEY(name, id));
+  id int, emb vector(50), name VARCHAR(20), next_id int, PRIMARY KEY(name, id));
 INSERT INTO t2 SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index2 ON t2(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index2 ON t2(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
 # TODO: PK in different order column
-SELECT id FROM t2 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t2 FORCE INDEX(vec_index2) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 3: PK that is not first in table definition
-CREATE TABLE t3(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int PRIMARY KEY);
+CREATE TABLE t3(id int, emb vector(50), name VARCHAR(20), next_id int PRIMARY KEY);
 INSERT INTO t3 SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index3 ON t3(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index3 ON t3(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t3 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t3 FORCE INDEX(vec_index3) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 4: Attempt to create vector column with no PK
-CREATE TABLE t4(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int);
+CREATE TABLE t4(id int, emb vector(50), name VARCHAR(20), next_id int);
 INSERT INTO t4 (id, emb, name, next_id) SELECT id, embeddings, "name", id+1 FROM gloveds;
--- error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-CREATE VECTOR INDEX vec_index4 ON t4(emb) DISTANCE_MEASURE=l2_squared;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vec_index4 ON t4(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 DROP TABLE t4;
 
 
@@ -52,55 +63,73 @@ CREATE TABLE t4(
   gen_id INT NOT NULL AUTO_INCREMENT
   PRIMARY KEY,
   id int,
-  emb vector(50) USING varbinary, name VARCHAR(20), next_id int);
+  emb vector(50), name VARCHAR(20), next_id int);
 
 INSERT INTO t4 (id, emb, name, next_id) SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index4 ON t4(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index4 ON t4(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t4 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t4 FORCE INDEX(vec_index4) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 6: Invisible PK
 #CREATE TABLE t5(gen_id INT NOT NULL, id int, name VARCHAR(20), next_id int);
 
 --echo # Test case 7: VARCHAR PK
 CREATE TABLE t6(
-  id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id VARCHAR(10) PRIMARY KEY);
+  id int, emb vector(50), name VARCHAR(20), next_id VARCHAR(10) PRIMARY KEY);
 
 INSERT INTO t6 SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index6 ON t6(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index6 ON t6(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t6 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t6 FORCE INDEX(vec_index6) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 8: VARCHAR PK empty string
 INSERT INTO t6 VALUES (1002,  @value, 'test', '');
 
-SELECT id FROM t6 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t6 FORCE INDEX(vec_index6) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN'), id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 9: Altering PK
 
-UPDATE t1 SET id = 1001 WHERE id = 1;
-SELECT id FROM t1 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+UPDATE t1 SET id = 1001 WHERE id = 110001;
+SET @changed_rows=ROW_COUNT();
+--disable_query_log
+--let $include_silent=1
+--let $assert_text=Primary-key mutation changes an existing GloVe row
+let $assert_cond= [SELECT @changed_rows] = 1;
+--source include/assert.inc
+--let $assert_text=Primary-key mutation removes the old key and creates the new one
+SELECT SUM(id=110001),SUM(id=1001) INTO @old_pk_rows,@new_pk_rows FROM t1;
+let $assert_cond=
+ [SELECT @old_pk_rows] = 0 AND
+ [SELECT @new_pk_rows] = 1;
+--source include/assert.inc
+--let $key_table=t1
+--let $key_index=vec_index
+--let $key_vector_column=emb
+--let $key_expected_id=1001
+--source suite/vector_index/include/assert_glove_key_roundtrip.inc
+--enable_query_log
+SELECT id FROM t1 FORCE INDEX(vec_index) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 10: Table uses foreign key as PK
 --echo # Disable AHI to avoid hitting a known upstream bug
 SET @start_global_value  = @@global.innodb_adaptive_hash_index;
 SET GLOBAL innodb_adaptive_hash_index = off;
-CREATE TABLE t11(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int PRIMARY KEY, FOREIGN KEY (next_id) REFERENCES t3(next_id));
+CREATE TABLE t11(id int, emb vector(50), name VARCHAR(20), next_id int PRIMARY KEY, FOREIGN KEY (next_id) REFERENCES t3(next_id));
 
 INSERT INTO t11 SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 #--echo # create vector index
-CREATE VECTOR INDEX vec_index11 ON t11(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index11 ON t11(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t11 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t11 FORCE INDEX(vec_index11) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 #--echo # Test case 11: Table uses multiple indexes
 
-CREATE TABLE t12(id int, emb vector(50) USING varbinary, name VARCHAR(20),
+CREATE TABLE t12(id int, emb vector(50), name VARCHAR(20),
   next_id int PRIMARY KEY,
   FOREIGN KEY (next_id) REFERENCES t3(next_id),
   INDEX id_idx (id),
@@ -109,59 +138,59 @@ INSERT INTO t12 SELECT id, embeddings, "name", id+1 FROM gloveds;
 SET GLOBAL innodb_adaptive_hash_index = @start_global_value;
 
 #--echo # create vector index
-CREATE VECTOR INDEX vec_index12 ON t12(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index12 ON t12(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t12 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t12 FORCE INDEX(vec_index12) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 13: (Happy case) Create with constraint on PK
 
-CREATE TABLE t13(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int PRIMARY KEY,
+CREATE TABLE t13(id int, emb vector(50), name VARCHAR(20), next_id int PRIMARY KEY,
   CONSTRAINT CHK_id_positive1 CHECK (next_id > 0));
 
 INSERT INTO t13 SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index13 ON t13(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index13 ON t13(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t13 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t13 FORCE INDEX(vec_index13) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Test case 14: Sad case BINARY/VARBINARY/BLOB PK 
-CREATE TABLE t14(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id BINARY(100));
+CREATE TABLE t14(id int, emb vector(50), name VARCHAR(20), next_id BINARY(100));
 INSERT INTO t14 (id, emb, name, next_id) SELECT id, embeddings, "name", id+1 FROM gloveds;
--- error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-CREATE VECTOR INDEX vec_index14 ON t14(emb) DISTANCE_MEASURE=l2_squared;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vec_index14 ON t14(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 DROP TABLE t14;
 
-CREATE TABLE t14(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id VARBINARY(100) PRIMARY KEY);
+CREATE TABLE t14(id int, emb vector(50), name VARCHAR(20), next_id VARBINARY(100) PRIMARY KEY);
 INSERT INTO t14 (id, emb, name, next_id) SELECT id, embeddings, "name", id+1 FROM gloveds;
--- error ER_VECTOR_FEATURE_UNSUPPORTED
-CREATE VECTOR INDEX vec_index14 ON t14(emb) DISTANCE_MEASURE=l2_squared;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vec_index14 ON t14(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 DROP TABLE t14;
 
-CREATE TABLE t14(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id BIT(64) PRIMARY KEY);
+CREATE TABLE t14(id int, emb vector(50), name VARCHAR(20), next_id BIT(64) PRIMARY KEY);
 INSERT INTO t14 (id, emb, name, next_id) SELECT id, embeddings, "name", id+1 FROM gloveds;
--- error ER_VECTOR_FEATURE_UNSUPPORTED
-CREATE VECTOR INDEX vec_index14 ON t14(emb) DISTANCE_MEASURE=l2_squared;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vec_index14 ON t14(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 DROP TABLE t14;
 
-CREATE TABLE t14 (id VARCHAR(1020) PRIMARY KEY, emb VECTOR(50) USING VARBINARY) DEFAULT CHARSET=utf8mb3;
+CREATE TABLE t14 (id VARCHAR(1020) PRIMARY KEY, emb VECTOR(50)) DEFAULT CHARSET=utf8mb3;
 INSERT INTO t14 (id, emb) SELECT id, embeddings FROM gloveds;
--- error ER_VECTOR_FEATURE_UNSUPPORTED
-CREATE VECTOR INDEX vec_index14 ON t14(emb) DISTANCE_MEASURE=l2_squared;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vec_index14 ON t14(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 DROP TABLE t14;
 
 --echo # Test case 15: Create index on table with view
 
-CREATE TABLE t15(id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id int PRIMARY KEY);
+CREATE TABLE t15(id int, emb vector(50), name VARCHAR(20), next_id int PRIMARY KEY);
 CREATE VIEW t15_view AS
 SELECT * FROM t15;
 
 INSERT INTO t15_view SELECT id, embeddings, "name", id+1 FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index15 ON t15(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index15 ON t15(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 
-SELECT id FROM t15 ORDER BY APPROX_DISTANCE(emb,  @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
+SELECT id FROM t15 FORCE INDEX(vec_index15) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 
 --echo # Cleanup
 DROP TABLE t1;

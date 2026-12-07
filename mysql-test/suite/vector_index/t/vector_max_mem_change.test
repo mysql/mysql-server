@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 #
 # vector_index.vector_index_memory_basic
 
@@ -29,9 +31,9 @@ call mtr.add_suppression("Not enough memory to collect training dataset");
 --remove_file $vector_data_file
 
 # For a 1000 row table, if we set num_leaves to 100, the tree size will be around 4000.
-create vector index v1 on t1(j) distance_measure=cosine num_leaves=100;
-create vector index v2 on t2(j) distance_measure=cosine num_leaves=100;
-create vector index v3 on t3(j) distance_measure=cosine num_leaves=100;
+create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
+create vector index v2 on t2(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
+create vector index v3 on t3(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
 
 # At this point all index should be loaded
 --let $loaded_indexes = `select loaded_indexes from information_schema.innodb_vector_indexes_memory`
@@ -41,7 +43,7 @@ if ($loaded_indexes != 3) {
 
 --source suite/vector_index/include/reset_vector_tree_counters.inc
 # Setting to this value will force unloading of one index.
-set global cloudsql_vector_max_mem_size = 10240;
+set global innodb_vector_tab_max_mem_size = 10240;
 --let $loaded_indexes = `select loaded_indexes from information_schema.innodb_vector_indexes_memory`
 if ($loaded_indexes != 2) {
   --die Expected 2 loaded indexes
@@ -55,16 +57,16 @@ if ($tree_unloads != 1) {
 # Try creating an index. It should fail because of memory constraints.
 drop index v1 on t1;
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
-create vector index v1 on t1(j) distance_measure=cosine num_leaves=100;
+create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
 
 # Disable memory management
-set global innodb_cloudsql_vector_mem_regulation = off;
+set global innodb_vector_tab_mem_regulation = off;
 
 # Create index should work fine now
-create vector index v1 on t1(j) distance_measure=cosine num_leaves=100;
+create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
 
 # Verify that we can't reenable it
-set global innodb_cloudsql_vector_mem_regulation = on;
+set global innodb_vector_tab_mem_regulation = on;
 
 # We need to restart the server
 --source include/restart_mysqld.inc

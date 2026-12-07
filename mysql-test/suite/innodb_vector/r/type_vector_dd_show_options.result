@@ -1,0 +1,47 @@
+CREATE TABLE show_tab(id BIGINT PRIMARY KEY,v VECTOR(3));
+INSERT INTO show_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']')) FROM seq;
+CREATE VECTOR INDEX vi ON show_tab(v) USING IVF_AUX_TABLE(lists=4);
+# restart
+SET sql_mode='';
+SET @ddl='CREATE TABLE `show_tab` (
+  `id` bigint NOT NULL,
+  `v` vector(3) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+SET @expected_clause=' USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)';
+include/assert.inc [IVF_AUX_TABLE SHOW retains mandatory algorithm and effective options]
+PREPARE tab_ddl FROM @ddl;
+DEALLOCATE PREPARE tab_ddl;
+SET sql_mode='';
+SET sql_mode='ANSI';
+SET @ddl='CREATE TABLE "show_tab" (
+  "id" bigint NOT NULL,
+  "v" vector(3) DEFAULT NULL,
+  PRIMARY KEY ("id"),
+  VECTOR INDEX "vi" ("v") USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)
+)';
+SET @expected_clause=' USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)';
+include/assert.inc [IVF_AUX_TABLE SHOW retains mandatory algorithm and effective options]
+PREPARE tab_ddl FROM @ddl;
+DEALLOCATE PREPARE tab_ddl;
+SET sql_mode='';
+SET sql_mode='ANSI,NO_BACKSLASH_ESCAPES';
+SET @ddl='CREATE TABLE "show_tab" (
+  "id" bigint NOT NULL,
+  "v" vector(3) DEFAULT NULL,
+  PRIMARY KEY ("id"),
+  VECTOR INDEX "vi" ("v") USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)
+)';
+SET @expected_clause=' USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=4, encoding=sq8)';
+include/assert.inc [IVF_AUX_TABLE SHOW retains mandatory algorithm and effective options]
+PREPARE tab_ddl FROM @ddl;
+DEALLOCATE PREPARE tab_ddl;
+SET sql_mode=DEFAULT;
+SET debug='+d,vector_definition_show_oom';
+SHOW CREATE TABLE show_tab;
+SET debug='-d,vector_definition_show_oom';
+DROP TABLE show_tab;
+# Vector SHOW is parseable in normal and ANSI modes and propagates errors

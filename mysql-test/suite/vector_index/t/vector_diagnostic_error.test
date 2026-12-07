@@ -1,0 +1,19 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+CREATE TABLE diagnostic_error (id INT PRIMARY KEY, v VECTOR(3));
+INSERT INTO diagnostic_error WITH RECURSIVE seq(n) AS
+ (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+ SELECT n, TO_VECTOR('[1,2,3]') FROM seq;
+CREATE VECTOR INDEX vi ON diagnostic_error(v) USING IVF_AUX_TABLE(lists=1);
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,ivf_aux_table_i_s_fill_error';
+--error ER_OUT_OF_RESOURCES
+SELECT COUNT(*) FROM information_schema.INNODB_ALL_VECTOR_INDEXES;
+SET SESSION debug=@saved_debug;
+# The failed fill must release its cursor, dictionary references and MDL.
+--let $assert_text=The DD inventory remains usable after the injected fill error
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.INNODB_ALL_VECTOR_INDEXES a JOIN information_schema.INNODB_TABLES t ON a.TABLE_ID=t.TABLE_ID WHERE t.NAME="test/diagnostic_error"] = 1;
+SELECT COUNT(*) AS surviving_dd_descriptors FROM information_schema.INNODB_ALL_VECTOR_INDEXES a JOIN information_schema.INNODB_TABLES t ON a.TABLE_ID=t.TABLE_ID WHERE t.NAME='test/diagnostic_error';
+--source include/assert.inc
+DROP TABLE diagnostic_error;
+--echo Diagnostic fill errors reach SQL and release DD scan resources.

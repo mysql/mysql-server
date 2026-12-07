@@ -1,0 +1,38 @@
+SET SESSION vector_search_probes=DEFAULT;
+include/assert.inc [The shared default must request the backend's own heuristic]
+SET vector_search_probes=0;
+SELECT @@warning_count INTO @explicit_probe_warnings;
+include/assert.inc [Explicit automatic selection must not be clamped to one]
+SET vector_search_max_expansion_postings=0,vector_search_parallel=OFF,
+innodb_parallel_read_threads=1,vector_search_max_neighbors=5000;
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t(id INT PRIMARY KEY,v VECTOR(3) NOT NULL) ENGINE=InnoDB;
+INSERT INTO t WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',',MOD(i,31),']')) FROM seq;
+CREATE VECTOR INDEX vi ON t(v) USING IVF_AUX_TABLE(lists=8,encoding=SQ8);
+SET @q=TO_VECTOR('[1,2,3]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY;
+include/assert.inc [Probe-default checks must use ANN]
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+WHERE name='single_thread_queries');
+SELECT COUNT(*),SUM(id) INTO @n,@s FROM
+(SELECT id FROM t FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+include/assert.inc [Automatic IVF_AUX_TABLE probes must include the complete small index]
+SELECT count-@scans INTO @scan_batches FROM information_schema.innodb_metrics WHERE name='single_thread_queries';
+include/assert.inc [Automatic IVF_AUX_TABLE probes scan the small index in one group]
+SET vector_search_probes=1,vector_search_max_expansion_postings=1000000;
+SET @scans=(SELECT count FROM information_schema.innodb_metrics
+WHERE name='single_thread_queries');
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM t FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT count-@scans INTO @scan_batches FROM information_schema.innodb_metrics WHERE name='single_thread_queries';
+include/assert.inc [An explicit single probe scans eight groups while allowance remains]
+SET vector_search_probes=DEFAULT;
+SET vector_search_parallel=DEFAULT,innodb_parallel_read_threads=DEFAULT,
+vector_search_max_neighbors=DEFAULT,vector_search_max_expansion_postings=DEFAULT;
+DROP TABLE t;
+# Automatic probes preserve backend defaults; explicit probes override them

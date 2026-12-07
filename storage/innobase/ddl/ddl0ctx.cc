@@ -40,6 +40,10 @@ Created 2020-11-01 by Sunny Bains. */
 #include "ha_prototypes.h"
 #include "handler0alter.h"
 #include "row0log.h"
+#include "ut0stage.h"
+#include "vector0interface.h"
+
+#include <optional>
 
 namespace ddl {
 
@@ -50,7 +54,7 @@ Context::Context(trx_t *trx, dict_table_t *old_table, dict_table_t *new_table,
                  ddl::Sequence &sequence, bool skip_pk_sort, Alter_stage *stage,
                  const dict_add_v_col_t *add_v, TABLE *eval_table,
                  size_t max_buffer_size, size_t max_threads,
-                 bool vec_index_build) noexcept
+                 Build_adapter *build_adapter) noexcept
     : m_trx(trx),
       m_fts(ddl::fts_parser_threads),
       m_old_table(old_table),
@@ -67,7 +71,7 @@ Context::Context(trx_t *trx, dict_table_t *old_table, dict_table_t *new_table,
       m_skip_pk_sort(skip_pk_sort),
       m_max_buffer_size(max_buffer_size),
       m_max_threads(max_threads),
-      m_vec_index_build(vec_index_build) {
+      m_build_adapter(build_adapter) {
   ut_a(max_threads > 0);
 
   ut_a(!m_online ||
@@ -80,7 +84,7 @@ Context::Context(trx_t *trx, dict_table_t *old_table, dict_table_t *new_table,
 
   1. Online add index: flush dirty pages right before row_log_apply().
   2. Table rebuild: flush dirty pages before row_log_table_apply().
-  3. Vector index build: flush dirty pages of the sub_table
+  3. Adapted bulk build: flush dirty pages of the target table
 
   We use bulk load to create all types of indexes except spatial index,
   for which redo logging is enabled. If we create only spatial indexes,
@@ -101,19 +105,10 @@ Context::Context(trx_t *trx, dict_table_t *old_table, dict_table_t *new_table,
     m_key_numbers.push_back(key_numbers[i]);
   }
 
-  if (m_vec_index_build) {
-    /* There should be two indexes in the sub_table. */
-    ut_a(m_indexes.size() == 2);
-
-    /* We pass the key number of the vector index as the third key number. This
-     * is used internally by the ddl::Context to report error. */
-    m_key_numbers.push_back(key_numbers[2]);
-  }
-
   ut_a(m_trx->mysql_thd != nullptr);
   ut_a(m_add_cols == nullptr || m_col_map != nullptr);
   ut_a((m_old_table == m_new_table) == (m_col_map == nullptr) ||
-       m_vec_index_build);
+       m_build_adapter);
 
   trx_start_if_not_started(m_trx, true, UT_LOCATION_HERE);
 
@@ -520,9 +515,9 @@ dberr_t Context::read_init(Cursor *cursor) noexcept {
 
   m_cursor = cursor;
 
-  /* No need to set null checks and setup PK sort if we are doing vector index
-  build. */
-  if (m_vec_index_build) {
+  /* The adapter validates its converted target rows. Source PK ordering and
+  table-rebuild added-column checks do not describe these records. */
+  if (m_build_adapter) {
     return DB_SUCCESS;
   }
 
@@ -534,12 +529,36 @@ dberr_t Context::read_init(Cursor *cursor) noexcept {
 dberr_t Context::build() noexcept {
   Loader loader{*this};
 
-  const auto err = cleanup(loader.build_all());
+  auto err = cleanup(loader.build_all());
 
   /* Validate the indexes  after the pages have been flushed to disk.
   Otherwise we can deadlock between flushing and is_free page check. */
   ut_ad(err != DB_SUCCESS || loader.validate_indexes());
 
+  // Auxiliary-table backends use their original bulk-load pipeline. Do this
+  // after cleanup released the outer flush observer: their nested DDL context
+  // owns an observer for the auxiliary tablespace instead.
+  for (size_t i = 0; err == DB_SUCCESS && i < m_indexes.size(); ++i) {
+    auto *index = m_indexes[i];
+    if (!index->is_vector() || !index->vector_index->uses_own_build_scan()) {
+      continue;
+    }
+    // Each loader needs a fresh stage into which it can aggregate progress.
+    // Isolate nested builds from the outer scan and from sibling builds in
+    // the same ALTER. A single vector-only build keeps its original stage.
+    // Each scan reports its own phases; all nested workers finish before
+    // the local stage is destroyed.
+    std::optional<Alter_stage> backend_stage;
+    if (m_stage != nullptr && (loader.has_builders() || m_indexes.size() > 1)) {
+      backend_stage.emplace(*m_stage);
+    }
+    err = index->vector_index->build_with_scan(innobase_vector_build_context{
+        m_trx, m_table, backend_stage ? &*backend_stage : m_stage,
+        m_key_numbers[i], m_online, m_old_table != m_new_table});
+    if (err != DB_SUCCESS) {
+      set_error(err, i);
+    }
+  }
   return err;
 }
 

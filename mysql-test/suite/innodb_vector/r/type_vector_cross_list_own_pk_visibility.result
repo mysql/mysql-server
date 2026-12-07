@@ -1,0 +1,120 @@
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t_tab(id INT PRIMARY KEY,v VECTOR(3) NOT NULL,
+payload INT NOT NULL DEFAULT 0) ENGINE=InnoDB;
+INSERT INTO t_tab(id,v) WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON t_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE TABLE unrelated(id INT PRIMARY KEY,payload INT NOT NULL) ENGINE=InnoDB;
+INSERT INTO unrelated VALUES(1,0);
+CREATE TABLE fanout(n INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO fanout VALUES(0),(1);
+SET SESSION transaction_isolation='REPEATABLE-READ';
+SET vector_search_probes=8,vector_search_max_neighbors=4096;
+SET @q=TO_VECTOR('[12,0,0]');
+# t_tab: foreign vector moves lists before an own PK move
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SELECT id FROM t_tab FORCE INDEX(PRIMARY) WHERE id=12;
+id
+12
+UPDATE t_tab SET v=TO_VECTOR('[200000,0,0]') WHERE id=12;
+UPDATE unrelated SET payload=payload+1 WHERE id=1;
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+include/assert.inc [Unrelated writes preserve all snapshot-visible vector rows]
+SAVEPOINT before_own_pk;
+UPDATE t_tab SET id=2057 WHERE id=12;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY;
+include/assert.inc [Cross-list regression must use a vector distance scan]
+SELECT COUNT(*),SUM(id=12),SUM(id=2057)
+INTO @ann_count,@old_count,@new_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+include/assert.inc [Historical postings in other lists cannot expose a hidden old PK]
+SET vector_search_max_neighbors=100;
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Rejected historical proposals must not underfill the candidate heap]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Rejected historical proposals must not underfill the candidate heap]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Rejected historical proposals must not underfill the candidate heap]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Rejected historical proposals must not underfill the candidate heap]
+SET vector_search_parallel=OFF,vector_search_max_expansion_postings=0,
+vector_search_max_neighbors=4096;
+ROLLBACK TO SAVEPOINT before_own_pk;
+SELECT COUNT(*),SUM(id=12),SUM(id=2057)
+INTO @ann_count,@old_count,@new_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+include/assert.inc [Savepoint rollback restores the snapshot PK without stale own proposals]
+DELETE FROM t_tab WHERE id=12;
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+include/assert.inc [Own DELETE hides historical proposals from the old snapshot]
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Own DELETE rejections retain enough visible candidates]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Own DELETE rejections retain enough visible candidates]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Own DELETE rejections retain enough visible candidates]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) AS candidates;
+include/assert.inc [Own DELETE rejections retain enough visible candidates]
+SET vector_search_parallel=OFF,vector_search_max_expansion_postings=0,
+vector_search_max_neighbors=4096;
+ROLLBACK TO SAVEPOINT before_own_pk;
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS candidates;
+include/assert.inc [Savepoint rollback of own DELETE restores the snapshot row]
+UPDATE t_tab SET payload=1 WHERE id=12;
+SELECT COUNT(*),SUM(id=12) INTO @ann_count,@old_count FROM
+(SELECT id FROM t_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2048 ROWS ONLY) AS candidates;
+include/assert.inc [Duplicate cross-list proposals leave room for all visible rows]
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT d.id,f.n FROM t_tab d FORCE INDEX(vi) JOIN fanout f ON TRUE
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY;
+include/assert.inc [Fanout regression must keep the streaming ANN nested-loop plan]
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id=12)
+INTO @ann_count,@distinct_count,@old_count FROM
+(SELECT d.id,f.n FROM t_tab d FORCE INDEX(vi) JOIN fanout f ON TRUE
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4096 ROWS ONLY) AS joined_candidates;
+include/assert.inc [Accepted-key deduplication preserves fanout but suppresses later ANN visits]
+ROLLBACK;
+DROP TABLE t_tab,unrelated,fanout;

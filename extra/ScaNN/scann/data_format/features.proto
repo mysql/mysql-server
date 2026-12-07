@@ -18,8 +18,6 @@ syntax = "proto2";
 
 package research_scann;
 
-import "google/protobuf/timestamp.proto";
-
 message GenericFeatureVector {
   extensions 1000 to max;
 
@@ -81,15 +79,10 @@ message GenericFeatureVector {
 
   optional bytes userinfo = 17 [ctype = CORD];
 
-  message InsertionTimestamps {
-    optional google.protobuf.Timestamp insertion_timestamp = 1;
-
-    optional google.protobuf.Timestamp metadata_insertion_timestamp = 2;
-
-    optional google.protobuf.Timestamp userinfo_insertion_timestamp = 3;
-  }
-
-  optional google.protobuf.Timestamp expiration_timestamp = 20;
+  // IVF_AUX_TABLE does not use ScaNN expiration metadata. Keep the upstream tag
+  // and name reserved to prevent reuse when reading existing payloads.
+  reserved 20;
+  reserved "expiration_timestamp";
 
   optional uint64 feature_dim = 10 [default = 0xFFFFFFFFFFFFFFFF];
 

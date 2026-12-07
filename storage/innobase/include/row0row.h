@@ -75,6 +75,9 @@ constexpr uint32_t ROW_BUILD_FOR_PURGE = 1;
 constexpr uint32_t ROW_BUILD_FOR_UNDO = 2;
 /** build row for insert. */
 constexpr uint32_t ROW_BUILD_FOR_INSERT = 3;
+/** Build a logical vector entry's key fields only; field zero is DATA_MISSING.
+ */
+constexpr uint32_t ROW_BUILD_VECTOR_KEY = 4;
 /** When an insert or purge to a table is performed, this function builds
 the entry to be inserted into or purged from an index on the table.
 @param[in] row   Row which should be inserted or purged.

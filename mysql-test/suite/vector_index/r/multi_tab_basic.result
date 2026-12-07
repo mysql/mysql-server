@@ -1,0 +1,192 @@
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE multi_tab(id INT PRIMARY KEY, x INT NOT NULL,
+v VECTOR(2), w VECTOR(5), bad VECTOR(2), y INT NOT NULL DEFAULT 0, KEY x_key(x)) ENGINE=InnoDB;
+INSERT INTO multi_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,i,TO_VECTOR(CONCAT('[',1+MOD(i,11),',',1+MOD(i,17),']')),
+TO_VECTOR(CONCAT('[',1+MOD(i,13),',',1+MOD(i,19),',',1+MOD(i,23),',',1+MOD(i,29),',',1+MOD(i,31),']')),NULL,0
+FROM seq;
+CREATE VECTOR INDEX tab_v_l2 ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=sq8);
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=sq8);
+CREATE VECTOR INDEX tab_w_l2 ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6,encoding=sq8);
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE PROCEDURE check_multi_tab()
+BEGIN
+# This oracle compares every fixture row; LIMIT cannot override the heap cap.
+SET SESSION vector_search_max_neighbors=5000;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt oracle bypassed ANN';
+END IF;
+END|
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_v_l2 uses ANN rather than an exact-search fallback]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_v_cos uses ANN rather than an exact-search fallback]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_w_l2 uses ANN rather than an exact-search fallback]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_v_l2_alt uses ANN rather than an exact-search fallback]
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS final_index_plan_uses_ann;
+final_index_plan_uses_ann
+1
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+SELECT COUNT(*), COUNT(DISTINCT a.sub_table_id) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab'
+INTO @assert_count_1,@assert_count_2;
+include/assert.inc [Four TAB indexes have four distinct auxiliary tables]
+SELECT index_name,dimension,dist_measure,num_leaves FROM information_schema.innodb_vector_indexes WHERE table_name='test.multi_tab';
+index_name	dimension	dist_measure	num_leaves
+tab_v_cos	2	COSINE	8
+tab_v_l2	2	L2_SQUARED	4
+tab_v_l2_alt	2	L2_SQUARED	8
+tab_w_l2	5	L2_SQUARED	6
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+START TRANSACTION;
+UPDATE multi_tab SET y=y+1 WHERE id=1;
+UPDATE multi_tab SET x=x+1 WHERE id=1;
+UPDATE multi_tab SET v=TO_VECTOR('[-7,-8]') WHERE id=2;
+UPDATE multi_tab SET w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE id=3;
+UPDATE multi_tab SET v=TO_VECTOR('[9,8]'),w=TO_VECTOR('[7,6,5,4,3]') WHERE id=4;
+UPDATE multi_tab SET id=3000 WHERE id=5;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+SAVEPOINT s;
+UPDATE multi_tab SET v=NULL WHERE id=6;
+UPDATE multi_tab SET w=NULL WHERE id=7;
+UPDATE multi_tab SET v=NULL,w=NULL WHERE id=8;
+DELETE FROM multi_tab WHERE id=9;
+INSERT INTO multi_tab VALUES(4000,0,TO_VECTOR('[3,4]'),TO_VECTOR('[5,4,3,2,1]'),NULL,0);
+INSERT INTO multi_tab VALUES(4001,0,NULL,NULL,NULL,0);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2046	2046	1	1
+ROLLBACK TO SAVEPOINT s;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+ROLLBACK;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+UPDATE multi_tab SET v=NULL WHERE id=6;
+UPDATE multi_tab SET w=NULL WHERE id=7;
+UPDATE multi_tab SET v=TO_VECTOR('[10,9]') WHERE id=6;
+DELETE FROM multi_tab WHERE id=10;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2048	2048	1	1
+COMMIT;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2047	2047	1	1
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2047	2047	1	1
+CHECK TABLE multi_tab;
+Table	Op	Msg_type	Msg_text
+test.multi_tab	check	status	OK
+# restart
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_v_l2 uses ANN rather than an exact-search fallback]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_v_cos uses ANN rather than an exact-search fallback]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_w_l2 uses ANN rather than an exact-search fallback]
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [tab_v_l2_alt uses ANN rather than an exact-search fallback]
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS final_index_plan_uses_ann;
+final_index_plan_uses_ann
+1
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	2047	2047	1	1
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;

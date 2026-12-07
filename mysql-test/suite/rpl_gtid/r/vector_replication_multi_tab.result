@@ -1,0 +1,152 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE multi_tab(id INT PRIMARY KEY, x INT NOT NULL,
+v VECTOR(2), w VECTOR(5), bad VECTOR(2), y INT NOT NULL DEFAULT 0, KEY x_key(x)) ENGINE=InnoDB;
+INSERT INTO multi_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,i,TO_VECTOR(CONCAT('[',1+MOD(i,11),',',1+MOD(i,17),']')),
+TO_VECTOR(CONCAT('[',1+MOD(i,13),',',1+MOD(i,19),',',1+MOD(i,23),',',1+MOD(i,29),',',1+MOD(i,31),']')),NULL,0
+FROM seq;
+CREATE VECTOR INDEX tab_v_l2 ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=sq8);
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=sq8);
+CREATE VECTOR INDEX tab_w_l2 ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6,encoding=sq8);
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE PROCEDURE check_multi_tab()
+BEGIN
+# This oracle compares every fixture row; LIMIT cannot override the heap cap.
+SET SESSION vector_search_max_neighbors=5000;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt oracle bypassed ANN';
+END IF;
+END|
+CREATE VIEW multi_tab_bytes AS SELECT id,x,HEX(v) AS v_bytes,HEX(w) AS w_bytes,y FROM multi_tab;
+include/rpl/sync_to_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE VECTOR INDEX replica_only ON multi_tab(w) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+SET SESSION binlog_row_image='FULL';
+UPDATE multi_tab SET v=TO_VECTOR('[-7,-8]') WHERE id=1;
+UPDATE multi_tab SET w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE id=2;
+UPDATE multi_tab SET v=TO_VECTOR('[9,8]'),w=TO_VECTOR('[7,6,5,4,3]') WHERE id=3;
+SET SESSION binlog_row_image='MINIMAL';
+UPDATE multi_tab SET y=y+1 WHERE id=4;
+UPDATE multi_tab SET id=3000 WHERE id=5;
+UPDATE multi_tab SET v=NULL WHERE id=6;
+UPDATE multi_tab SET w=NULL WHERE id=7;
+DELETE FROM multi_tab WHERE id=8;
+INSERT INTO multi_tab VALUES(4000,0,TO_VECTOR('[3,4]'),TO_VECTOR('[1,2,3,4,5]'),NULL,0);
+CALL check_multi_tab();
+include/rpl/sync_to_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CALL check_multi_tab();
+include/diff_tables.inc [master:multi_tab_bytes,slave:multi_tab_bytes]
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='replica_only';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @n,@keys FROM
+(SELECT id FROM multi_tab FORCE INDEX(replica_only) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @en,@ekeys FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+#  Replica-local sibling receives applier PK NULL INSERT DELETE maintenance
+SELECT COUNT(*), MAX(queries) INTO @rpl_metadata_rows, @after_queries
+FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='replica_only';
+include/assert.inc [Replica-local sibling receives applier PK NULL INSERT DELETE maintenance]
+include/rpl/restart_server.inc [server_number=2]
+include/rpl/start_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CALL check_multi_tab();
+DROP INDEX tab_v_cos ON multi_tab;
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8);
+include/rpl/sync_to_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CALL check_multi_tab();
+#  Replicated sibling recreation leaves replica-local sibling intact
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='multi_tab' AND index_type='VECTOR';
+include/assert.inc [Replicated sibling recreation leaves replica-local sibling intact]
+include/assert_grep.inc [Auxiliary rows are not emitted as independent binlog events]
+DROP VIEW multi_tab_bytes;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;
+include/rpl/sync_to_replica.inc
+#  Replicated parent drop removes replicated and replica-local auxiliaries
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+include/assert.inc [Replicated parent drop removes replicated and replica-local auxiliaries]
+include/rpl/deinit.inc
+Multi-IVF_AUX_TABLE replication, restart and replica-local sibling checks passed.

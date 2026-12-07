@@ -1,0 +1,57 @@
+# First-class DD classification must survive reconstruction and restart.
+--source include/have_debug.inc
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE dd_tab(id BIGINT PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+# IVF_AUX_TABLE requires at least 1000 training rows. Use the real requirement.
+INSERT INTO dd_tab
+ WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']'))
+ FROM seq;
+CREATE VECTOR INDEX vi ON dd_tab(v) USING IVF_AUX_TABLE(lists=4,encoding=SQ8);
+# Existing IVF_AUX_TABLE behavior rejects an empty, untrained copy. This DD change
+# must preserve that contract and leave no partially created logical table.
+--disable_result_log
+--error ER_NOT_SUPPORTED_YET
+CREATE TABLE dd_tab_like LIKE dd_tab;
+--enable_result_log
+--let $assert_text= Rejected IVF_AUX_TABLE LIKE leaves no table
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='test' AND table_name='dd_tab_like'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+--source suite/innodb_vector/include/assert_vector_dd_identity.inc
+
+ALTER TABLE dd_tab ADD COLUMN payload INT DEFAULT 0, ALGORITHM=INSTANT;
+# IVF_AUX_TABLE COPY is also unsupported in the current backend; failure must leave
+# the existing identity intact, which the following DD assertion checks.
+--disable_result_log
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE dd_tab FORCE, ALGORITHM=COPY;
+--enable_result_log
+RENAME TABLE dd_tab TO dd_tab_renamed;
+--source suite/innodb_vector/include/assert_vector_dd_identity.inc
+--let $do_not_echo_parameters= 1
+--source include/restart_mysqld.inc
+--source suite/innodb_vector/include/assert_vector_dd_identity.inc
+SET vector_search_probes=4,vector_search_max_neighbors=5000,
+    vector_search_max_expansion_postings=0;
+SET @q=TO_VECTOR('[1,0,0]');
+--let $table= dd_tab_renamed
+# Nullable vectors need an explicit NULL-rejecting predicate for ANN.
+eval EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM $table FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY;
+--let $assert_text= Reopened DD identity must select an ANN scan
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+eval SELECT COUNT(*),SUM(id) INTO @n,@sum FROM
+  (SELECT id FROM $table FORCE INDEX(vi) WHERE v IS NOT NULL
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY) candidates;
+--let $assert_text= Reconstructed backend returns all 1000 seeded rows
+--let $assert_cond= [SELECT @n=1000 AND @sum=500500] = 1
+--source include/assert.inc
+DROP TABLE dd_tab_renamed;
+--enable_query_log
+--echo # VECTOR and IVF_AUX_TABLE DD identity survives ALTER, rename and restart

@@ -1,31 +1,70 @@
-use test;
-create table t1 (id int primary key, embeddings vector(4));
-# Insert rows with incompatible dimensions
-insert into t1 values (1, string_to_vector('[1.2, 2.0, -0.8]'));
-ERROR HY000: Provided vector dimensions (3) do not match the defined column dimensions (4).
-insert into t1 values (1, string_to_vector('[1.2]'));
-ERROR HY000: Provided vector dimensions (1) do not match the defined column dimensions (4).
-insert into t1 values (1, string_to_vector('[1.2, 2.0, -0.8, 54]'));
-# Update a row with incompatible dimensions
-update t1 set embeddings = string_to_vector('[1.2, 2.0, -0.8]') where id = 1;
-ERROR HY000: Provided vector dimensions (3) do not match the defined column dimensions (4).
-# Table has compatible dimensions except for the last row
-create table t3(i int primary key, j blob);
-insert into t3 select * from t2;
-insert into t3 values (1001, string_to_vector('[1.2, 2.0]'));
-delete from t2;
-# Insert rows with incompatible dimensions from another table
-insert into t2 select * from t3;
-ERROR HY000: Provided vector dimensions (2) do not match the defined column dimensions (3).
-select vector_to_string(j) from t2 where i in (1000, 999, 998, 997);
-vector_to_string(j)
-# Bulk insert rows with compatible dimensions
-select vector_to_string(j) from t4 where i in (8000, 7999, 7998, 7997);
-vector_to_string(j)
-[7.99700e+03,7.99800e+03,7.99900e+03]
-[7.99800e+03,7.99900e+03,8.00000e+03]
-[7.99900e+03,8.00000e+03,8.00100e+03]
-[8.00000e+03,8.00100e+03,8.00200e+03]
-# Bulk insert rows with incompatible dimensions (one row has one less dimension)
-ERROR 9020 (HY000) at line 2: Provided vector dimensions (2) do not match the defined column dimensions (3).
-drop table t1, t2, t3, t4, t5;
+SET @saved_mode=@@session.sql_mode;
+SET SESSION sql_mode='STRICT_ALL_TABLES';
+Warnings:
+Warning	3135	'NO_ZERO_DATE', 'NO_ZERO_IN_DATE' and 'ERROR_FOR_DIVISION_BY_ZERO' sql modes should be used with strict mode. They will be merged with strict mode in a future release.
+CALL mtr.add_suppression('IVF_AUX_TABLE training vector has 8 bytes; expected 12');
+CALL mtr.add_suppression('Failed to scan table and build index');
+CREATE TABLE t1(id INT PRIMARY KEY, embeddings VECTOR(4));
+INSERT INTO t1 VALUES(1,STRING_TO_VECTOR('[1.2,2,-0.8]')),
+(2,STRING_TO_VECTOR('[1.2]')),
+(3,STRING_TO_VECTOR('[1.2,2,-0.8,54]'));
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[1.2,2]') WHERE id=3;
+SELECT COUNT(*), SUM(OCTET_LENGTH(CAST(embeddings AS BINARY))) FROM t1
+INTO @assert_count_1,@assert_count_2;
+include/assert.inc [Unindexed vector columns accept shorter INSERT and UPDATE values]
+INSERT INTO t1 VALUES(4,STRING_TO_VECTOR('[1,2,3,4,5]'));
+ERROR 22001: Data too long for column 'embeddings' at row 1
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[1,2,3,4,5]') WHERE id=1;
+ERROR 22001: Data too long for column 'embeddings' at row 1
+INSERT INTO t1 VALUES(5,STRING_TO_VECTOR('[1,2,3,4]')),
+(6,STRING_TO_VECTOR('[1,2,3,4,5]'));
+ERROR 22001: Data too long for column 'embeddings' at row 2
+SELECT COUNT(*), MAX(id), SUM(OCTET_LENGTH(CAST(embeddings AS BINARY))) FROM t1
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+include/assert.inc [Oversized values reject the entire statement without changing earlier rows]
+CREATE TABLE t3(i INT PRIMARY KEY, j BLOB);
+INSERT INTO t3 SELECT i,CAST(j AS BINARY) FROM t2;
+INSERT INTO t3 VALUES(1001,STRING_TO_VECTOR('[1.2,2]'));
+DELETE FROM t2;
+INSERT INTO t2 SELECT * FROM t3 ORDER BY i;
+SELECT COUNT(*), SUM(OCTET_LENGTH(CAST(j AS BINARY))=8) FROM t2
+INTO @assert_count_1,@assert_count_2;
+include/assert.inc [Bulk copy into an unindexed column accepts the shorter value]
+CREATE VECTOR INDEX vi ON t2(j) USING IVF_AUX_TABLE(lists=10);
+ERROR HY000: CREATE VECTOR INDEX failed with error from storage engine: Vector index: building failed
+include/assert.inc [Index creation rejects the mismatched populated column]
+DELETE FROM t2 WHERE i=1001;
+CREATE VECTOR INDEX vi ON t2(j) USING IVF_AUX_TABLE(lists=10);
+START TRANSACTION;
+INSERT INTO t2 VALUES(30000,NULL);
+INSERT INTO t2 SELECT i+10000,j FROM t3 ORDER BY i;
+ERROR HY000: Got error 168 - 'Unknown (generic) error from engine' from storage engine
+SELECT COUNT(*), SUM(i=30000), SUM(i BETWEEN 10001 AND 11001) FROM t2
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+include/assert.inc [Indexed INSERT SELECT rolls back its 1000 valid prefix rows but preserves prior transaction work]
+ROLLBACK;
+SELECT COUNT(*), SUM(i=30000) FROM t2
+INTO @assert_count_1,@assert_count_2;
+include/assert.inc [Explicit rollback removes the earlier transaction's NULL row]
+include/assert.inc [Auxiliary index remains consistent after failed bulk copy]
+UPDATE t3 SET j=STRING_TO_VECTOR('[1.2,2,3]') WHERE i=1001;
+INSERT INTO t2 SELECT i+10000,j FROM t3 ORDER BY i;
+SELECT COUNT(*), SUM(i=30000), SUM(i BETWEEN 10001 AND 11001) FROM t2
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+include/assert.inc [Corrected bulk copy successfully maintains all indexed rows]
+include/assert.inc [Auxiliary index remains consistent after successful bulk copy]
+SELECT COUNT(*), MIN(OCTET_LENGTH(CAST(j AS BINARY))), MAX(OCTET_LENGTH(CAST(j AS BINARY))) FROM t4
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+include/assert.inc [All full-dimensional bulk values were stored]
+SELECT COUNT(*), SUM(OCTET_LENGTH(CAST(j AS BINARY))=8), SUM(i=7999 AND OCTET_LENGTH(CAST(j AS BINARY))=8) FROM t5
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+include/assert.inc [The second bulk dataset contains exactly its intended shorter row]
+CREATE VECTOR INDEX vi ON t5(j) USING IVF_AUX_TABLE(lists=10);
+ERROR HY000: CREATE VECTOR INDEX failed with error from storage engine: Vector index: building failed
+include/assert.inc [The failed larger build preserves all base rows and no logical index]
+UPDATE t5 SET j=STRING_TO_VECTOR('[7999,8000,8001]') WHERE i=7999;
+CREATE VECTOR INDEX vi ON t5(j) USING IVF_AUX_TABLE(lists=10);
+include/assert.inc [The larger build succeeds after correcting its one malformed row]
+DROP TABLE t1,t2,t3,t4,t5;
+SET SESSION sql_mode=@saved_mode;
+# Column maximum dimensions, IVF_AUX_TABLE exact dimensions and atomic bulk mutations verified

@@ -303,9 +303,14 @@ namespace info_schema {
   Changes:
   - WL#17054 Introduce Support for CHECK/NO CHECK at Table and Column Level,
   and UPDATE/NO UPDATE at Column Level in JSON Duality View
-  - Recognize SE_SPECIFIC index algorithms in I_S.STATISTICS.
+  - Report VECTOR indexes in I_S.STATISTICS and recognize SE_SPECIFIC
+  algorithms.
 */
 
+// TODO(WL#17393): Stock 26.10.0 already uses 261000. Before publishing the
+// vector changes to INFORMATION_SCHEMA.STATISTICS, assign the I_S version of
+// the first release that ships them and verify that upgrading a stock
+// 26.10.0 datadir installs the updated view definition.
 static const uint IS_DD_VERSION = 261000;
 static_assert((IS_DD_VERSION <= MYSQL_VERSION_ID) ||
                   ((IS_DD_VERSION == 800201) && (MYSQL_VERSION_ID >= 80020)),

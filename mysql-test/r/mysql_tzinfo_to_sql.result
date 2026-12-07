@@ -21,7 +21,7 @@ INSERT INTO time_zone_transition (Time_zone_id, Transition_time, Transition_type
 ,(@time_zone_id, -588841200, 1)
 ,(@time_zone_id, -578044800, 2)
 ;
-INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, Offset, Is_DST, Abbreviation) VALUES
+INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, `Offset`, Is_DST, Abbreviation) VALUES
 (@time_zone_id, 0, 32400, 0, 'CJT')
 ,(@time_zone_id, 1, 36000, 1, 'JDT')
 ,(@time_zone_id, 2, 32400, 0, 'JST')
@@ -212,7 +212,7 @@ INSERT INTO time_zone_transition (Time_zone_id, Transition_time, Transition_type
 ,(@time_zone_id, 2121901200, 6)
 ,(@time_zone_id, 2140045200, 7)
 ;
-INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, Offset, Is_DST, Abbreviation) VALUES
+INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, `Offset`, Is_DST, Abbreviation) VALUES
 (@time_zone_id, 0, 7200, 1, 'CEST')
 ,(@time_zone_id, 1, 3600, 0, 'CET')
 ,(@time_zone_id, 2, 7200, 1, 'CEST')
@@ -469,7 +469,7 @@ INSERT INTO time_zone_transition (Time_zone_id, Transition_time, Transition_type
 ,(@time_zone_id, 2121901200, 4)
 ,(@time_zone_id, 2140045200, 5)
 ;
-INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, Offset, Is_DST, Abbreviation) VALUES
+INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, `Offset`, Is_DST, Abbreviation) VALUES
 (@time_zone_id, 0, 3600, 1, 'BST')
 ,(@time_zone_id, 1, 0, 0, 'GMT')
 ,(@time_zone_id, 2, 7200, 1, 'BDST')
@@ -666,7 +666,7 @@ INSERT INTO time_zone_transition (Time_zone_id, Transition_time, Transition_type
 ,(@time_zone_id, 2121901200, 10)
 ,(@time_zone_id, 2140045200, 11)
 ;
-INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, Offset, Is_DST, Abbreviation) VALUES
+INSERT INTO time_zone_transition_type (Time_zone_id, Transition_type_id, `Offset`, Is_DST, Abbreviation) VALUES
 (@time_zone_id, 0, 561, 0, 'PMT')
 ,(@time_zone_id, 1, 3600, 1, 'WEST')
 ,(@time_zone_id, 2, 0, 0, 'WET')

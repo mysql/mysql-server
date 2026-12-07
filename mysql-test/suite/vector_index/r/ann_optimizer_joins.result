@@ -1,0 +1,93 @@
+SET @optimizer_before=@@optimizer_switch;
+SET explain_json_format_version=2;
+SET vector_search_probes=1,
+vector_search_parallel=OFF,vector_search_max_expansion_postings=1000000;
+CREATE TABLE aj_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO aj_docs WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+SELECT n,TO_VECTOR(CONCAT('[',IF(n<=10,n,100),',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON aj_docs(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=SQ8);
+CREATE TABLE aj_flags(id INT PRIMARY KEY,enabled INT NOT NULL);
+INSERT INTO aj_flags SELECT id,id>3 FROM aj_docs;
+CREATE TABLE aj_tags(id INT PRIMARY KEY,doc_id INT NOT NULL,
+label VARCHAR(40) NOT NULL,KEY by_doc(doc_id));
+INSERT INTO aj_tags SELECT id*10+1,id,CONCAT('doc',id,':tag1') FROM aj_docs;
+INSERT INTO aj_tags SELECT id*10+2,id,CONCAT('doc',id,':tag2') FROM aj_docs;
+INSERT INTO aj_tags SELECT id*10+3,id,CONCAT('doc',id,':tag3') FROM aj_docs;
+ANALYZE TABLE aj_docs,aj_flags,aj_tags;
+Table	Op	Msg_type	Msg_text
+test.aj_docs	analyze	status	OK
+test.aj_flags	analyze	status	OK
+test.aj_tags	analyze	status	OK
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id FROM aj_docs d FORCE INDEX(vi) STRAIGHT_JOIN aj_flags f ON f.id=d.id WHERE f.enabled=1 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [The ANN source must remain on the driving side of a nested loop]
+SELECT GROUP_CONCAT(id ORDER BY id) INTO @ids FROM
+(SELECT d.id FROM aj_docs d FORCE INDEX(vi)
+STRAIGHT_JOIN aj_flags f ON f.id=d.id WHERE f.enabled=1
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+include/assert.inc [Joined rejection must refill three surviving rows]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id,t.id AS tid,t.label FROM aj_docs d FORCE INDEX(vi) STRAIGHT_JOIN aj_flags f ON f.id=d.id STRAIGHT_JOIN aj_tags t ON t.doc_id=d.id WHERE f.enabled=1 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+SET @sort_path=REPLACE(JSON_UNQUOTE(JSON_SEARCH(@plan,'one','sort')),
+'.access_type','');
+include/assert.inc [Final sorting wraps the survivor LIMIT above the complete join]
+SELECT COUNT(*),COUNT(DISTINCT did),COUNT(DISTINCT tid),
+SUM(label=CONCAT('doc',did,':tag',MOD(tid,10)))
+INTO @rows,@docs,@tags,@labels FROM
+(SELECT d.id AS did,t.id AS tid,t.label FROM aj_docs d FORCE INDEX(vi)
+STRAIGHT_JOIN aj_flags f ON f.id=d.id
+STRAIGHT_JOIN aj_tags t ON t.doc_id=d.id WHERE f.enabled=1
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Five joined rows from two documents retain five distinct inner rows and their payload]
+START TRANSACTION;
+UPDATE aj_docs SET v=TO_VECTOR('[0.5,0,0]') WHERE id=4;
+SELECT COUNT(*),COUNT(DISTINCT tid) INTO @rows,@tags FROM
+(SELECT t.id AS tid FROM aj_docs d FORCE INDEX(vi)
+STRAIGHT_JOIN aj_flags f ON f.id=d.id
+STRAIGHT_JOIN aj_tags t ON t.doc_id=d.id WHERE f.enabled=1
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Repeated proposals must not duplicate fanout, or suppress legitimate fanout]
+ROLLBACK;
+PREPARE aj_stmt FROM
+'SELECT COUNT(*),COUNT(DISTINCT tid),SUM(label=CONCAT("doc",did,":tag",MOD(tid,10))) INTO @rows,@tags,@labels FROM
+ (SELECT d.id AS did,t.id AS tid,t.label FROM aj_docs d FORCE INDEX(vi)
+ STRAIGHT_JOIN aj_flags f ON f.id=d.id
+ STRAIGHT_JOIN aj_tags t ON t.doc_id=d.id WHERE f.id>?
+ ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST ? ROWS ONLY) hits';
+SET @threshold=3,@lim=5;
+EXECUTE aj_stmt USING @threshold,@lim;
+include/assert.inc [Prepared joined ANN preserves the first execution's fanout and payload]
+SET @threshold=5,@lim=8;
+EXECUTE aj_stmt USING @threshold,@lim;
+include/assert.inc [Prepared joined ANN resets admission and binds the new LIMIT and filter]
+DEALLOCATE PREPARE aj_stmt;
+SELECT COUNT(*) INTO @rows FROM
+(SELECT id FROM aj_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits
+JOIN aj_flags f ON f.id=hits.id WHERE f.enabled=1;
+include/assert.inc [An outer filter must not refill a completed ANN subquery]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id FROM aj_flags f STRAIGHT_JOIN aj_docs d FORCE INDEX(vi) ON d.id=f.id WHERE f.enabled=1 ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [The optimizer combination must remain unchanged]
+DROP TABLE aj_tags,aj_flags,aj_docs;
+SET @optimizer_before=NULL,@q=NULL,@plan=NULL,@sort_path=NULL,@ids=NULL,
+@rows=NULL,@docs=NULL,@tags=NULL,@labels=NULL,@threshold=NULL,@lim=NULL;
+SET explain_json_format_version=DEFAULT;
+SET vector_search_probes=DEFAULT,
+vector_search_parallel=DEFAULT,vector_search_max_expansion_postings=DEFAULT;
+# ANN joins: post-join admission, fanout, payload and fallback verified

@@ -1,0 +1,86 @@
+Continuous validation of a built branch tip
+
+run_continuous.py orchestrates the two independent fuzzer implementations; it
+does not combine their oracles. It requires Linux and Python 3.10 or newer with
+the same PyMySQL dependency used by the fuzzers.
+
+Example:
+  python run_continuous.py --config checkpoint.json \
+    --artifacts /export/home/tmp/scratch/ivf-fuzz-reports \
+    --scratch /export/home/tmp/scratch/ivf-fuzz-data
+
+checkpoint.json is an atomically replaced configuration, published only after
+building/testing a branch tip. Required fields:
+  revision: full 40-character commit ID
+  validated: true
+  source: absolute source directory
+  builds: {"debug": "/path/to/debug-build", "release": "/path/to/release-build"}
+  fuzzers: directory containing vector_fuzzer/ and vector-fuzzer/
+  python: absolute Python executable
+  hashes: {"/absolute/file": "SHA256", ...}
+
+The hashes must include each mysqld and both fuzzer programs; the controller
+also records source/configuration/validation-proof hashes. They are checked
+before and after every campaign. A new commit does not silently acquire the
+previous commit's test certification. The branch controller builds and tests
+the new tip, then atomically publishes its configuration under the operation
+lock. No git fetch, checkout, build, or production data is managed by this file.
+
+Each campaign uses a fresh local datadir, 256 MiB buffer pool, 64 MiB redo, and
+no network listener. It alternates both fuzzers, Debug/Release, IVF_AUX_TABLE,
+EUCLIDEAN/COSINE/DOT with SQ8, five distributions, and serial/parallel searches.
+Queries use multiple probes/limits and filters; transactions include DML,
+savepoints, exhaustive MVCC rounds, and the independent Python float32 oracle.
+The 5040-case schedule repeats with fresh seeds, alternating integer and composite
+(id,label) primary keys. Composite mode keeps id unique for current-row DML
+targeting; the oracles and point checks use the complete physical key. An old
+snapshot combined with own writes can contain two labels for one id despite
+UNIQUE(id). Label changes exercise variable-length physical key replacement,
+including payload updates, REPLACE, UPSERT, savepoints and old-version reads.
+Both fuzzers and both builds exercise composite keys in the first four campaigns.
+Exhaustive MVCC rounds also follow a foreign commit with the reader's own
+payload-only and primary-key updates. They compare against the current PRIMARY
+oracle after each own write and the original snapshot after savepoint rollback.
+Counters distinguish attempted checks from updates which reached a current row.
+The integration branch uses
+Google's distance-only candidate policy. Campaigns explicitly select
+--ann-stability diagnostic: candidate membership/order/count changes are logged,
+not treated as a promised ANN repeatability contract. Every returned row must
+still satisfy visibility, version, score, ordering, uniqueness and predicates;
+common rows must retain identical values/scores and exact scans must repeat.
+Exhaustive unfiltered cardinality checks remain hard failures. Both standalone
+fuzzers default to strict candidate stability for reproducing that design issue.
+
+The scheduler rotates both tools and both build flavors through ordinary,
+capacity-off/on, overfetch, history, structural and restart profiles.
+Capacity profiles use one fully probed list, limits 499/500/501/1000, an explicit
+candidate cap of 10, and iterative filtering OFF/ON respectively. This tests
+K greater than C without the fuzzers changing C to fit the query LIMIT.
+Overfetch uses limits1/10/50, cap500 and iterative ON. History adds two
+coordinated A-B-A/key-reuse rounds plus one DDL round in the hyphen fuzzer;
+the underscore fuzzer retains its independent random/coordinated workloads.
+Structural uses 1024D/129D columns and composite keys with labels up to600
+characters. Restart verifies all committed base-row bytes across clean
+shutdown, then runs the fuzzer again against the reopened table. It does not
+simulate a crash. Every fresh campaign starts with filtered completeness
+checks; reused restart tables deliberately do not repeat that fresh-only check.
+See README.txt for the precise guarantees and remaining coverage gaps.
+Provenance records the profile and exact command. These campaigns use the
+new_contract.md semantics; old frozen inputs retain their original settings.
+
+Each scheduled configuration runs first with hypergraph, then traditional.
+The optimizer is explicit in provenance, connection events and summaries, and
+every fuzzer connection verifies its setting. Approximate results from the two
+independent campaigns are not required to be identical.
+
+Create PAUSE in the artifact directory to pause between bounded campaigns;
+remove PAUSE to resume. Create STOP to finish after the active campaign.
+The shared /export/home/tmp/scratch/.remote-tools.lock is released between
+campaigns so builds, MTR and profiling can run exclusively. A supervisor.lock
+prevents two instances from using the same artifact directory.
+
+Any failure or timeout stops the supervisor and retains its datadir, SQL trace,
+seed, exact arguments, binary hashes and server logs. Successful fresh datadirs
+are removed after evidence is saved. No previous failed vardir is deleted.
+Use --campaigns 2 for a bounded smoke run; zero (the default) runs continuously.
+status.json and supervisor-failure.txt provide the monitoring interface.

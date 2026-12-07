@@ -90,8 +90,8 @@ bool PT_handler_read_base::do_contextualize(Parse_context *pc) {
 
   Item *one = new (thd->mem_root) Item_int(1);
   if (one == nullptr) return true;  // OOM
-  select->select_limit = one;
-  select->offset_limit = nullptr;
+  select->set_result_limit(one);
+  assert(select->result_offset() == nullptr);
 
   const LEX_CSTRING db = {any_db, strlen(any_db)};
   auto table =

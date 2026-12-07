@@ -1,9 +1,10 @@
 // Copyright (c) 2026, Oracle and/or its affiliates.
 // Copyright 2026 Google LLC
 
-/** @file vector/kmeans/kmeans0index.cc
+/** @file vector/tree/kmeans0index.cc
  KMeans index object type in MySQL */
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -11,31 +12,30 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
-#include <thread>
-#include <algorithm>
-#include <cmath>
 
+#include "kmeans0index.h"
+#include "kmeans0searcher.h"
+#include "kmeans0table.h"
+#include "kmeans0types.h"
+#include "vector0build.h"
 #include "vector0cfg.h"
 #include "vector0pk.h"
-#include "vector0build.h"
-#include "vector0types.h"
-#include "vector0index.h"
-#include "kmeans0types.h"
-#include "kmeans0index.h"
-#include "kmeans0table.h"
-#include "kmeans0searcher.h"
+#include "vector0tab_types.h"
 
-#include "my_dbug.h"
 #include "my_compiler.h"
+#include "my_dbug.h"
+#include "my_sys.h"
 #include "row0pread.h"
+#include "scope_guard.h"
 #include "trx0trx.h"
 #include "ut0dbg.h"
 #include "ut0log.h"
 
-#include "sql/sql_class.h"
 #include "sql/current_thd.h"
+#include "sql/sql_class.h"
 
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -44,9 +44,11 @@
 
 namespace ib_vector {
 
-KMeansIndex::KMeansIndex(const std::string& name, const std::string& base_table,
-                     VectorCfg&& cfg)
-    : VectorIndex(name, base_table, std::move(cfg)),
+KMeansIndex::KMeansIndex(const std::string &name, const std::string &base_table,
+                         VectorCfg &&cfg)
+    : m_name(name),
+      m_base_table(base_table),
+      m_config(std::move(cfg)),
       m_quantizer((IndexType)m_config[Options::INDEX_TYPE]) {
   // verify that all necessary data are set
   ut_a(m_config.find(Options::INDEX_TYPE));
@@ -58,10 +60,11 @@ KMeansIndex::KMeansIndex(const std::string& name, const std::string& base_table,
 
   m_dataset->set_dimensionality((int)m_config[Options::VECTOR_DIMENSION]);
   m_state.store(INDEX_PENDING_TRAIN);
-  m_status = "Index object created";
+  set_status("Index object created");
 }
 
-index_err_t KMeansIndex::append_to_dataset(Vector& vector) {
+index_err_t KMeansIndex::append_to_dataset(Vector &vector) {
+  ut_d(debug_assert_no_scan());
   // this function can be called in parallel, proper locking should be
   // acquired by the caller
 
@@ -72,7 +75,8 @@ index_err_t KMeansIndex::append_to_dataset(Vector& vector) {
   ut_ad(m_dataset != nullptr);
 
   // no normalization required now, it will be done later by train() in batches
-  auto d_wrap = kmeans_wrapper::CreateDatapointFromPtr(vector.data(), vector.size());
+  auto d_wrap =
+      kmeans_wrapper::CreateDatapointFromPtr(vector.data(), vector.size());
   VectorDatapointPtr dp = d_wrap.get();
 
   /* It is possible that training has already been aborted by some other thread
@@ -111,6 +115,7 @@ index_err_t KMeansIndex::append_to_dataset(Vector& vector) {
 }
 
 dberr_t KMeansIndex::persist(PersistType type, ...) {
+  ut_d(debug_assert_no_scan());
   va_list args;
   va_start(args, type);
   auto ret = persist_impl(type, args);
@@ -124,16 +129,16 @@ dberr_t KMeansIndex::persist_impl(PersistType type, va_list args) {
     // persistence is obsolete after vector feature's GA
     ut_error;
   } else if (type == PersistType::PAGED) {
-    que_thr_t* thr = va_arg(args, que_thr_t*);
-    CreateVectorIndexInfo* create_info = va_arg(args, CreateVectorIndexInfo*);
+    que_thr_t *thr = va_arg(args, que_thr_t *);
+    CreateVectorIndexInfo *create_info = va_arg(args, CreateVectorIndexInfo *);
     return persist_to_table(thr, create_info);
   } else {
     return DB_UNSUPPORTED;
   }
 }
 
-dberr_t KMeansIndex::persist_to_table(que_thr_t* thr,
-                                    CreateVectorIndexInfo* create_info) {
+dberr_t KMeansIndex::persist_to_table(que_thr_t *thr,
+                                      CreateVectorIndexInfo *create_info) {
   auto writer =
       VectorPersist::create<PersistType::PAGED>(this, thr, create_info);
 
@@ -141,11 +146,11 @@ dberr_t KMeansIndex::persist_to_table(que_thr_t* thr,
 }
 
 dberr_t KMeansIndex::reload(PersistType type, ...) {
+  ut_d(debug_assert_runtime_writable());
   va_list args;
   va_start(args, type);
-  auto ret = reload_impl(type, args);
-  va_end(args);
-  return ret;
+  auto finish_args = create_scope_guard([&] { va_end(args); });
+  return reload_impl(type, args);
 }
 
 dberr_t KMeansIndex::reload_impl(PersistType type, va_list args) {
@@ -154,15 +159,15 @@ dberr_t KMeansIndex::reload_impl(PersistType type, va_list args) {
     // persistence is obsolete after vector feature's GA
     ut_error;
   } else if (type == PersistType::PAGED) {
-    dict_table_t* base_table = va_arg(args, dict_table_t*);
+    dict_index_t *vector_index = va_arg(args, dict_index_t *);
     m_current_size = 1;
-    return reload_from_table(base_table);
+    return reload_from_table(vector_index);
   } else {
     return DB_UNSUPPORTED;
   }
 }
 
-dberr_t KMeansIndex::reload_from_table(dict_table_t* base_table) {
+dberr_t KMeansIndex::reload_from_table(dict_index_t *vector_index) {
   absl::WriterMutexLock lock(m_mutex);
 
   // it is possible that some other thread had just loaded it
@@ -170,40 +175,33 @@ dberr_t KMeansIndex::reload_from_table(dict_table_t* base_table) {
     return DB_SUCCESS;
   }
 
-  auto loader = VectorPersist::create<PersistType::PAGED>(this, base_table);
+  auto loader = VectorPersist::create<PersistType::PAGED>(this, vector_index);
 
   return loader->load().first;
 }
 
-std::pair<std::shared_ptr<VectorPersist>, dberr_t>
-KMeansIndex::sync_mutation(que_thr_t* thr) {
-  auto writer =
-      VectorPersist::create<PersistType::PAGED>(
-          this, thr, (CreateVectorIndexInfo*)nullptr);
-
-  dberr_t err = writer->sync_mutation(thr);
-
-  return std::pair(writer, err);
-}
-
 bool KMeansIndex::set_partitioner(const char *buf, size_t len) {
+  DBUG_EXECUTE_IF("vector_tab_reject_loaded_partitioner", return false;);
+  ut_d(debug_assert_runtime_writable());
   generate_kmeans_native_cfg();
 
   std::vector<uint8_t> cfg_buf(m_native_kmeans_config.ByteSizeLong());
   m_native_kmeans_config.SerializeToArray(cfg_buf.data(), cfg_buf.size());
 
-  auto interface_config = kmeans_wrapper::ParseKMeansConfigBinary(
-      cfg_buf.data(), cfg_buf.size());
+  auto interface_config =
+      kmeans_wrapper::ParseKMeansConfigBinary(cfg_buf.data(), cfg_buf.size());
 
   auto interface_partitioner = kmeans_wrapper::CreatePartitioner(
       reinterpret_cast<const uint8_t *>(buf), len, interface_config.get());
 
   if (interface_partitioner) {
     if (m_config.find(Options::NUM_TLP)) {
-      m_query_partitioner = std::make_shared<TreeBruteForceSecondLevelWrapper<VectorDataT>>(
-          std::move(interface_partitioner));
+      m_query_partitioner =
+          std::make_shared<TreeBruteForceSecondLevelWrapper<VectorDataT>>(
+              std::move(interface_partitioner));
     } else {
-      m_query_partitioner = std::make_shared<Partitioner>(std::move(interface_partitioner));
+      m_query_partitioner =
+          std::make_shared<Partitioner>(std::move(interface_partitioner));
     }
     m_query_partitioner->set_tokenization_mode(UntypedPartitioner::QUERY);
 
@@ -215,6 +213,7 @@ bool KMeansIndex::set_partitioner(const char *buf, size_t len) {
 }
 
 void KMeansIndex::restore_mutate_partitioner() {
+  ut_d(debug_assert_runtime_writable());
   // Use the base partitioner wrapped by TLP, instead of TLP itself for mutate
 
   if (!m_config.find(Options::NUM_TLP)) {
@@ -223,8 +222,8 @@ void KMeansIndex::restore_mutate_partitioner() {
     m_mutate_partitioner = std::move(part);
   } else {
     auto tlp =
-      dynamic_cast<const TreeBruteForceSecondLevelWrapper<VectorDataT>*>(
-        m_query_partitioner.get());
+        dynamic_cast<const TreeBruteForceSecondLevelWrapper<VectorDataT> *>(
+            m_query_partitioner.get());
     ut_a(tlp);
     auto base = tlp->base();
     auto p2 = base->Clone();
@@ -234,152 +233,69 @@ void KMeansIndex::restore_mutate_partitioner() {
 }
 
 bool KMeansIndex::set_multipliers(ConstVectorSpan mult) {
+  ut_d(debug_assert_runtime_writable());
   ut_a(mult.size() == (size_t)m_config[Options::VECTOR_DIMENSION]);
   m_quantizer.set_multipliers(mult);
   return true;
 }
 
-index_err_t KMeansIndex::get_neighbors(Vector&& query, Neighbors& neighbors,
-                                     VectorSearchOptions search_options,
-                                     dict_index_t* sub_table_index,
-                                     trx_t* trx) {
+index_err_t KMeansIndex::prepare_search(VectorDatapoint &query,
+                                        VectorDatapoint &scoring_query,
+                                        KMeansSearchParameters &parameters,
+                                        int &probes, uint32_t max_probes,
+                                        Partitions &parts,
+                                        bool cache_next_group) {
+  ut_d(debug_assert_scan());
   if (m_state.load() != INDEX_READY_TO_USE) {
     return NOT_PERMITTED;
   }
-
   if (m_current_size == 0) {
     return INDEX_EMPTY;
   }
 
-  // adjust the search parameters if necessary
-  auto n_search_parts = search_options.num_leaves_to_search;
-  auto n_neighbors = search_options.num_neighbors;
-  if (!n_neighbors) {
-    ut_ad(m_config.find(Options::NUM_NEIGHBORS));
-    n_neighbors = (int)m_config[Options::NUM_NEIGHBORS];
+  parameters.pk_fixed_len = pk_fixed_len();
+  parameters.distance = dist_measure();
+  parameters.dimensions = dims();
+  parameters.partitions = num_partitions();
+  normalize_data(query.get());
+  scoring_query = kmeans_wrapper::CreateDatapointFromPtr(
+      query->float_values(), query->dimensionality());
+  // L2 scoring needs the norm BEFORE applying inverse quantization scales.
+  parameters.query_l2_norm = parameters.distance == DistMeasure::L2_SQUARED
+                                 ? SquaredL2Norm(query.get())
+                                 : 0;
+  auto span = absl::MakeSpan(scoring_query->mutable_float_values(),
+                             scoring_query->dimensionality());
+  inverse_quantize(span);
+
+  if (probes <= 0) {
+    probes = m_config[Options::NUM_QUERY_PARTITIONS];
   }
-  const auto n_expected_results = n_neighbors;
-
-  // figure out stream query related parameters
-  auto stream_id = search_options.stream_id;
-  auto stream_start = stream_id ? !has_cached_query(stream_id) : false;
-
-  const auto n_neighbors_limit =
-       current_thd->variables.cloudsql_vector_iterative_filtering_max_neighbors;
-
-  std::shared_ptr<KMeansQueryData> kmeans_query_data = nullptr;
-  if (stream_id) {
-    if (stream_start) {
-      ut_a(sub_table_index);
-      // init its query cache before the first stream query starts
-      kmeans_query_data = std::make_shared<KMeansQueryData>();
-      kmeans_query_data->saved_sub_table_handle = sub_table_index->table;
-      add_cached_query(stream_id,
-                       std::static_pointer_cast<QueryData>(kmeans_query_data));
-    } else {
-      ut_ad(sub_table_index == nullptr);
-      auto query = cached_query(stream_id);
-      query->num_stream_calls++;
-      // if there are enough results returned already, no more scans
-      if (query->num_returned_results >= n_neighbors_limit) {
-        return NOT_ENOUGH_DATA_POINTS;
-      } else if (!query->cached_results.empty()) {
-        // directly return the requested (or remaining) number of results
-        pop_cached_results(stream_id, neighbors, n_expected_results);
-        return SUCCESS;
-      } else {
-          sub_table_index = ((dict_table_t*)query->saved_sub_table_handle)
-                                ->first_index();
-          kmeans_query_data = std::static_pointer_cast<KMeansQueryData>(query);
-      }
-    }
+  probes = std::min<int>(probes,
+                         std::min<uint32_t>(max_probes, parameters.partitions));
+  if (probes <= 0) {
+    return NOT_PERMITTED;
   }
-
-  // a sub_table scan is needed if reach here
-
-  ut_ad(sub_table_index && trx);
-
-  auto d = kmeans_wrapper::CreateDatapointFromPtr(query.data(), query.size());
-  auto dp = normalize_data(d.get());
-
-  bool tokenization_needed = !stream_id || stream_start;
-  Partitions parts;
-  auto n_tokenized_parts = std::min(n_search_parts,
-                                    (int)m_config[Options::NUM_PARTITIONS]);
-
-  n_search_parts = (n_search_parts <= 0)
-                 ? (int)m_config[Options::NUM_QUERY_PARTITIONS]
-                 : n_search_parts;
-
-  if (tokenization_needed) {
-    if (stream_start) {
-      // at the beginning of a stream query, rank all partitions in one go
-      n_tokenized_parts = m_config[Options::NUM_PARTITIONS];
-    }
-    auto& p = stream_start ? kmeans_query_data->cached_parts : parts;
-
-    if (n_tokenized_parts > 0) {
-      m_query_partitioner.tokenize(dp, &p, n_tokenized_parts);
-    } else {
-      m_query_partitioner.tokenize(dp, &p);
-    }
-
-    if (stream_start) {
-      pop_cached_parts(stream_id, parts, n_search_parts);
-    }
-  } else if (stream_id) {
-    // in case partitions run out earlier than dp
-    if (kmeans_query_data->cached_parts.empty()) {
-      return NOT_ENOUGH_DATA_POINTS;
-    }
-    pop_cached_parts(stream_id, parts, n_search_parts);
-  }
-
-  if (stream_id) {
-    // if a sub_table scan is required for a stream query, rank all data points
-    n_neighbors = n_neighbors_limit;
-  }
-
-  KMeansSearcher searcher(this, d, parts, n_neighbors, sub_table_index, trx);
-
-  auto& ann_results = stream_id
-                    ? kmeans_query_data->cached_results
-                    : neighbors;
-
-  auto err = searcher.get_neighbors(ann_results);
-
-  if (stream_id) {
-    // simulate the sparse partitions behavior for testing purpose
-    DBUG_EXECUTE_IF(
-      "vector_stream_query_simulate_sparse_partitions", {
-      if (kmeans_query_data->num_stream_calls % 2 == 0) {
-        kmeans_query_data->cached_results.clear();
-        err = DB_VEC_INDEX_NOT_ENOUGH_DATA;
-      } else if (!kmeans_query_data->cached_results.empty()) {
-        kmeans_query_data->cached_results.erase(
-            kmeans_query_data->cached_results.begin(),
-            kmeans_query_data->cached_results.end() - 1);
-      }
-    });
-
-    pop_cached_results(stream_id, neighbors, n_expected_results);
-  }
-
-  // if the sub_table scan could not find any rows to scan, i.e., there are no
-  // rows with given partition id
-  if (err == DB_VEC_INDEX_NOT_ENOUGH_DATA) {
-    // it is still retryable in stream mode, but not so otherwise
-    return stream_id ? SUCCESS : NOT_ENOUGH_DATA_POINTS;
-  } else if (err != DB_SUCCESS) {
-    return KMEANS_ERROR;
-  }
-
-  return SUCCESS;
+  const auto cached =
+      cache_next_group
+          ? std::min<uint64_t>(uint64_t{2} * probes, parameters.partitions)
+          : static_cast<uint64_t>(probes);
+  return search_partitions(query.get(), parts, static_cast<int>(cached));
 }
 
-dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
+index_err_t KMeansIndex::search_partitions(VectorDatapointPtr query,
+                                           Partitions &parts, int count) {
+  ut_d(debug_assert_scan());
+  ut_ad(count > 0);
+  return m_query_partitioner.tokenize(query, &parts, count);
+}
+
+dberr_t KMeansIndex::collect_training_data(dict_index_t *vector_index,
+                                           trx_t *trx) {
+  ut_d(debug_assert_no_scan());
+  ut_a(is_table_index(vector_index));
+  auto *index = vector_index->table->first_index();
   ut_a(index->is_clustered());
-  ut_a(index_has_vector_col(index));
 
   size_t parallelism = 4;
   if (current_thd) {
@@ -398,9 +314,9 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
   Counter::clear(n_processed);
   std::vector<mem_heap_t *, ut::allocator<mem_heap_t *>> heaps;
 
-  const uint32_t vector_pos = get_vector_col_pos(index);
+  const uint32_t vector_pos = get_vector_col_pos(vector_index);
   ut_a(index->get_n_total_fields() >= vector_pos);
-  [[maybe_unused]] const uint32_t dim = get_vector_dim(index);
+  const uint32_t dim = get_vector_dim(vector_index);
   ut_ad(valid_dimensions(dim) &&
         (int)dim == (int)m_config[Options::VECTOR_DIMENSION]);
   auto col = index->get_field(vector_pos)->col;
@@ -433,8 +349,8 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
     /* Beyond that we calculate the sampling ratio dynamically */
     double total_recs = static_cast<double>(Counter::total(n_recs));
     int num_parts = customized_num_partitions
-                  ? customized_num_partitions
-                  : compute_num_partitions((size_t)total_recs);
+                        ? customized_num_partitions
+                        : compute_num_partitions((size_t)total_recs);
 
     return (Counter::get(n_processed, id) == 0 ||
             total_processed / total_recs < m_min_sample_ratio ||
@@ -459,6 +375,12 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
   // to get an accurate row count.
   std::atomic<bool> stop_collecting{false};
 
+  // Capture the session's debug setting before entering parallel workers.
+  // This simulates an invalid row missed by training's sampling, so the
+  // independent backfill validation can be exercised deterministically.
+  const bool skip_mismatched_training_row =
+      DBUG_EVALUATE_IF("vector_tab_skip_mismatched_training_row", true, false);
+
   err = reader.add_scan(trx, config, [&](const Parallel_reader::Ctx *ctx) {
     const auto rec = ctx->m_rec;
     auto offsets = ctx->m_offsets;
@@ -481,9 +403,20 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
 
     /* Read vector data. */
     Vector emb;
-    ulint len =
-        copy_embedding_from_rec(index, rec, offsets, vector_pos, heap, emb);
-    ut_a(len != UNIV_SQL_NULL);
+    ulint len = copy_embedding_from_rec(index, rec, offsets, vector_pos, dim,
+                                        heap, emb);
+    if (len == UNIV_SQL_NULL) {
+      return DB_VEC_INDEX_BUILD_FAILED;
+    }
+    if (len != dims() * sizeof(VectorDataT)) {
+      if (skip_mismatched_training_row) {
+        mem_heap_empty(heap);
+        return DB_SUCCESS;
+      }
+      ib::error() << "IVF_AUX_TABLE training vector has " << len
+                  << " bytes; expected " << dims() * sizeof(VectorDataT);
+      return DB_VEC_INDEX_BUILD_FAILED;
+    }
 
     Counter::inc(n_processed, id);
     index_err_t result = SUCCESS;
@@ -536,10 +469,6 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
     err = reader.run_sync();
   }
 
-  if (err != DB_SUCCESS) {
-    index_registry->release_memory(m_training_mem_size);
-  }
-
   for (auto heap : heaps) {
     mem_heap_free(heap);
   }
@@ -558,19 +487,23 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t* index, trx_t* trx) {
 }
 
 index_err_t KMeansIndex::train() {
+  ut_d(debug_assert_no_scan());
   ut_a(m_state.load() == INDEX_PENDING_TRAIN);
 
-  m_status = "Training";
+  set_status("Training");
+
+  DEBUG_SYNC_C("ivf_aux_table_before_training_metadata");
 
   absl::ReaderMutexLock lock(m_mutex);
 
   generate_kmeans_native_cfg();
 
+  DEBUG_SYNC_C("ivf_aux_table_after_training_metadata");
+
   /** We need at least one datapoint per partition (when user has configured
   the NUM_PARTITIONS option) and at least 1000 datapoints in the dataset. */
   if (initial_size() < (size_t)m_config[Options::NUM_PARTITIONS] ||
       initial_size() < m_min_data_size) {
-    index_registry->release_memory(m_training_mem_size);
     return NOT_ENOUGH_DATA_POINTS;
   }
 
@@ -595,14 +528,15 @@ index_err_t KMeansIndex::train() {
   m_dataset.reset();
 
   m_state.store(INDEX_PENDING_BUILD);
-  m_status = "Training complete";
+  set_status("Training complete");
 
-  ib::info() << m_name << ": training completed";
+  ib::info() << name() << ": training completed";
 
   return SUCCESS;
 }
 
 std::unique_ptr<Partitioner> KMeansIndex::compute_partitions() {
+  ut_d(debug_assert_no_scan());
   unsigned int n_threads = 0;
   if (current_thd) {
     /* When working with proper MySQL connection pick the user configured degree
@@ -623,36 +557,35 @@ std::unique_ptr<Partitioner> KMeansIndex::compute_partitions() {
         n_threads,  // # of worker threads
         ThreadPool::Options{
             .name_prefix =
-                "kmeans_index_training_threads",    // name for /threadz utils
+                "kmeans_index_training_threads",  // name for /threadz utils
             .thread_options = thread::Options(),  // "safe" thread stack options
         });
   }
 
-  ib::info() << m_name << ": training started with " << n_threads
+  ib::info() << name() << ": training started with " << n_threads
              << " thread(s)";
-
 
   std::vector<uint8_t> cfg_buf(m_native_kmeans_config.ByteSizeLong());
   m_native_kmeans_config.SerializeToArray(cfg_buf.data(), cfg_buf.size());
-  auto interface_config = kmeans_wrapper::ParseKMeansConfigBinary(cfg_buf.data(),
-                                                        cfg_buf.size());
+  auto interface_config =
+      kmeans_wrapper::ParseKMeansConfigBinary(cfg_buf.data(), cfg_buf.size());
   auto interface_partitioner = kmeans_wrapper::TrainPartitioner(
       m_dataset ? m_dataset->get_impl() : nullptr, interface_config.get(),
-      opt.parallelization_pool ?
-      opt.parallelization_pool->impl_.get() : nullptr);
+      opt.parallelization_pool ? opt.parallelization_pool->impl_.get()
+                               : nullptr);
 
   DBUG_EXECUTE_IF("simulate_kmeans_training_error",
                   { interface_partitioner.reset(); });
 
   if (!interface_partitioner) {
     ib::error() << "Failed to create partitioner";
-    index_registry->release_memory(m_training_mem_size);
     return nullptr;
   }
   return std::make_unique<Partitioner>(std::move(interface_partitioner));
 }
 
 bool KMeansIndex::create_partitioners(std::unique_ptr<Partitioner> part) {
+  ut_d(debug_assert_runtime_writable());
   auto p2 = part->Clone();
 
   // query partitioner needs to learn the top level tree if TLP is enabled
@@ -692,8 +625,8 @@ bool KMeansIndex::create_partitioners(std::unique_ptr<Partitioner> part) {
 
     auto num_search_centroids = tlp->num_centroids_to_search();
     ut_a(num_search_centroids >= m_tlp_scale_down_ratio);
-    tlp->set_num_centroids_to_search(
-        num_search_centroids / m_tlp_scale_down_ratio);
+    tlp->set_num_centroids_to_search(num_search_centroids /
+                                     m_tlp_scale_down_ratio);
 
     auto status = MaybeAddTopLevelPartitioner(p2, training_part_cfg);
     if (absl::OkStatus() != status) {
@@ -708,28 +641,22 @@ bool KMeansIndex::create_partitioners(std::unique_ptr<Partitioner> part) {
     //       the traditional database partitioner for mutate.
     // TODO: more benchmark to evaluate the fast TLP is OK for mutate
   }
+  DBUG_EXECUTE_IF("vector_tab_fail_create_partitioners", return false;);
   m_mutate_partitioner = std::move(p2);
 
   return true;
 }
 
-/** Normalize the dataset before sending to KMeans index
-@param[in]      data            the dataset to normalize
-@remarks Normalization is required iff COSINE distance measure is used. The
-whole dataset is normalized here so no need to normalize them individually
-in the append_to_dataset() call to avoid unnecessary CPU cycles. */
 void KMeansIndex::normalize_data(std::shared_ptr<Dataset> dataset) {
+  ut_d(debug_assert_no_scan());
   if (DistMeasure(m_config[Options::DIST_MEASURE]) == DistMeasure::COSINE) {
     ib::info() << "Dataset normalized, required by COSINE_DISTANCE";
     ut_a(dataset->NormalizeUnitL2().ok());
   }
 }
 
-/** Normalize datapoint before using in KMeans
-@param[in]      dp              the datapoint to be normalized
-@return a DatapointPtr object attached to the normalized vector
-@remarks Query input also requires normalization iff COSINE. */
 VectorDatapointPtr KMeansIndex::normalize_data(VectorDatapointPtr dp) {
+  ut_d(debug_assert_runtime_readable());
   ut_a(dp->dimensionality() == (size_t)m_config[Options::VECTOR_DIMENSION]);
 
   if (DistMeasure(m_config[Options::DIST_MEASURE]) == DistMeasure::COSINE) {
@@ -741,6 +668,7 @@ VectorDatapointPtr KMeansIndex::normalize_data(VectorDatapointPtr dp) {
 
 /* Reset kmeans index object. */
 void KMeansIndex::reset() {
+  ut_d(debug_assert_no_scan());
   ut_a(m_state.load() != INDEX_READY_TO_USE);
 
   ib::info() << "Resetting vector index object.";
@@ -750,6 +678,7 @@ void KMeansIndex::reset() {
 /** Fill in the information schema metrics
 @return the structure containing the metrics of this vector index */
 void KMeansIndex::set_partition_info(VectorIndexStats &info) const {
+  m_metadata_mutex.AssertReaderHeld();
   info.partitions_ = 0;
   info.query_partitions_ = 0;
 
@@ -766,9 +695,9 @@ void KMeansIndex::set_partition_info(VectorIndexStats &info) const {
 This function is reentrant.
 @return true if succeeded. */
 bool KMeansIndex::generate_kmeans_native_cfg() {
+  ut_d(debug_assert_no_scan());
   m_native_kmeans_config.Clear();
 
-  m_native_kmeans_config.set_num_neighbors(m_config[Options::NUM_NEIGHBORS]);
   m_native_kmeans_config.mutable_distance_measure()->set_distance_measure(
       m_config[Options::DIST_MEASURE].value());
 
@@ -776,28 +705,29 @@ bool KMeansIndex::generate_kmeans_native_cfg() {
     case IndexType::TREE_SQ: {
       /* Use brute force when searching a leaf. Use FP8 compression for
       storing datapoints in leaves. */
-      m_native_kmeans_config.mutable_brute_force()->mutable_fixed_point()
+      m_native_kmeans_config.mutable_brute_force()
+          ->mutable_fixed_point()
           ->set_enabled(true);
       generate_kmeans_partitioning_cfg();
     } break;
   }
 
-  ib::info() << "Generated KMeans index from customization: " <<
-      m_config.to_string();
-
-  ib::info() << m_native_kmeans_config.DebugString();
+  ib::info() << "Generated KMeans index from customization: "
+             << m_config.to_string();
 
   return true;
 }
 
 void KMeansIndex::generate_kmeans_partitioning_cfg() {
+  ut_d(debug_assert_no_scan());
+  // I_S may already see this index while training chooses generated defaults.
+  absl::WriterMutexLock metadata_lock(&m_metadata_mutex);
   ut_a((IndexType)m_config[Options::INDEX_TYPE] == IndexType::TREE_SQ);
 
   // if not already configured, compute the partitioning parameters
   if (!m_config.find(Options::NUM_PARTITIONS) ||
       !m_config.find(Options::NUM_QUERY_PARTITIONS)) {
-    bool dd_load = m_config.find(Options::NUM_PARTITIONS) &&
-                   m_config.find(Options::NUM_QUERY_PARTITIONS);
+    const bool derive_search = !m_config.find(Options::NUM_QUERY_PARTITIONS);
     int data_size = initial_size();
     int tree_size;
     if (!m_config.find(Options::NUM_PARTITIONS)) {
@@ -823,7 +753,7 @@ void KMeansIndex::generate_kmeans_partitioning_cfg() {
     }
 
     // Apply TLP if there are enough # of partitions
-    if (!dd_load && !m_config.find(Options::NUM_TLP)) {
+    if (!m_config.find(Options::NUM_TLP)) {
       int tlp_threshold = m_min_tlp_threshold;
       int num_parts = (int)m_config[Options::NUM_PARTITIONS];
       if (num_parts >= tlp_threshold) {
@@ -831,11 +761,14 @@ void KMeansIndex::generate_kmeans_partitioning_cfg() {
         auto num_search_tlp = num_tlp / m_tlp_fanout_ratio;
         m_config.set_generated(Options::NUM_TLP, num_tlp);
         m_config.set_generated(Options::NUM_SEARCH_TLP, num_search_tlp);
-
-        search_size = (int)m_config[Options::NUM_QUERY_PARTITIONS];
-        search_size *= 1.2;
-        m_config.set_generated(Options::NUM_QUERY_PARTITIONS, search_size);
       }
+    }
+    // Apply the same search heuristic when reconstructing an existing TLP.
+    // The TLP shape is physical metadata; its search breadth is not persisted.
+    if (derive_search && m_config.find(Options::NUM_TLP)) {
+      search_size = (int)m_config[Options::NUM_QUERY_PARTITIONS];
+      search_size *= 1.2;
+      m_config.set_generated(Options::NUM_QUERY_PARTITIONS, search_size);
     }
   }
 
@@ -847,6 +780,7 @@ void KMeansIndex::generate_kmeans_partitioning_cfg() {
   MY_COMPILER_DIAGNOSTIC_PUSH()
   MY_COMPILER_GCC_DIAGNOSTIC_IGNORE("-Wdeprecated-declarations")
   MY_COMPILER_CLANG_DIAGNOSTIC_IGNORE("-Wdeprecated-declarations")
+  MY_COMPILER_MSVC_DIAGNOSTIC_IGNORE(4996)
   part->set_max_num_levels(m_config[Options::TREE_LEVELS]);
   MY_COMPILER_DIAGNOSTIC_POP()
   part->set_num_children(m_config[Options::NUM_PARTITIONS]);
@@ -858,6 +792,11 @@ void KMeansIndex::generate_kmeans_partitioning_cfg() {
       m_config[Options::DIST_MEASURE].value());
 
   if (m_config.find(Options::NUM_TLP)) {
+    if (!m_config.find(Options::NUM_SEARCH_TLP)) {
+      m_config.set_generated(
+          Options::NUM_SEARCH_TLP,
+          (int)m_config[Options::NUM_TLP] / m_tlp_fanout_ratio);
+    }
     auto tlp = part->mutable_bottom_up_top_level_partitioner();
     tlp->set_enabled(true);
     tlp->set_num_centroids((int)m_config[Options::NUM_TLP]);
@@ -884,13 +823,14 @@ void KMeansIndex::generate_kmeans_partitioning_cfg() {
 }
 
 int KMeansIndex::compute_num_partitions(size_t data_size) const {
+  ut_d(debug_assert_no_scan());
   int tree_size = 0;
 
   // 1. use 100 data point per partition if the overall data size < 100K
   if (data_size < m_min_meaningful_data_size) {
     tree_size = data_size / m_stable_kmeans_partition_size;
 
-  // 2. use K = sqrt(10V) otherwise
+    // 2. use K = sqrt(10V) otherwise
   } else {
     tree_size = std::sqrt(10 * data_size);
   }
@@ -910,48 +850,8 @@ int KMeansIndex::compute_num_partitions(size_t data_size) const {
   return tree_size;
 }
 
-void KMeansIndex::pop_cached_results(StreamIdT id, Neighbors& dest, size_t cnt) {
-  auto query = cached_query(id);
-
-  // determine how many to actually move
-  size_t num_pop = std::min(query->cached_results.size(), cnt);
-  if (num_pop == 0) {
-    return;
-  }
-
-  auto head_itr = query->cached_results.begin();
-  auto tail_itr = head_itr + num_pop;
-
-  dest.insert(dest.end(),
-              std::make_move_iterator(head_itr),
-              std::make_move_iterator(tail_itr));
-
-  query->cached_results.erase(head_itr, tail_itr);
-  query->num_returned_results += num_pop;
-}
-
-void KMeansIndex::pop_cached_parts(StreamIdT id, Partitions& dest, size_t cnt) {
-  auto query = cached_query(id);
-  auto& cached_parts =
-    std::dynamic_pointer_cast<KMeansQueryData>(query)->cached_parts;
-
-  // determine how many to actually move
-  size_t num_pop = std::min(cached_parts.size(), cnt);
-  if (num_pop == 0) {
-    return;
-  }
-
-  auto head_itr = cached_parts.begin();
-  auto tail_itr = head_itr + num_pop;
-
-  dest.insert(dest.end(),
-              std::make_move_iterator(head_itr),
-              std::make_move_iterator(tail_itr));
-
-  cached_parts.erase(head_itr, tail_itr);
-}
-
-index_err_t KMeansIndex::log_and_get_kmeans_error(const absl::Status& st) const {
+index_err_t KMeansIndex::log_and_get_kmeans_error(
+    const absl::Status &st) const {
   ib::error() << "KMeans code: " << StatusCodeToString(st.code())
               << " message: " << st.message();
   switch (st.code()) {

@@ -1,137 +1,141 @@
 # Test case 1: VARCHAR PK (various charset & collation)
-SELECT embeddings FROM gloveds LIMIT 1 INTO @value;
+SELECT embeddings FROM gloveds ORDER BY id LIMIT 1 INTO @value;
 CREATE TABLE t0(
-id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET gbk COLLATE gbk_chinese_ci PRIMARY KEY);
+id int, emb vector(50), name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET gbk COLLATE gbk_chinese_ci PRIMARY KEY);
 INSERT INTO t0 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-UPDATE t0 SET next_id = '桌子' WHERE id=1;
-CREATE VECTOR INDEX vec_index0 ON t0(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t0 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+UPDATE t0 SET next_id = '桌子' WHERE id=110001;
+SET @changed_rows=ROW_COUNT();
+SELECT COUNT(*),MIN(HEX(next_id)),HEX(CONVERT('桌子' USING gbk))
+INTO @matching_key_rows,@stored_key_bytes,@expected_key_bytes
+FROM t0 WHERE id=110001 AND HEX(next_id)=HEX(CONVERT('桌子' USING gbk));
+include/assert.inc [Non-ASCII key setup changes an existing GloVe row]
+include/assert.inc [Stored key bytes use the declared column character set]
+CREATE VECTOR INDEX vec_index0 ON t0(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t0 FORCE INDEX(vec_index0) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+START TRANSACTION;
+UPDATE t0 SET next_id='椅子' WHERE id=110001;
+SET @changed_rows=ROW_COUNT();
+SELECT COUNT(*),MIN(HEX(next_id)),HEX(CONVERT('椅子' USING gbk))
+INTO @key_rows,@stored_key_bytes,@expected_key_bytes FROM t0 WHERE id=110001;
+include/assert.inc [Indexed character-key update changes exactly one row]
+include/assert.inc [Indexed character-key update stores the new byte sequence]
+EXPLAIN FORMAT=JSON INTO @key_plan SELECT id FROM t0 FORCE INDEX(vec_index0) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT JSON_SEARCH(@key_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Changed primary key remains eligible for ANN in t0]
+SET @key_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id=110001) INTO @key_n,@key_distinct,@key_hit FROM (SELECT id FROM t0 FORCE INDEX(vec_index0) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [ANN resolves the current primary-key bytes in t0]
+ROLLBACK;
+SELECT COUNT(*),MIN(HEX(next_id)),HEX(CONVERT('桌子' USING gbk))
+INTO @key_rows,@restored_key_bytes,@expected_key_bytes FROM t0 WHERE id=110001;
+include/assert.inc [Rollback restores the original character-key bytes]
+EXPLAIN FORMAT=JSON INTO @key_plan SELECT id FROM t0 FORCE INDEX(vec_index0) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT JSON_SEARCH(@key_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Changed primary key remains eligible for ANN in t0]
+SET @key_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id=110001) INTO @key_n,@key_distinct,@key_hit FROM (SELECT id FROM t0 FORCE INDEX(vec_index0) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [ANN resolves the current primary-key bytes in t0]
+# t0 CHECK TABLE status=OK
+include/assert.inc [Character-key update and rollback leave valid auxiliary storage]
 CREATE TABLE t1(
-id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci PRIMARY KEY);
+id int, emb vector(50), name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci PRIMARY KEY);
 INSERT INTO t1 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index1 ON t1(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t1 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index1 ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t1 FORCE INDEX(vec_index1) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 CREATE TABLE t2(
-id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET latin1 COLLATE latin1_swedish_ci PRIMARY KEY);
+id int, emb vector(50), name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET latin1 COLLATE latin1_swedish_ci PRIMARY KEY);
 INSERT INTO t2 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-UPDATE t2 SET next_id = 'é' WHERE id=1;
-CREATE VECTOR INDEX vec_index2 ON t2(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t2 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+UPDATE t2 SET next_id = 'é' WHERE id=110001;
+SET @changed_rows=ROW_COUNT();
+SELECT COUNT(*),MIN(HEX(next_id)),HEX(CONVERT('é' USING latin1))
+INTO @matching_key_rows,@stored_key_bytes,@expected_key_bytes
+FROM t2 WHERE id=110001 AND HEX(next_id)=HEX(CONVERT('é' USING latin1));
+include/assert.inc [Non-ASCII key setup changes an existing GloVe row]
+include/assert.inc [Stored key bytes use the declared column character set]
+CREATE VECTOR INDEX vec_index2 ON t2(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t2 FORCE INDEX(vec_index2) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+START TRANSACTION;
+UPDATE t2 SET next_id='É' WHERE id=110001;
+SET @changed_rows=ROW_COUNT();
+SELECT COUNT(*),MIN(HEX(next_id)),HEX(CONVERT('É' USING latin1))
+INTO @key_rows,@stored_key_bytes,@expected_key_bytes FROM t2 WHERE id=110001;
+include/assert.inc [Indexed character-key update changes exactly one row]
+include/assert.inc [Indexed character-key update stores the new byte sequence]
+EXPLAIN FORMAT=JSON INTO @key_plan SELECT id FROM t2 FORCE INDEX(vec_index2) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT JSON_SEARCH(@key_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Changed primary key remains eligible for ANN in t2]
+SET @key_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id=110001) INTO @key_n,@key_distinct,@key_hit FROM (SELECT id FROM t2 FORCE INDEX(vec_index2) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [ANN resolves the current primary-key bytes in t2]
+ROLLBACK;
+SELECT COUNT(*),MIN(HEX(next_id)),HEX(CONVERT('é' USING latin1))
+INTO @key_rows,@restored_key_bytes,@expected_key_bytes FROM t2 WHERE id=110001;
+include/assert.inc [Rollback restores the original character-key bytes]
+EXPLAIN FORMAT=JSON INTO @key_plan SELECT id FROM t2 FORCE INDEX(vec_index2) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+SELECT JSON_SEARCH(@key_plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Changed primary key remains eligible for ANN in t2]
+SET @key_before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id=110001) INTO @key_n,@key_distinct,@key_hit FROM (SELECT id FROM t2 FORCE INDEX(vec_index2) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb,@value,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [ANN resolves the current primary-key bytes in t2]
+# t2 CHECK TABLE status=OK
+include/assert.inc [Character-key update and rollback leave valid auxiliary storage]
 CREATE TABLE t3(
-id int, emb vector(50) USING varbinary, name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET utf8 COLLATE utf8mb3_unicode_ci PRIMARY KEY);
+id int, emb vector(50), name VARCHAR(20), next_id VARCHAR(10) CHARACTER SET utf8 COLLATE utf8mb3_unicode_ci PRIMARY KEY);
 Warnings:
 Warning	3719	'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.
 Warning	3778	'utf8mb3_unicode_ci' is a collation of the deprecated character set UTF8MB3. Please consider using UTF8MB4 with an appropriate collation instead.
 INSERT INTO t3 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index3 ON t3(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t3 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index3 ON t3(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t3 FORCE INDEX(vec_index3) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 # Test case 2: Composite VARCHAR PK (various charset & collation)
 CREATE TABLE t4(
-id int, emb vector(50) USING varbinary, name VARCHAR(20) CHARACTER SET latin1 COLLATE latin1_swedish_ci, next_id VARCHAR(10) CHARACTER SET utf8 COLLATE utf8mb3_unicode_ci, PRIMARY KEY(next_id, name));
+id int, emb vector(50), name VARCHAR(20) CHARACTER SET latin1 COLLATE latin1_swedish_ci, next_id VARCHAR(10) CHARACTER SET utf8 COLLATE utf8mb3_unicode_ci, PRIMARY KEY(next_id, name));
 Warnings:
 Warning	3719	'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.
 Warning	3778	'utf8mb3_unicode_ci' is a collation of the deprecated character set UTF8MB3. Please consider using UTF8MB4 with an appropriate collation instead.
 INSERT INTO t4 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index4 ON t4(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t4 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index4 ON t4(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t4 FORCE INDEX(vec_index4) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 # Test case 3: Table-level charset/collation where embedding column name is out-of-default charset
 CREATE TABLE t5(
-id int PRIMARY KEY, emb vector(50) USING varbinary, name VARCHAR(20), next_id int) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+id int PRIMARY KEY, emb vector(50), name VARCHAR(20), next_id int) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 INSERT INTO t5 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index5 ON t5(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t5 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index5 ON t5(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t5 FORCE INDEX(vec_index5) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 CREATE TABLE t6(
-id int PRIMARY KEY, émb vector(50) USING varbinary, name VARCHAR(20), next_id int) DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci;
+id int PRIMARY KEY, émb vector(50), name VARCHAR(20), next_id int) DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci;
 INSERT INTO t6 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index6 ON t6(émb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t6 ORDER BY APPROX_DISTANCE(émb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index6 ON t6(émb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t6 FORCE INDEX(vec_index6) WHERE émb IS NOT NULL ORDER BY VECTOR_DISTANCE(émb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 CREATE TABLE t7(
-id int PRIMARY KEY, 桌子 vector(50) USING varbinary, name VARCHAR(20), next_id int) DEFAULT CHARSET=gbk COLLATE=gbk_chinese_ci;
+id int PRIMARY KEY, 桌子 vector(50), name VARCHAR(20), next_id int) DEFAULT CHARSET=gbk COLLATE=gbk_chinese_ci;
 INSERT INTO t7 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index7 ON t7(桌子) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t7 ORDER BY APPROX_DISTANCE(桌子, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index7 ON t7(桌子) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t7 FORCE INDEX(vec_index7) WHERE 桌子 IS NOT NULL ORDER BY VECTOR_DISTANCE(桌子, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 CREATE TABLE t8(
-id int PRIMARY KEY, €mb vector(50) USING varbinary, name VARCHAR(20), next_id int) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+id int PRIMARY KEY, €mb vector(50), name VARCHAR(20), next_id int) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 INSERT INTO t8 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index8 ON t8(€mb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM t8 ORDER BY APPROX_DISTANCE(€mb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index8 ON t8(€mb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM t8 FORCE INDEX(vec_index8) WHERE €mb IS NOT NULL ORDER BY VECTOR_DISTANCE(€mb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 # Test case 4: Table-level charset/collation where table name is out-of-default charset
 CREATE TABLE é(
-id int PRIMARY KEY, émb vector(50) USING varbinary, name VARCHAR(20), next_id int) DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci;
+id int PRIMARY KEY, émb vector(50), name VARCHAR(20), next_id int) DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci;
 INSERT INTO é SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index9 ON é(émb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM é ORDER BY APPROX_DISTANCE(émb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index9 ON é(émb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM é FORCE INDEX(vec_index9) WHERE émb IS NOT NULL ORDER BY VECTOR_DISTANCE(émb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 CREATE TABLE 桌子(
-id int PRIMARY KEY, emb vector(50) USING varbinary, name VARCHAR(20), next_id int) DEFAULT CHARSET=gbk COLLATE=gbk_chinese_ci;
+id int PRIMARY KEY, emb vector(50), name VARCHAR(20), next_id int) DEFAULT CHARSET=gbk COLLATE=gbk_chinese_ci;
 INSERT INTO 桌子 SELECT id, embeddings, "name", CAST(id+1 AS CHAR(10)) FROM gloveds;
-CREATE VECTOR INDEX vec_index0 ON 桌子(emb) DISTANCE_MEASURE=l2_squared;
-SELECT id FROM 桌子 ORDER BY APPROX_DISTANCE(emb, @value, 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-id
-110001
-110043
-110154
-110004
-110007
+CREATE VECTOR INDEX vec_index0 ON 桌子(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SELECT id FROM 桌子 FORCE INDEX(vec_index0) WHERE emb IS NOT NULL ORDER BY VECTOR_DISTANCE(emb, @value, 'EUCLIDEAN') FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 DROP TABLE t0;
 DROP TABLE t1;
 DROP TABLE t2;

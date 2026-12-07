@@ -1,0 +1,12 @@
+# Explicit field order is rejected during parsing, for either vector backend.
+# Keep the diagnostic independent of the nonvector index families.
+--error ER_WRONG_USAGE
+CREATE TABLE bad_order (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v ASC) USING IVF_AUX_TABLE(lists=4));
+--error ER_WRONG_USAGE
+CREATE TABLE bad_order (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v DESC) USING IVF_AUX_TABLE(lists=4));
+CREATE TABLE t (id INT PRIMARY KEY, v VECTOR(3));
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON t(v DESC) USING IVF_AUX_TABLE(lists=4);
+--error ER_WRONG_USAGE
+ALTER TABLE t ADD VECTOR INDEX vi(v ASC) USING IVF_AUX_TABLE(lists=4);
+DROP TABLE t;

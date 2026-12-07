@@ -1,0 +1,33 @@
+CREATE TABLE dd_tab(id BIGINT PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO dd_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']'))
+FROM seq;
+CREATE VECTOR INDEX vi ON dd_tab(v) USING IVF_AUX_TABLE(lists=4,encoding=SQ8);
+CREATE TABLE dd_tab_like LIKE dd_tab;
+include/assert.inc [Rejected IVF_AUX_TABLE LIKE leaves no table]
+SET SESSION debug='+d,skip_dd_table_access_check';
+include/assert.inc [The logical vector index retains its explicit backend identity]
+SET SESSION debug='-d,skip_dd_table_access_check';
+ALTER TABLE dd_tab ADD COLUMN payload INT DEFAULT 0, ALGORITHM=INSTANT;
+ALTER TABLE dd_tab FORCE, ALGORITHM=COPY;
+RENAME TABLE dd_tab TO dd_tab_renamed;
+SET SESSION debug='+d,skip_dd_table_access_check';
+include/assert.inc [The logical vector index retains its explicit backend identity]
+SET SESSION debug='-d,skip_dd_table_access_check';
+# restart
+SET SESSION debug='+d,skip_dd_table_access_check';
+include/assert.inc [The logical vector index retains its explicit backend identity]
+SET SESSION debug='-d,skip_dd_table_access_check';
+SET vector_search_probes=4,vector_search_max_neighbors=5000,
+vector_search_max_expansion_postings=0;
+SET @q=TO_VECTOR('[1,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM dd_tab_renamed FORCE INDEX(vi) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY;
+include/assert.inc [Reopened DD identity must select an ANN scan]
+SELECT COUNT(*),SUM(id) INTO @n,@sum FROM
+(SELECT id FROM dd_tab_renamed FORCE INDEX(vi) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY) candidates;
+include/assert.inc [Reconstructed backend returns all 1000 seeded rows]
+DROP TABLE dd_tab_renamed;
+# VECTOR and IVF_AUX_TABLE DD identity survives ALTER, rename and restart

@@ -1,0 +1,100 @@
+# Exercise the latch cycle from Google's correlated-eviction failure.
+# This branch uses exact fallback for that correlated SQL shape. Two supported
+# materialized ANN inputs also keep the first cursor alive while opening the
+# second. The second input must evict the first input's runtime.
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $restart_parameters= "restart: --debug=+d,vector_mem_mgmt_test"
+--source include/restart_mysqld.inc
+# The restart helper re-enables logging; keep setup and assertion output quiet.
+--disable_query_log
+--disable_result_log
+SET optimizer_switch='hypergraph_optimizer=off,block_nested_loop=off';
+SET vector_search_max_expansion_postings=1000000,vector_search_probes=4,
+ vector_search_max_neighbors=500;
+CREATE TABLE eviction1(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO eviction1 WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM seq;
+--let $i=2
+while ($i <= 7)
+{
+ eval CREATE TABLE eviction$i LIKE eviction1;
+ eval INSERT INTO eviction$i SELECT * FROM eviction1;
+ --inc $i
+}
+--let $i=1
+while ($i <= 7)
+{
+ eval CREATE VECTOR INDEX vi$i ON eviction$i(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+ --inc $i
+}
+SET @q=TO_VECTOR('[10,10,1]'),@inner_q=TO_VECTOR('[50,2,1]');
+# This reload leaves vi3 as the oldest READY index and vi2 pending. Loading
+# vi2 now needs to evict vi3 under the existing deterministic memory budget.
+SELECT id FROM eviction1 FORCE INDEX(vi1) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+SELECT SUM(index_name='vi3' AND state='INDEX_READY_TO_USE'),
+       SUM(index_name='vi2' AND state='INDEX_PENDING_LOAD')
+INTO @ready_outer,@pending_inner
+FROM information_schema.innodb_vector_indexes
+WHERE table_name IN ('test.eviction2','test.eviction3');
+--let $assert_text=The outer runtime is READY and the inner runtime needs loading
+let $assert_cond=
+  [SELECT @ready_outer] = 1 AND
+  [SELECT @pending_inner] = 1;
+--source include/assert.inc
+--let $query=WITH a AS (SELECT id FROM eviction3 FORCE INDEX(vi3) WHERE MOD(id,2)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY), b AS (SELECT id FROM eviction2 FORCE INDEX(vi2) ORDER BY VECTOR_DISTANCE(v,@inner_q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a STRAIGHT_JOIN b ON TRUE
+SET @saved_explain=@@explain_json_format_version;
+SET explain_json_format_version=2;
+eval EXPLAIN FORMAT=JSON INTO @plan $query;
+--let $assert_text=Both materialized inputs must use ANN
+let $assert_cond=
+  [SELECT COALESCE(JSON_LENGTH(JSON_SEARCH(@plan,"all","index_distance_scan")),0)] = 2;
+--source include/assert.inc
+# LIMIT 2 avoids the traditional optimizer's eager LIMIT 1 materialization.
+# EXPLAIN must leave the required READY/PENDING_LOAD states intact.
+--let $assert_text=Plan inspection has not loaded the second runtime early
+SELECT SUM(index_name='vi3' AND state='INDEX_READY_TO_USE'),
+       SUM(index_name='vi2' AND state='INDEX_PENDING_LOAD')
+INTO @ready_outer,@pending_inner
+FROM information_schema.innodb_vector_indexes
+WHERE table_name IN ('test.eviction2','test.eviction3');
+let $assert_cond=
+  [SELECT @ready_outer] = 1 AND
+  [SELECT @pending_inner] = 1;
+--source include/assert.inc
+SELECT queries INTO @inner_before FROM information_schema.innodb_vector_indexes
+ WHERE table_name='test.eviction2' AND index_name='vi2';
+SELECT queries INTO @outer_before FROM information_schema.innodb_vector_indexes
+ WHERE table_name='test.eviction3' AND index_name='vi3';
+eval SELECT COUNT(*),COUNT(DISTINCT aid),COUNT(DISTINCT bid),SUM(MOD(aid,2)) INTO @n,@unique_a,@unique_b,@odd FROM ($query) hits;
+--let $assert_text=Both two-row inputs produce all four join rows
+let $assert_cond=
+  [SELECT @n] = 4 AND
+  [SELECT @unique_a] = 2 AND
+  [SELECT @unique_b] = 2 AND
+  [SELECT @odd] = 0;
+--source include/assert.inc
+SELECT queries,state INTO @inner_after,@inner_state
+FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.eviction2' AND index_name='vi2';
+--let $assert_text=The inner ANN actually ran and loaded its runtime
+let $assert_cond=
+  [SELECT @inner_after] = [SELECT @inner_before] + 1 AND
+  "[SELECT @inner_state]" = "INDEX_READY_TO_USE";
+--source include/assert.inc
+SELECT queries,state INTO @outer_after,@outer_state
+FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.eviction3' AND index_name='vi3';
+--let $assert_text=The active outer runtime was actually evicted while its cursor survived
+let $assert_cond=
+  [SELECT @outer_after] = [SELECT @outer_before] + 1 AND
+  "[SELECT @outer_state]" = "INDEX_PENDING_LOAD";
+--source include/assert.inc
+DROP TABLE eviction1,eviction2,eviction3,eviction4,eviction5,eviction6,eviction7;
+SET explain_json_format_version=@saved_explain;
+--let $restart_parameters=restart:
+--source include/restart_mysqld.inc
+--enable_result_log
+--enable_query_log
+--echo # A nested ANN input can evict another live cursor runtime

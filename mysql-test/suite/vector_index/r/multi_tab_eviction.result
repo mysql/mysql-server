@@ -1,0 +1,110 @@
+# restart: --debug=+d,vector_mem_mgmt_test
+SET SESSION cte_max_recursion_depth=2100, group_concat_max_len=65535;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE multi_tab(id INT PRIMARY KEY, x INT NOT NULL,
+v VECTOR(2), w VECTOR(5), bad VECTOR(2), y INT NOT NULL DEFAULT 0, KEY x_key(x)) ENGINE=InnoDB;
+INSERT INTO multi_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,i,TO_VECTOR(CONCAT('[',1+MOD(i,11),',',1+MOD(i,17),']')),
+TO_VECTOR(CONCAT('[',1+MOD(i,13),',',1+MOD(i,19),',',1+MOD(i,23),',',1+MOD(i,29),',',1+MOD(i,31),']')),NULL,0
+FROM seq;
+CREATE VECTOR INDEX tab_v_l2 ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=sq8);
+CREATE VECTOR INDEX tab_v_cos ON multi_tab(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=sq8);
+CREATE VECTOR INDEX tab_w_l2 ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6,encoding=sq8);
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=sq8);
+CREATE VECTOR INDEX fifth ON multi_tab(w) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+CREATE VECTOR INDEX sixth ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+include/assert.inc [Building sixth index evicts a sibling instead of replacing it]
+SELECT index_name,state FROM information_schema.innodb_vector_indexes WHERE table_name='test.multi_tab';
+index_name	state
+fifth	INDEX_READY_TO_USE
+sixth	INDEX_READY_TO_USE
+tab_v_cos	INDEX_READY_TO_USE
+tab_v_l2	INDEX_PENDING_LOAD
+tab_v_l2_alt	INDEX_READY_TO_USE
+tab_w_l2	INDEX_READY_TO_USE
+SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Query reloads the oldest index independently]
+CREATE VECTOR INDEX seventh ON multi_tab(v) USING IVF_AUX_TABLE(distance=DOT,lists=4);
+include/assert.inc [Seventh build evicts enough siblings while keeping all descriptors]
+include/assert.inc [Eviction does not remove persisted index identities]
+CREATE PROCEDURE check_multi_tab()
+BEGIN
+# This oracle compares every fixture row; LIMIT cannot override the heap cap.
+SET SESSION vector_search_max_neighbors=5000;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_cos';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_cos oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_w_l2) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_w_l2';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_w_l2 oracle bypassed ANN';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @got_n,@got_ids
+FROM (SELECT id FROM multi_tab FORCE INDEX(tab_v_l2_alt) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+FROM multi_tab FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+IF @got_n<>@expected_n OR NOT (@got_ids <=> @expected_ids) THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt visible PK multiset mismatch';
+END IF;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_tab' AND index_name='tab_v_l2_alt';
+IF @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='tab_v_l2_alt oracle bypassed ANN';
+END IF;
+END|
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	1000	1000	1	1
+DROP INDEX sixth ON multi_tab;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+checked_index	candidate_count	reference_count	complete_id_set_matches	query_executed
+tab_v_l2_alt	1000	1000	1	1
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;
+include/assert.inc [Dropping parent releases every sibling registration]
+# restart:

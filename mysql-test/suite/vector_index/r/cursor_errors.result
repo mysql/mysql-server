@@ -1,0 +1,96 @@
+SET SESSION innodb_parallel_read_threads=1;
+CREATE TABLE cursor_vectors(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO cursor_vectors WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON cursor_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+SET @q=TO_VECTOR('[10,10,1]');
+SET vector_search_probes=10,vector_search_max_neighbors=500;
+SET vector_search_max_expansion_postings=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM cursor_vectors FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Failure fixture must execute the vector access path]
+SET SESSION debug='+d,vector_tab_fail_after_refill';
+SELECT id FROM cursor_vectors FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_after_refill';
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Query succeeds after failure with a filled backend cache]
+SET SESSION debug='+d,vector_tab_fail_after_candidate';
+SELECT id FROM cursor_vectors FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_after_candidate';
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Query succeeds after failure following candidate delivery]
+EXPLAIN FORMAT=JSON INTO @plan WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b;
+include/assert.inc [Overlapping-cursor error fixture retains an ANN execution path]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SET SESSION debug='+d,vector_tab_fail_after_candidate';
+WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_after_candidate';
+include/assert.inc [Both cursors opened before the injected candidate-delivery error]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*) INTO @rows FROM (WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b) hits;
+include/assert.inc [Both ANN inputs can reopen after overlapping-cursor error cleanup]
+include/assert.inc [The successful retry also executes both ANN inputs]
+SET vector_search_max_expansion_postings=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM cursor_vectors FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [Failure fixture must execute the vector access path]
+SET SESSION debug='+d,vector_tab_fail_after_refill';
+SELECT id FROM cursor_vectors FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_after_refill';
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Query succeeds after failure with a filled backend cache]
+SET SESSION debug='+d,vector_tab_fail_after_candidate';
+SELECT id FROM cursor_vectors FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_after_candidate';
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Query succeeds after failure following candidate delivery]
+EXPLAIN FORMAT=JSON INTO @plan WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b;
+include/assert.inc [Overlapping-cursor error fixture retains an ANN execution path]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SET SESSION debug='+d,vector_tab_fail_after_candidate';
+WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_after_candidate';
+include/assert.inc [Both cursors opened before the injected candidate-delivery error]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*) INTO @rows FROM (WITH a AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY), b AS (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) SELECT a.id AS aid,b.id AS bid FROM a CROSS JOIN b) hits;
+include/assert.inc [Both ANN inputs can reopen after overlapping-cursor error cleanup]
+include/assert.inc [The successful retry also executes both ANN inputs]
+SET vector_search_probes=1,vector_search_max_neighbors=2000,
+vector_search_max_expansion_postings=1000000;
+SET SESSION debug='+d,vector_tab_fail_continuation_reload';
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [A query satisfied by its first group needs no full centroid order]
+SET vector_search_max_expansion_postings=0;
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) WHERE MOD(id,2)=7 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Zero expansion allowance avoids requesting the remaining order]
+SET vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=1;
+SELECT COUNT(*) INTO @retry_rows FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) WHERE MOD(id,2)=7 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Heap overflow avoids requesting the remaining order]
+SET vector_search_max_neighbors=2000;
+SELECT id FROM cursor_vectors FORCE INDEX(vi) WHERE MOD(id,2)=7
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_continuation_reload';
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @retry_rows,@retry_distinct FROM (SELECT id FROM cursor_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1001 ROWS ONLY) hits;
+include/assert.inc [Continuation succeeds after releasing the failed reload's latch]
+DROP INDEX vi ON cursor_vectors;
+CREATE VECTOR INDEX vi ON cursor_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+include/assert.inc [Recreated index remains consistent after failed queries]
+SET SESSION debug='+d,ib_disable_parallel_read';
+include/assert.inc [Auxiliary CHECK TABLE works without reserved worker slots]
+SET SESSION debug='-d,ib_disable_parallel_read';
+SET SESSION innodb_parallel_read_threads=2;
+include/assert.inc [Auxiliary CHECK TABLE works with reserved worker slots]
+DROP TABLE cursor_vectors;
+Common cursor errors propagate and release streaming/nonstreaming state

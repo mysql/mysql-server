@@ -53,9 +53,13 @@ struct Parallel_cursor : public Cursor {
   explicit Parallel_cursor(ddl::Context &ctx) noexcept
       : Cursor(ctx),
         m_index(const_cast<dict_index_t *>(m_ctx.index())),
-        m_single_threaded_mode(m_ctx.has_virtual_columns() ||
-                               m_ctx.has_fts_indexes()) {
-    if (m_ctx.m_vec_index_build) {
+        /* Adapted builds read stored source fields directly, without
+        evaluating unrelated virtual columns or building source FTS indexes.
+        The outer DDL context still applies the usual restrictions to those. */
+        m_single_threaded_mode(
+            !m_ctx.m_build_adapter &&
+            (m_ctx.has_virtual_columns() || m_ctx.has_fts_indexes())) {
+    if (m_ctx.m_build_adapter) {
       ut_ad(!m_single_threaded_mode);
       m_n_threads = ctx.m_max_threads;
     }
@@ -115,8 +119,7 @@ dberr_t Parallel_cursor::scan(Builders &builders) noexcept {
   if (!m_single_threaded_mode) {
     auto use_n_threads = thd_parallel_read_threads(m_ctx.m_trx->mysql_thd);
     if (m_n_threads > 0) {
-      /** This is a vector index build. Try to use number of parallel threads
-      specified by the caller. */
+      /* Honor the thread budget supplied by the build adapter's caller. */
       use_n_threads = m_n_threads;
     }
 

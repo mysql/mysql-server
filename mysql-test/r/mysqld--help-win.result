@@ -369,7 +369,7 @@ The following options may be given as the first argument:
  before storage engine initialization, where each plugin
  is identified as name=library, where name is the plugin
  name and library is the plugin library in plugin_dir.
- --enable-cascade-triggers
+ --enable-cascade-triggers 
  Execute trigger on child tables during foreign key
  cascade operations for SQL Engine foreign key
  handling(i.e. innodb_native_foreign_keys = OFF).
@@ -1155,7 +1155,7 @@ The following options may be given as the first argument:
  Allow this replica to batch requests when using the NDB
  storage engine.
  (Defaults to on; use --skip-replica-allow-batching to disable.)
- --replica-allow-higher-version-source
+ --replica-allow-higher-version-source 
  If disabled - replica rejects any attempt to connect to a
  higher-version source server. If enabled - no
  compatibility check.
@@ -1654,6 +1654,17 @@ The following options may be given as the first argument:
  Turns on additional validation of authentication plugins
  assigned to user accounts. 
  (Defaults to on; use --skip-validate-user-plugins to disable.)
+ --vector-search-max-expansion-postings=# 
+ Stop starting ANN expansion groups after examining this
+ many additional postings; the first group is excluded and
+ each started group completes
+ --vector-search-max-neighbors=# 
+ Maximum ANN candidates per group and distinct own-written
+ keys per scan
+ --vector-search-parallel 
+ Enable IVF_AUX_TABLE parallel posting-list scanning
+ --vector-search-probes=# 
+ Centroid lists per ANN batch; zero uses backend default
  -v, --verbose       Used with --help option for detailed help.
  -V, --version       Output version information and exit.
  --version-with-update 
@@ -2111,6 +2122,10 @@ upgrade AUTO
 use-pqc-sign FALSE
 validate-config FALSE
 validate-user-plugins TRUE
+vector-search-max-expansion-postings 0
+vector-search-max-neighbors 500
+vector-search-parallel FALSE
+vector-search-probes 0
 verbose TRUE
 wait-timeout 28800
 windowing-use-high-precision TRUE

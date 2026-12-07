@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -54,18 +55,8 @@ class ABSL_MUST_USE_RESULT StatusBuilder {
   operator absl::Status() const&;
   operator absl::Status() &&;
 
-  template <typename T>
-  inline operator absl::StatusOr<T>() const& {
-    if (streamptr_ == nullptr) return absl::StatusOr<T>(status_);
-    return absl::StatusOr<T>(StatusBuilder(*this).CreateStatus());
-  }
-
-  template <typename T>
-  inline operator absl::StatusOr<T>() && {
-    if (streamptr_ == nullptr) return absl::StatusOr<T>(status_);
-    return absl::StatusOr<T>(StatusBuilder(*this).CreateStatus());
-  }
-
+  // StatusOr already accepts values convertible to Status. A second direct
+  // conversion competes with that constructor on MSVC.
   inline StatusBuilder& SetCode(absl::StatusCode code) & {
     status_ = absl::Status(code, status_.message());
     return *this;

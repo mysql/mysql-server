@@ -1,0 +1,2 @@
+--initialize --innodb_page_size=64k
+--innodb_vector_tab_test_mode=OFF

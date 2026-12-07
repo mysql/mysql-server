@@ -3687,6 +3687,54 @@ bool fseg_page_is_free(fseg_header_t *seg_header, /*!< in: segment header */
   return (is_free);
 }
 
+#ifdef UNIV_DEBUG
+bool fseg_validate_page_set(fseg_header_t *header, const page_no_t *pages,
+                            size_t count, mtr_t *mtr) {
+  const auto space_id = page_get_space_id(page_align(header));
+  auto *space = fil_space_get(space_id);
+  mtr_x_lock_space(space, mtr);
+  const page_size_t page_size(space->flags);
+  auto *inode = fseg_inode_get(header, space_id, page_size, mtr);
+  ulint used = 0;
+  fseg_n_reserved_pages_low(space_id, page_size, inode, &used, mtr);
+  if (used != count) {
+    return false;
+  }
+  const auto segment = mach_read_from_8(inode + FSEG_ID);
+  page_no_t previous_extent = FIL_NULL;
+  xdes_t *descr = nullptr;
+  for (size_t i = 0; i < count; ++i) {
+    if (pages[i] == FIL_NULL || (i && pages[i - 1] >= pages[i])) {
+      return false;
+    }
+    const auto extent = pages[i] / FSP_EXTENT_SIZE;
+    // Expected pages are sorted. Reuse the protected descriptor within an
+    // extent rather than repeatedly fixing its page and growing the MTR memo.
+    if (extent != previous_extent) {
+      descr = xdes_get_descriptor(space_id, pages[i], page_size, mtr);
+      previous_extent = extent;
+    }
+    if (!descr || xdes_mtr_get_bit(descr, XDES_FREE_BIT,
+                                   pages[i] % FSP_EXTENT_SIZE, mtr)) {
+      return false;
+    }
+    bool owned = false;
+    for (size_t slot = 0; slot < FSEG_FRAG_ARR_N_SLOTS; ++slot) {
+      owned |= mach_read_from_4(inode + FSEG_FRAG_ARR +
+                                slot * FSEG_FRAG_SLOT_SIZE) == pages[i];
+    }
+    const auto state = xdes_get_state(descr, mtr);
+    owned |= (state == XDES_FSEG ||
+              (state == XDES_FSEG_FRAG && pages[i] % FSP_EXTENT_SIZE >= 2)) &&
+             mach_read_from_8(descr + XDES_ID) == segment;
+    if (!owned) {
+      return false;
+    }
+  }
+  return true;
+}
+#endif
+
 /** Frees an extent of a segment to the space free list.
 @param[in]      seg_inode       Segment inode
 @param[in]      space           Space id

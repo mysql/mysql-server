@@ -1295,11 +1295,11 @@ Sql_cmd *PT_delete::make_cmd(THD *thd) {
   if (opt_order_clause != nullptr && opt_order_clause->contextualize(&pc))
     return nullptr;
 
-  assert(select->select_limit == nullptr);
+  assert(!select->has_limits());
   if (opt_delete_limit_clause != nullptr) {
     if (opt_delete_limit_clause->itemize(&pc, &opt_delete_limit_clause))
       return nullptr;
-    select->select_limit = opt_delete_limit_clause;
+    select->set_result_limit(opt_delete_limit_clause);
     lex->set_stmt_unsafe(LEX::BINLOG_STMT_UNSAFE_LIMIT);
   }
 
@@ -1354,10 +1354,10 @@ Sql_cmd *PT_update::make_cmd(THD *thd) {
   if (opt_order_clause != nullptr && opt_order_clause->contextualize(&pc))
     return nullptr;
 
-  assert(select->select_limit == nullptr);
+  assert(!select->has_limits());
   if (opt_limit_clause != nullptr) {
     if (opt_limit_clause->itemize(&pc, &opt_limit_clause)) return nullptr;
-    select->select_limit = opt_limit_clause;
+    select->set_result_limit(opt_limit_clause);
     lex->set_stmt_unsafe(LEX::BINLOG_STMT_UNSAFE_LIMIT);
   }
 
@@ -2002,8 +2002,8 @@ void PT_set_operation::merge_descendants(Parse_context *pc,
         last_distinct = count - 1;
         setop->m_children.push_back(elt);
       } else if (Query_term_set_op *lower = down_cast<Query_term_set_op *>(elt);
-                 elt->query_block()->select_limit == nullptr /* 4 */) {
-        // (4) we have no LIMIT in the nest, so we can merge, proceed.
+                 !elt->query_block()->has_limits() /* 4 */) {
+        // (4) we have no OFFSET/LIMIT in the nest, so we can merge, proceed.
         if (lower->m_first_distinct < std::numeric_limits<int64_t>::max() &&
             lower->m_first_distinct + count < first_distinct) {
           assert(op != QT_EXCEPT || count == 0);
@@ -2031,7 +2031,7 @@ void PT_set_operation::merge_descendants(Parse_context *pc,
       if (elt->term_type() == QT_QUERY_BLOCK || /* 1 */
           elt->term_type() != op ||             /* 2 */
           (op == QT_EXCEPT && count > 0) ||     /* 3 */
-          elt->query_block()->select_limit != nullptr) {
+          elt->query_block()->has_limits()) {
         // (1) Nothing nested in this operand position, or (2) it's another kind
         // of set operation, or non-left EXCEPT (3), hence no merge
         count++;
@@ -2159,6 +2159,44 @@ bool PT_intersect::do_contextualize(Parse_context *pc [[maybe_unused]]) {
       m_is_distinct ? SC_INTERSECT_DISTINCT : SC_INTERSECT_ALL);
 }
 
+bool PT_vector_index_option::do_contextualize(Table_ddl_parse_context *pc) {
+  return pc->key_create_info->vector_options.set_option(
+      m_option_name,
+      m_has_numeric_value ? std::optional<uint64_t>(m_numeric_value)
+                          : std::nullopt,
+      m_string_value);
+}
+
+bool PT_index_type::do_contextualize(Table_ddl_parse_context *pc) {
+  KEY_CREATE_INFO *const key_create_info = pc->key_create_info;
+  // Ordinary indexes historically allow repeated USING/TYPE clauses, with the
+  // last one taking precedence. A vector algorithm also owns an option list:
+  // replacing it would mix one declaration's options with another algorithm.
+  // Reject a second declaration if either the previous or new one is vector,
+  // including repetitions of the same vector algorithm.
+  if (key_create_info->is_algorithm_explicit &&
+      (key_create_info->algorithm == HA_KEY_ALG_IVF_AUX_TABLE ||
+       m_algorithm == HA_KEY_ALG_IVF_AUX_TABLE)) {
+    my_error(ER_WRONG_USAGE, MYF(0), "vector index",
+             "multiple USING|TYPE clauses");
+    return true;
+  }
+  key_create_info->algorithm = m_algorithm;
+  key_create_info->is_algorithm_explicit = true;
+  return false;
+}
+
+bool PT_vector_index_type::do_contextualize(Table_ddl_parse_context *pc) {
+  if (PT_index_type::do_contextualize(pc)) return true;
+  KEY_CREATE_INFO *const key_create_info = pc->key_create_info;
+  if (contextualize_nodes(m_options, pc)) return true;
+  // Distance has the same default for every current backend. Preserve absent
+  // algorithm-specific options so the backend can apply its own defaults.
+  if (!key_create_info->vector_options.distance.has_value())
+    key_create_info->vector_options.distance = VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+  return false;
+}
+
 static bool setup_index(keytype key_type, const LEX_STRING name,
                         PT_base_index_option *type,
                         List<PT_key_part_specification> *columns,
@@ -2169,14 +2207,49 @@ static bool setup_index(keytype key_type, const LEX_STRING name,
 
   if (contextualize_nodes(options, pc)) return true;
 
+  // The trailing option list is shared with ordinary indexes. VECTOR requires
+  // a vector algorithm, and an ordinary index must not select one. Repeated
+  // declarations involving vector algorithms are rejected by PT_index_type.
+  const bool vector_algorithm =
+      pc->key_create_info->algorithm == HA_KEY_ALG_IVF_AUX_TABLE;
+  if ((key_type == KEYTYPE_VECTOR) != vector_algorithm) {
+    my_error(ER_WRONG_USAGE, MYF(0), "vector index", "USING|TYPE");
+    return true;
+  }
+
+  // All three DDL forms use setup_index(). Reject unsupported key-part syntax
+  // here, before functional-index preparation can create hidden columns.
+  // Resolved column types and backend option support are checked later by
+  // prepare_key_column() and prepare_vector_index_info(), respectively.
+  if (key_type == KEYTYPE_VECTOR) {
+    if (columns->elements != 1) {
+      my_error(ER_TOO_MANY_KEY_PARTS, MYF(0), 1);
+      return true;
+    }
+    for (const PT_key_part_specification &kp : *columns) {
+      if (kp.has_expression()) {
+        my_error(ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, MYF(0),
+                 "Vector index on virtual generated column");
+        return true;
+      }
+      if (kp.get_prefix_length() != 0) {
+        my_error(ER_WRONG_SUB_KEY, MYF(0));
+        return true;
+      }
+    }
+  }
+
   List_iterator<PT_key_part_specification> li(*columns);
 
   if ((key_type == KEYTYPE_FULLTEXT || key_type == KEYTYPE_SPATIAL ||
-       pc->key_create_info->algorithm == HA_KEY_ALG_HASH)) {
+       pc->key_create_info->algorithm == HA_KEY_ALG_HASH ||
+       key_type == KEYTYPE_VECTOR)) {
     PT_key_part_specification *kp;
     while ((kp = li++)) {
       if (kp->is_explicit()) {
-        my_error(ER_WRONG_USAGE, MYF(0), "spatial/fulltext/hash index",
+        my_error(ER_WRONG_USAGE, MYF(0),
+                 key_type == KEYTYPE_VECTOR ? "vector index"
+                                            : "spatial/fulltext/hash index",
                  "explicit index order");
         return true;
       }
@@ -2239,16 +2312,8 @@ bool PT_inline_index_definition::do_contextualize(Table_ddl_parse_context *pc) {
   if (setup_index(m_keytype, m_name, m_type, m_columns, m_options, pc))
     return true;
 
-  if (m_keytype == KEYTYPE_VECTOR &&
-      pc->thd->lex->sql_command == SQLCOM_CREATE_TABLE) {
-    my_error(ER_VECTOR_INDEX_DURING_CREATE_TABLE, MYF(0));
-    return true;
-  }
-
-  if (m_keytype == KEYTYPE_PRIMARY && !pc->key_create_info->is_visible) {
+  if (m_keytype == KEYTYPE_PRIMARY && !pc->key_create_info->is_visible)
     my_error(ER_PK_INDEX_CANT_BE_INVISIBLE, MYF(0));
-    return true;
-  }
 
   return false;
 }
@@ -4403,18 +4468,23 @@ bool PT_select_item_list::do_contextualize(Parse_context *pc) {
 bool PT_limit_clause::do_contextualize(Parse_context *pc) {
   if (super::do_contextualize(pc)) return true;
 
-  if (limit_options.is_offset_first && limit_options.opt_offset != nullptr &&
-      limit_options.opt_offset->itemize(pc, &limit_options.opt_offset))
+  if (limit_options.m_limit_syntax == 2 &&
+      limit_options.opt_offset != nullptr &&
+      limit_options.opt_offset->itemize(pc, &limit_options.opt_offset)) {
     return true;
-
-  if (limit_options.limit->itemize(pc, &limit_options.limit)) return true;
-
-  if (!limit_options.is_offset_first && limit_options.opt_offset != nullptr &&
-      limit_options.opt_offset->itemize(pc, &limit_options.opt_offset))
+  }
+  if (limit_options.limit != nullptr &&
+      limit_options.limit->itemize(pc, &limit_options.limit)) {
     return true;
-
-  pc->select->select_limit = limit_options.limit;
-  pc->select->offset_limit = limit_options.opt_offset;
+  }
+  if (limit_options.m_limit_syntax != 2 &&
+      limit_options.opt_offset != nullptr &&
+      limit_options.opt_offset->itemize(pc, &limit_options.opt_offset)) {
+    return true;
+  }
+  pc->select->set_result_limit(limit_options.limit);
+  pc->select->set_result_offset(limit_options.opt_offset);
+  pc->select->set_limit_approximate(limit_options.m_approximate);
 
   pc->thd->lex->set_stmt_unsafe(LEX::BINLOG_STMT_UNSAFE_LIMIT);
   return false;
@@ -4916,8 +4986,8 @@ bool PT_query_expression::do_contextualize(Parse_context *pc) {
         ex->query_block()->order_list = m_order->order_list->value;
 
       if (m_limit != nullptr) {
-        ex->query_block()->select_limit = m_limit->limit_options.limit;
-        ex->query_block()->offset_limit = m_limit->limit_options.opt_offset;
+        ex->query_block()->set_result_limit(m_limit->limit_options.limit);
+        ex->query_block()->set_result_offset(m_limit->limit_options.opt_offset);
       }
 
       Query_block *orig_query_block = pc->select;
@@ -4966,8 +5036,7 @@ bool PT_query_expression::do_contextualize(Parse_context *pc) {
     case QT_INTERSECT: {
       auto ex = down_cast<Query_term_set_op *>(expr);
       const bool already_decorated =
-          ex->query_block()->order_list.elements > 0 ||
-          ex->query_block()->select_limit != nullptr;
+          ex->query_block()->is_ordered() || ex->query_block()->has_limits();
       if (already_decorated) {
         ex = new (pc->mem_root) Query_term_unary(pc->mem_root, ex);
         if (ex == nullptr) return true;
@@ -4978,8 +5047,8 @@ bool PT_query_expression::do_contextualize(Parse_context *pc) {
         ex->query_block()->order_list = m_order->order_list->value;
       }
       if (m_limit != nullptr) {
-        ex->query_block()->select_limit = m_limit->limit_options.limit;
-        ex->query_block()->offset_limit = m_limit->limit_options.opt_offset;
+        ex->query_block()->set_result_limit(m_limit->limit_options.limit);
+        ex->query_block()->set_result_offset(m_limit->limit_options.opt_offset);
       }
 
       Query_block *orig_query_block = pc->select;

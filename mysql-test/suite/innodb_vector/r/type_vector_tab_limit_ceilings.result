@@ -1,0 +1,55 @@
+SET cte_max_recursion_depth=3100;
+CREATE TABLE ceiling_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ceiling_docs WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<3000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON ceiling_docs(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=3);
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SELECT COUNT(*) INTO @keep_rows FROM ceiling_docs;
+DELETE FROM ceiling_docs WHERE id BETWEEN 2 AND 1499 OR id BETWEEN 1501 AND 2500;
+SELECT COUNT(*) INTO @old_population FROM ceiling_docs;
+include/assert.inc [The keeper still sees all old rows after deletion]
+SET vector_search_probes=1,vector_search_max_expansion_postings=0;
+SET @center=TO_VECTOR('[1500,0,0]');
+SELECT COUNT(*),COALESCE(SUM(id=1500),0) INTO @cluster_count,@middle_count FROM
+(SELECT id FROM ceiling_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@center,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [The sparse middle list contains only its one visible row]
+CREATE USER ceiling_reader;
+GRANT SELECT ON test.ceiling_docs TO ceiling_reader;
+SET sql_mode='';
+SET vector_search_probes=999,vector_search_max_neighbors=999,
+vector_search_max_expansion_postings=999;
+include/assert.inc [An ordinary session can set controls but cannot exceed startup ceilings]
+SET GLOBAL vector_search_max_neighbors=10;
+ERROR 42000: Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation
+SET SESSION maximum_vector_search_max_neighbors=10;
+ERROR HY000: Unknown system variable 'maximum_vector_search_max_neighbors'
+SET vector_search_probes=0,vector_search_max_expansion_postings=0;
+SET @q=TO_VECTOR('[0,0,0]'),@far=TO_VECTOR('[3000,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ceiling_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+include/assert.inc [Ceiling test uses ANN]
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM ceiling_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Zero probes resolves the backend default and then clamps it to one list]
+SET vector_search_max_neighbors=DEFAULT;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM ceiling_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@far,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000000 ROWS ONLY) hits;
+include/assert.inc [DEFAULT cannot bypass the effective candidate ceiling]
+SELECT /*+ SET_VAR(vector_search_max_neighbors=999) */ COUNT(*) INTO @n FROM
+(SELECT id FROM ceiling_docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@far,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000000 ROWS ONLY) hits;
+include/assert.inc [A hint cannot bypass the candidate ceiling]
+SELECT /*+ SET_VAR(vector_search_max_expansion_postings=999) */ COUNT(*) INTO @n FROM
+(SELECT id FROM ceiling_docs FORCE INDEX(vi) WHERE id>2500
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Hint expansion is clamped and invisible postings consume its allowance]
+ROLLBACK;
+DROP USER ceiling_reader;
+DROP TABLE ceiling_docs;
+SET cte_max_recursion_depth=DEFAULT;
+# IVF_AUX_TABLE administrator ceilings passed

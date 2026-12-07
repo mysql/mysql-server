@@ -3,7 +3,7 @@ Table	Op	Msg_type	Msg_text
 test.t1	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t1';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t1';
 NAME	STATE	CORRUPTED
 test/t1	INDEX_READY_TO_USE	0
@@ -34,7 +34,7 @@ Table	Op	Msg_type	Msg_text
 test.t2	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t2';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t2_j ON t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t2_j ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t2';
 NAME	STATE	CORRUPTED
 test/t2	INDEX_READY_TO_USE	0
@@ -68,7 +68,7 @@ Table	Op	Msg_type	Msg_text
 test.t3	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t3';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t3_j ON t3(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t3_j ON t3(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t3';
 NAME	STATE	CORRUPTED
 test/t3	INDEX_READY_TO_USE	0
@@ -102,7 +102,7 @@ Table	Op	Msg_type	Msg_text
 test.t4	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t4';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t4_j ON t4(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t4_j ON t4(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t4';
 NAME	STATE	CORRUPTED
 test/t4	INDEX_READY_TO_USE	0
@@ -137,7 +137,7 @@ Table	Op	Msg_type	Msg_text
 test.t5	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t5';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t5_j ON t5(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t5_j ON t5(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t5';
 NAME	STATE	CORRUPTED
 test/t5	INDEX_READY_TO_USE	0
@@ -172,7 +172,7 @@ Table	Op	Msg_type	Msg_text
 test.t6	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t6';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t6_j ON t6(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t6_j ON t6(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t6';
 NAME	STATE	CORRUPTED
 test/t6	INDEX_READY_TO_USE	0
@@ -206,7 +206,7 @@ Table	Op	Msg_type	Msg_text
 test.t7	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t7';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t7_j ON t7(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t7_j ON t7(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t7';
 NAME	STATE	CORRUPTED
 test/t7	INDEX_READY_TO_USE	0
@@ -238,7 +238,7 @@ Table	Op	Msg_type	Msg_text
 test.t8	check	status	OK
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t8';
 NAME	STATE	CORRUPTED
-CREATE VECTOR INDEX t8_j ON t8(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
+CREATE VECTOR INDEX t8_j ON t8(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN, encoding=SQ8, lists=10);
 SELECT T.NAME, I.STATE, I.CORRUPTED  FROM information_schema.innodb_all_vector_indexes I JOIN information_schema.innodb_tables T ON I.table_id = T.table_id WHERE T.name = 'test/t8';
 NAME	STATE	CORRUPTED
 test/t8	INDEX_READY_TO_USE	0

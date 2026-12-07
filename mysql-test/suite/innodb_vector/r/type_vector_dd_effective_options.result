@@ -1,0 +1,50 @@
+CREATE TABLE dd_options_tab(id BIGINT PRIMARY KEY, v VECTOR(3) NOT NULL);
+CREATE VECTOR INDEX vi ON dd_options_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,probes=1);
+INSERT INTO dd_options_tab
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']')) FROM seq;
+INSERT INTO dd_options_tab SELECT id+1000,v FROM dd_options_tab;
+INSERT INTO dd_options_tab SELECT id+2000,v FROM dd_options_tab;
+INSERT INTO dd_options_tab SELECT id+4000,v FROM dd_options_tab;
+INSERT INTO dd_options_tab SELECT id+8000,v FROM dd_options_tab;
+CREATE VECTOR INDEX vi ON dd_options_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+SET SESSION debug='+d,skip_dd_table_access_check';
+SELECT GET_DD_PROPERTY_KEY_VALUE(i.options,'lists') INTO @trained_lists
+FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id
+JOIN mysql.schemata s ON s.id=t.schema_id
+WHERE s.name='test' AND t.name='dd_options_tab' AND i.name='vi';
+include/assert.inc [Automatic training publishes a positive effective list count]
+include/assert.inc [Logical DD is the sole source of effective vector configuration]
+include/assert.inc [IVF_AUX_TABLE private JSON contains no logical options or search defaults]
+SET @shown_ddl='CREATE TABLE `dd_options_tab` (
+  `id` bigint NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=160, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+include/assert.inc [SHOW CREATE explicitly describes the trained list count]
+INSERT INTO dd_options_tab SELECT id+16000,v FROM dd_options_tab;
+ALTER TABLE dd_options_tab ADD COLUMN payload INT DEFAULT 0, ALGORITHM=INSTANT;
+include/assert.inc [Logical DD is the sole source of effective vector configuration]
+include/assert.inc [IVF_AUX_TABLE private JSON contains no logical options or search defaults]
+# restart
+SET SESSION debug='+d,skip_dd_table_access_check';
+include/assert.inc [Logical DD is the sole source of effective vector configuration]
+include/assert.inc [IVF_AUX_TABLE private JSON contains no logical options or search defaults]
+SET @shown_ddl='CREATE TABLE `dd_options_tab` (
+  `id` bigint NOT NULL,
+  `v` vector(3) NOT NULL,
+  `payload` int DEFAULT \'0\',
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=160, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+include/assert.inc [SHOW CREATE retains the trained count after growth and restart]
+SET @q=TO_VECTOR('[1,2,3]');
+SET vector_search_probes=100;
+SELECT COUNT(*) INTO @n FROM
+(SELECT id FROM dd_options_tab FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+include/assert.inc [Reopened automatically configured index can answer ANN]
+include/assert.inc [Built-in search heuristic is reconstructed from construction history]
+DROP TABLE dd_options_tab;
+# Effective DD options survive growth, ALTER and restart without private copies

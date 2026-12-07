@@ -1,0 +1,137 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+# IVF_AUX_TABLE is nonreserved; ordinary names such as ivf remain identifiers.
+CREATE TABLE ivf (ivf INT PRIMARY KEY, ivf_aux_table VECTOR(3));
+INSERT INTO ivf WITH RECURSIVE n(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+  SELECT i, STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+SELECT WORD, RESERVED FROM information_schema.KEYWORDS
+  WHERE WORD='IVF_AUX_TABLE' ORDER BY WORD;
+
+# Algorithm options can occur between the ordinary trailing index options.
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table)
+  COMMENT 'before' USING IVF_AUX_TABLE(lists=1) VISIBLE;
+SHOW CREATE TABLE ivf;
+DROP INDEX vi ON ivf;
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table)
+  COMMENT 'before' USING IVF_AUX_TABLE(lists=1) VISIBLE;
+DROP INDEX vi ON ivf;
+# Inline syntax reaches the backend, which requires training existing rows.
+--error ER_NOT_SUPPORTED_YET
+CREATE TABLE inline_aux (id INT PRIMARY KEY, v VECTOR(3),
+  VECTOR INDEX vi(v) COMMENT 'before' USING IVF_AUX_TABLE(lists=1) VISIBLE);
+
+# Contextualization is repeated for prepared statements too.
+PREPARE stmt FROM 'CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) COMMENT "before" USING IVF_AUX_TABLE(lists=1) VISIBLE';
+EXECUTE stmt;
+DROP INDEX vi ON ivf;
+EXECUTE stmt;
+DROP INDEX vi ON ivf;
+DEALLOCATE PREPARE stmt;
+
+# IVF_AUX_TABLE: reject duplicate declarations, regardless of order or equality.
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1));
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING BTREE;
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING BTREE;
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) USING BTREE);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING BTREE USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING BTREE USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING BTREE USING IVF_AUX_TABLE(lists=1));
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) TYPE HASH;
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) TYPE HASH;
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1) TYPE HASH);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) TYPE HASH USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table) TYPE HASH USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) TYPE HASH USING IVF_AUX_TABLE(lists=1));
+
+# CREATE VECTOR INDEX rejects a pre-ON algorithm in the grammar.
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi USING IVF_AUX_TABLE(lists=1) ON ivf(ivf_aux_table);
+# The ordinary CREATE INDEX route parses it, then rejects the index-kind mismatch.
+--error ER_WRONG_USAGE
+CREATE INDEX vi USING IVF_AUX_TABLE(lists=1) ON ivf(ivf_aux_table);
+# An ordinary index cannot acquire a vector algorithm through trailing options.
+--error ER_WRONG_USAGE
+CREATE INDEX vi ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT, v VECTOR(3), INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+
+# VECTOR also rejects an ordinary algorithm before ON, or no vector algorithm.
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi USING BTREE ON ivf(ivf_aux_table) USING IVF_AUX_TABLE(lists=1);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table);
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD VECTOR INDEX vi(ivf_aux_table);
+--error ER_WRONG_USAGE
+CREATE TABLE bad (id INT, v VECTOR(3), VECTOR INDEX vi(v));
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX vi ON ivf(ivf_aux_table) USING BTREE TYPE HASH;
+
+# Failed declarations must leave no indexes or partially created tables behind.
+SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('ivf','bad')
+  ORDER BY TABLE_NAME, INDEX_NAME;
+# Grouped ADD shares the definition with CREATE TABLE and ungrouped ADD.
+# Include a column: indexes-only grouped ADD hits an existing Server assertion.
+# IVF_AUX_TABLE cannot rebuild the table for this combined ADD.
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE ivf ADD (added_column INT, VECTOR INDEX vi(ivf_aux_table) COMMENT 'before' USING IVF_AUX_TABLE(distance='EUCLIDEAN', lists 1, encoding='sq8') VISIBLE, KEY ordinary(ivf));
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ivf' ORDER BY INDEX_NAME;
+--error ER_WRONG_USAGE
+ALTER TABLE ivf ADD (VECTOR INDEX vi(ivf_aux_table) USING IVF_AUX_TABLE(lists=1) USING IVF_AUX_TABLE(lists=1));
+CREATE TABLE option_forms (id INT PRIMARY KEY, v VECTOR(3));
+INSERT INTO option_forms SELECT ivf,ivf_aux_table FROM ivf;
+CREATE VECTOR INDEX vi ON option_forms(v)
+ USING IVF_AUX_TABLE(distance EUCLIDEAN, lists=1, encoding='sq8');
+DROP INDEX vi ON option_forms;
+CREATE VECTOR INDEX vi ON option_forms(v)
+ USING IVF_AUX_TABLE(distance='EUCLIDEAN', lists 1, encoding sq8);
+DROP TABLE option_forms;
+DROP TABLE ivf;
+
+# Preserve ordinary indexes' legacy positions and last-declaration-wins rule.
+CREATE TABLE legacy (id INT) ENGINE=MEMORY;
+CREATE INDEX k USING HASH ON legacy(id) USING BTREE TYPE HASH;
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='legacy';
+DROP INDEX k ON legacy;
+ALTER TABLE legacy ADD INDEX k USING HASH(id) TYPE HASH USING BTREE;
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='legacy';
+DROP TABLE legacy;
+CREATE TABLE legacy (id INT, INDEX k USING HASH(id) USING BTREE TYPE HASH)
+  ENGINE=MEMORY;
+SELECT INDEX_NAME, INDEX_TYPE FROM information_schema.STATISTICS
+  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='legacy';
+DROP TABLE legacy;
+# VECTOR must remain usable as an unquoted column name on every ADD path.
+CREATE TABLE vector_column (id INT PRIMARY KEY);
+ALTER TABLE vector_column ADD vector INT DEFAULT 7;
+ALTER TABLE vector_column DROP COLUMN vector;
+ALTER TABLE vector_column ADD COLUMN vector INT DEFAULT 9;
+ALTER TABLE vector_column DROP vector;
+ALTER TABLE vector_column ADD (vector INT DEFAULT 11);
+INSERT INTO vector_column(id) VALUES (1);
+SELECT vector FROM vector_column;
+DROP TABLE vector_column;

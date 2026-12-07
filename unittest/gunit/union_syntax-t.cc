@@ -68,12 +68,12 @@ class UnionSyntaxTest : public ParserTest {
   Query_block *test_ignored_trailing_limit_on_query_term(const char *query) {
     Query_block *term1 = parse(query);
 
-    EXPECT_EQ(nullptr, term1->select_limit);
+    EXPECT_EQ(nullptr, term1->result_limit());
 
     Query_expression *top_union = term1->master_query_expression();
 
-    EXPECT_EQ(4,
-              top_union->query_term()->query_block()->select_limit->val_int());
+    EXPECT_EQ(
+        4, top_union->query_term()->query_block()->result_limit()->val_uint());
 
     EXPECT_EQ(nullptr, top_union->outer_query_block());
 
@@ -87,10 +87,10 @@ class UnionSyntaxTest : public ParserTest {
   }
 
   void test_ignored_trailing_limit_on_query_term(const char *query,
-                                                 int expected_limit) {
+                                                 uint expected_limit) {
     Query_block *term1 = test_ignored_trailing_limit_on_query_term(query);
     EXPECT_EQ(expected_limit,
-              term1->next_query_block()->select_limit->val_int())
+              term1->next_query_block()->result_limit()->val_uint())
         << " Outer limit clause should be ignored.";
   }
 };
@@ -175,11 +175,11 @@ TEST_F(UnionSyntaxTest, QueryExpParensLimit1) {
   Table_ref *table_list = term->get_table_list();
   EXPECT_STREQ("t1", table_list->alias);
 
-  EXPECT_EQ(2, term->select_limit->val_int())
+  EXPECT_EQ(2ULL, term->result_limit()->val_uint())
       << " Smaller limit always override larger value";
 
   term = parse("(SELECT 1 FROM t1 LIMIT 3) LIMIT 2");
-  EXPECT_EQ(2, term->select_limit->val_int())
+  EXPECT_EQ(2ULL, term->result_limit()->val_uint())
       << " Smaller limit always override larger value";
 }
 
@@ -228,8 +228,8 @@ const char *get_order_by_column_name(Query_expression *query_expression,
   return get_order_by_column_name(top_qb, index);
 }
 
-int get_limit(Query_block *query_block) {
-  return query_block->select_limit->val_int();
+uint get_limit(Query_block *query_block) {
+  return query_block->result_limit()->val_uint();
 }
 
 TEST_F(UnionSyntaxTest, UnionOrderLimit) {
@@ -237,10 +237,10 @@ TEST_F(UnionSyntaxTest, UnionOrderLimit) {
       parse("SELECT 1 UNION SELECT 2 FROM t1 ORDER BY a LIMIT 123");
   Query_block *block2 = block1->next_query_block();
 
-  EXPECT_EQ(nullptr, block1->select_limit)
+  EXPECT_EQ(nullptr, block1->result_limit())
       << "First query block should not have a limit clause.";
 
-  EXPECT_EQ(nullptr, block2->select_limit)
+  EXPECT_EQ(nullptr, block2->result_limit())
       << "Second query block should not have a limit clause.";
 
   EXPECT_EQ(0U, block1->order_list.elements)
@@ -263,7 +263,7 @@ TEST_F(UnionSyntaxTest, UnionNestedQueryBlock) {
       parse("SELECT 1 UNION (SELECT 2 FROM t1 ORDER BY a LIMIT 123)");
   Query_block *block2 = block1->next_query_block();
 
-  EXPECT_EQ(nullptr, block1->select_limit)
+  EXPECT_EQ(nullptr, block1->result_limit())
       << "First query block should not have a limit clause.";
 
   EXPECT_EQ(0U, block1->order_list.elements)
@@ -277,7 +277,7 @@ TEST_F(UnionSyntaxTest, UnionNestedQueryBlock) {
   // The limit and order by clauses should not belong to the whole query
   // expression, i.e. the top level post processing query block
   Query_block *top_qb = query_expression->query_term()->query_block();
-  EXPECT_EQ(nullptr, top_qb->select_limit)
+  EXPECT_EQ(nullptr, top_qb->result_limit())
       << "The union should not have a LIMIT/OFFSET clause.";
   EXPECT_EQ(0U, top_qb->order_list.elements)
       << "The union should not have an order by clause.";
@@ -290,11 +290,11 @@ TEST_F(UnionSyntaxTest, NestedQueryExpWithLimit) {
   Query_expression *query_expression = block1->master_query_expression();
 
   EXPECT_STREQ("a", get_order_by_column_name(block1, 0));
-  EXPECT_EQ(5, block1->select_limit->val_int());
+  EXPECT_EQ(5ULL, block1->result_limit()->val_uint());
 
   Query_block *fake = query_expression->query_term()->query_block();
   EXPECT_STREQ("b", get_order_by_column_name(fake, 0));
-  EXPECT_EQ(8, fake->select_limit->val_int());
+  EXPECT_EQ(8ULL, fake->result_limit()->val_uint());
 }
 
 TEST_F(UnionSyntaxTest, IgnoredTrailingLimitOnQueryTerm) {
@@ -303,16 +303,15 @@ TEST_F(UnionSyntaxTest, IgnoredTrailingLimitOnQueryTerm) {
   EXPECT_EQ(2, block2->get_fields_list()->front()->val_int());
 
   // Neither query block should have a limit clause.
-  EXPECT_EQ(nullptr, block1->select_limit);
-  EXPECT_EQ(nullptr, block2->select_limit);
+  EXPECT_EQ(nullptr, block1->result_limit());
+  EXPECT_EQ(nullptr, block2->result_limit());
 
-  Query_expression *query_expression = block1->master_query_expression();
+  Query_expression *qe = block1->master_query_expression();
 
   // The limit clause should belong to the whole query expression, i.e. the
   // "fake select lex".
-  EXPECT_EQ(
-      123,
-      query_expression->query_term()->query_block()->select_limit->val_int());
+  EXPECT_EQ(123ULL,
+            qe->query_term()->query_block()->result_limit()->val_uint());
 
   return;
   test_ignored_trailing_limit_on_query_term(

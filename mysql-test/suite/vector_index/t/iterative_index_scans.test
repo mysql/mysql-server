@@ -1,243 +1,207 @@
 # Copyright 2026 Google LLC
-
+# Port of Google's iterative filtering coverage to the common planner/cursor.
+# Plan checks are paired with backend counters; exact fallback is explicit.
 --source include/have_debug.inc
---source include/elide_costs.inc
-use test;
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET vector_search_parallel=OFF,vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[1,2,3]');
+CREATE TABLE t1(i INT PRIMARY KEY,j VECTOR(3) NOT NULL,k INT NOT NULL);
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')),MOD(i,7) FROM n;
+CREATE TABLE t2 LIKE t1;
+INSERT INTO t2 SELECT * FROM t1;
+CREATE VECTOR INDEX vi1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX vi2 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $mode=0
+--let $remaining=2
+while ($remaining)
+{
+  eval SET vector_search_max_expansion_postings=$mode;
+  --let $shape_label=Scalar filter
+  --let $shape_query=SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%20=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Range filter
+  --let $shape_query=SELECT i FROM t1 FORCE INDEX(vi1) WHERE i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Leading non-distance order is exact
+  --let $shape_query=SELECT i FROM t1 WHERE i BETWEEN 20 AND 200 ORDER BY i%3,VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=0
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Cross join with ANN-side filter
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 FORCE INDEX(vi1),t2 WHERE t1.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  # Google's test exercises ANN through these joins. An ordinary scan is not
+  # equivalent coverage, even if it returns valid rows. Both optimizers must
+  # satisfy the same plan and backend-execution assertions.
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Cross join with other-side filter
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 FORCE INDEX(vi1),t2 WHERE t2.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Inner join with ANN-side WHERE
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 FORCE INDEX(vi1) JOIN t2 ON t1.i=t2.i WHERE t1.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Inner join with other-side WHERE
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 FORCE INDEX(vi1) JOIN t2 ON t1.i=t2.i WHERE t2.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Inner join with ANN-side ON
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 FORCE INDEX(vi1) JOIN t2 ON t1.i=t2.i AND t1.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Inner join with other-side ON
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 FORCE INDEX(vi1) JOIN t2 ON t1.i=t2.i AND t2.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Joined leading scalar sort is exact
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 JOIN t2 ON t1.i=t2.i AND t2.i BETWEEN 20 AND 200 ORDER BY t2.i,VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=0
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Leading distance selects the second table ANN
+  --let $shape_query=SELECT t1.i,t2.i FROM t1 JOIN t2 FORCE INDEX(vi2) ON t1.i=t2.i AND t1.i BETWEEN 20 AND 200 ORDER BY VECTOR_DISTANCE(t2.j,@q,EUCLIDEAN),VECTOR_DISTANCE(t1.j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Grouping needs an exact input in the current common planner
+  --let $shape_query=SELECT i%3 AS val FROM t1 GROUP BY val,j ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=0
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=HAVING needs exact grouped input
+  --let $shape_query=SELECT i%3 AS val FROM t1 GROUP BY val,j HAVING val=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=0
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Grouped leading scalar order is exact
+  --let $shape_query=SELECT i%3 AS val FROM t1 GROUP BY val,j HAVING val=1 ORDER BY val,VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY
+  --let $shape_ann=0
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $shape_label=Outer filter preserves ANN subquery scope
+  --let $shape_query=SELECT * FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%2=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits WHERE i<100
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --inc $mode
+  --dec $remaining
+}
 
---let $table_name=t1
---source suite/vector_index/include/vector_data.inc
---let $table_name=t2
---source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted
+# Reject exactly the original nearest ten so this is independent of SQ8 ties.
+SET vector_search_max_expansion_postings=0,vector_search_max_neighbors=10;
+SELECT GROUP_CONCAT(i) INTO @first_ten FROM
+ (SELECT i FROM t1 FORCE INDEX(vi1) ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+UPDATE t1 SET k=(FIND_IN_SET(i,@first_ten)=0);
+--let $assert_text=Non-streaming scan can exhaust its ten candidates before filtering finds a survivor
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE k%2=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+SET vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=500;
+--let $assert_text=Streaming scan refills the rejected candidate batch
+SELECT COUNT(*), COUNT(DISTINCT i), SUM(FIND_IN_SET(i,@first_ten)>0) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE k%2=1 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2,@assert_count_3;
+let $assert_cond=
+  [SELECT @assert_count_1] = 10 AND
+  [SELECT @assert_count_2] = 10 AND
+  [SELECT @assert_count_3] = 0;
+--source include/assert.inc
 
-create vector index vec_index on t1(j) distance_measure=l2_squared;
-create vector index vec_index on t2(j) distance_measure=l2_squared;
-alter table t2 add column k int;
-alter table t1 add column k int;
-update t2 set k = FLOOR(RAND() * 1000) + 1;
-update t1 set k = FLOOR(RAND() * 1000) + 1;
+# Return-budget exhaustion is normal EOF, not an error and not an instruction
+# to rescan every centroid. A budget covering all rows finds both sparse hits.
+SET vector_search_max_neighbors=30;
+SELECT COUNT(*) INTO @small_count FROM
+ (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%400=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SET vector_search_max_neighbors=50;
+SELECT COUNT(*) INTO @medium_count FROM
+ (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%400=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SET vector_search_max_neighbors=1000;
+--let $assert_text=Increasing the finite delivery budget permits both sparse qualifying rows
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT @small_count<2 AND @medium_count<2 AND COUNT(*)=2 AND SUM(i)=1200 FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%400=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--let $assert_text=Normal filtering can still fill LIMIT after a budget-exhausted query
+SELECT COUNT(*), SUM(MOD(i,20)<>0) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%20=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 10 AND
+  [SELECT @assert_count_2] = 0;
+--source include/assert.inc
 
---echo # Query plans with filters and index scans disabled
-set cloudsql_vector_iterative_filtering=OFF;
-select i from t1 where i < 900  order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 15;
+# The old return_ann_failed SQL iterator no longer exists. Inject the error in
+# the real common scan adapter. More lifetime/cleanup cases are in cursor_errors.
+SET SESSION debug='+d,vector_tab_fail_after_candidate';
+--error ER_GET_ERRMSG
+SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%3=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SET SESSION debug='-d,vector_tab_fail_after_candidate';
+--let $assert_text=The cursor recovers after a storage error rather than treating it as EOF
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%3=0 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits] = 10;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
 
-select i from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 where i between 20 and 200 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 where i between 20 and 200 order by i % 3, approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
+# Preserve the wide-key/huge-LIMIT regression without fake optimizer statistics:
+# FORCE INDEX verifies this really reaches ANN. The removed SQL buffer no longer
+# multiplies uint32 key size by LIMIT; streaming keeps Google's finite cache.
+CREATE TABLE wide_pk(
+ pk1 CHAR(250) CHARACTER SET latin1 NOT NULL,
+ pk2 CHAR(250) CHARACTER SET latin1 NOT NULL,
+ pk3 CHAR(250) CHARACTER SET latin1 NOT NULL,
+ pk4 CHAR(250) CHARACTER SET latin1 NOT NULL,
+ j VECTOR(3) NOT NULL,PRIMARY KEY(pk1,pk2,pk3,pk4));
+INSERT INTO wide_pk SELECT LPAD(i,250,'a'),LPAD(i,250,'b'),LPAD(i,250,'c'),LPAD(i,250,'d'),j FROM t1;
+CREATE VECTOR INDEX vi_wide ON wide_pk(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $shape_label=Wide serialized PK and LIMIT above the former uint32 product boundary
+--let $shape_query=SELECT 1 FROM wide_pk FORCE INDEX(vi_wide) WHERE LENGTH(pk2)>0 AND pk2=LPAD(1,250,'b') ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4290677 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Huge LIMIT with a wide PK retains the sole qualifying row
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM (SELECT pk1 FROM wide_pk FORCE INDEX(vi_wide) WHERE LENGTH(pk2)>0 AND pk2=LPAD(1,250,'b') ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 4290677 ROWS ONLY) hits] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+DROP TABLE wide_pk;
 
-select t1.i from t1, t2 where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1, t2 where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1, t2 where t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i from t1 inner join t2 on t1.i = t2.i where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i where t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by t2.i, approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by t2.i, approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select i % 3 val from t1 group by val, j order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select i % 3 val from t1 group by val, j order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select i % 3 val from t1 group by val, j having val = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select i % 3 val from t1 group by val, j having val = 1 order by val, approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select * from (select i from t1 where i % 2 = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as tmp where i < 100;
---replace_regex $elide_costs
-explain format=tree select * from (select i from t1 where i % 2 = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as tmp where i < 100;
-
---echo # Query plans and results with filters and index scans enabled
-set cloudsql_vector_iterative_filtering=ON;
-select i, vector_to_string(j), approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---replace_regex $elide_costs_and_time
-explain analyze select * from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select i from t1 where i between 20 and 200 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 where i between 20 and 200 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select i from t1 where i between 20 and 200 order by i % 3, approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 where i between 20 and 200 order by i % 3, approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---echo # Filter is not pushed down in cross join
-select t1.i from t1, t2 where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1, t2 where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i from t1, t2 where t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1, t2 where t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---echo # Filter is pushed down in inner join
-select t1.i from t1 inner join t2 on t1.i = t2.i where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i where t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-explain format=tree select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i where t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i where t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---echo # Join conditions on the base table are pushed down
-select t1.i from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by t2.i, approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by t2.i, approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t1.i between 20 and 200 order by approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---echo # Join conditions not on the base table are not pushed down
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by t2.i, approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by t2.i, approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select t1.i, t2.i from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select * from t1 inner join t2 on t1.i = t2.i and t2.i between 20 and 200 order by approx_distance(t2.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared'), approx_distance(t1.j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---echo # Temporary table filters not pushed down
-select i % 3 val from t1 group by val, j order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select i % 3 val from t1 group by val, j order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select i % 3 val from t1 group by val, j having val = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select i % 3 val from t1 group by val, j having val = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select i % 3 val from t1 group by val, j having val = 1 order by val, approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
---replace_regex $elide_costs
-explain format=tree select i % 3 val from t1 group by val, j having val = 1 order by val, approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
---echo # Only filters within subquery are pushed down
-select * from (select i from t1 where i % 2 = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as tmp where i < 100;
---replace_regex $elide_costs
-explain format=tree select * from (select i from t1 where i % 2 = 1 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10) as tmp where i < 100;
-
-
---echo # Queries where the filter cannot produce LIMIT results or cloudsql_vector_iterative_filtering_max_neighbors needs to be increased.
-set cloudsql_vector_iterative_filtering_max_neighbors=30;
-select i, vector_to_string(j), approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-set cloudsql_vector_iterative_filtering_max_neighbors=50;
-select i, vector_to_string(j), approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')  from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-set cloudsql_vector_iterative_filtering_max_neighbors=default;
-select * from t1 where i % 400 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-set cloudsql_vector_iterative_filtering_max_neighbors=1000;
-select i, vector_to_string(j), approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1 where i % 400 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-select i, vector_to_string(j), approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') from t1 where i % 20 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-
-select i from t1 where i < 900 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 15;
-
-
---echo # ANN exhausted + failure scenario
-set session debug='+d,return_ann_exhausted_error';
-
-# this should succeed but return < 10 results
-select i from t1 where i % 3 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-set session debug='-d,return_ann_exhausted_error';
-
-set session debug='+d,return_ann_failed';
---error ER_GET_ERRNO
-select i from t1 where i % 3 = 0 order by approx_distance(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') limit 10;
-set session debug='-d,return_ann_failed';
-
---echo # Setup a large table, build an index, then delete from it such that < 1k rows remain to test data exhaustion scenario.
---let $table_name=t3
---let $dimensions=3
---let $rows=10000
---let $deterministic=1
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
-CREATE VECTOR INDEX vec_index3 ON t3(j) DISTANCE_MEASURE=l2_squared;
-
-select i from t3 where i % 4 = 0 and i % 3 = 0 and i < 500 order by ROUND(approx_distance(j, string_to_vector('[8000,8000,8000]'), 'distance_measure=l2_squared'), -8), i DESC limit 10;
-delete from t3 where i % 10 != 0;
-select i from t3 where i % 4 = 0 and i % 3 = 0 and i < 500 order by ROUND(approx_distance(j, string_to_vector('[8000,8000,8000]'), 'distance_measure=l2_squared'), -8), i DESC limit 10;
-delete from t3 where i % 20 != 0;
-
-# Less than 10 results satisfy this filter so SQL layer will keep trying.
-select i from t3 where i % 4 = 0 and i % 3 = 0 and i < 500 order by ROUND(approx_distance(j, string_to_vector('[8000,8000,8000]'), 'distance_measure=l2_squared'), -8), i DESC limit 10;
---replace_regex $elide_costs_and_rows
-explain format=tree select i from t3 where i % 4 = 0 and i % 3 = 0 and i < 500 order by ROUND(approx_distance(j, string_to_vector('[8000,8000,8000]'), 'distance_measure=l2_squared'), -8), i DESC limit 10;
-
---echo # VectorSearchResults uint32 x uint32 allocation wrap in iterative filtering
-CREATE TABLE t4 (
-  pk1 CHAR(250) CHARACTER SET latin1 NOT NULL,
-  pk2 CHAR(250) CHARACTER SET latin1 NOT NULL,
-  pk3 CHAR(250) CHARACTER SET latin1 NOT NULL,
-  pk4 CHAR(250) CHARACTER SET latin1 NOT NULL,
-  j VECTOR(3) USING VARBINARY,
-  PRIMARY KEY(pk1,pk2,pk3,pk4)
-) ENGINE=InnoDB STATS_PERSISTENT=1 STATS_AUTO_RECALC=0;
-
-INSERT INTO t4 SELECT LPAD(i,250,'a'), LPAD(i,250,'b'),
-                                LPAD(i,250,'c'), LPAD(i,250,'d'), j FROM t1;
-CREATE VECTOR INDEX vec_index4 ON t4(j) DISTANCE_MEASURE=l2_squared;
-ANALYZE TABLE t4;
-
-# Fake stats so prefix_rowcount > LIMIT (sql_optimizer.cc: shouldPreferVectorIndexSearch).
-UPDATE mysql.innodb_table_stats SET n_rows=1000000000
-  WHERE database_name='test' AND table_name='t4';
-UPDATE mysql.innodb_index_stats SET stat_value=1000000000
-  WHERE database_name='test' AND table_name='t4' AND stat_name='n_diff_pfx04';
-FLUSH TABLE t4;
-
-# m_record_size ~ 1001. LIMIT 4290677 -> 4290677 * 1001 = 2^32 + 381
-# -> m_records alloc is wrapped to 381 B, m_capacity = 4290677.
-SELECT 1 FROM t4 WHERE LENGTH(pk2) > 0 AND pk2 = LPAD(1, 250, 'b')
-  ORDER BY approx_distance(j, string_to_vector('[1,2,3]'),
-                           'distance_measure=l2_squared')
-  LIMIT 4290677;
-
-drop table t1;
-drop table t2;
-drop table t3;
-drop table t4;
+# Deleting most postings must terminate naturally even if fewer than K survive.
+# With all lists visited and budget above the remaining population, exact row
+# identities can be asserted independently of quantization ties.
+--let $assert_text=The initial population permits ten qualifying survivors
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%4=0 AND i%3=0 AND i<500 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits] = 10;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+DELETE FROM t1 WHERE i%10<>0;
+--let $assert_text=Population shrink returns all eight remaining qualifying rows
+SELECT COUNT(*), SUM(i) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%4=0 AND i%3=0 AND i<500 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 2160;
+--source include/assert.inc
+DELETE FROM t1 WHERE i%20<>0;
+--let $assert_text=Exhausting every remaining posting yields the eight qualifying rows
+SELECT COUNT(*), SUM(i) FROM (SELECT i FROM t1 FORCE INDEX(vi1) WHERE i%4=0 AND i%3=0 AND i<500 ORDER BY VECTOR_DISTANCE(j,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 8 AND
+  [SELECT @assert_count_2] = 2160;
+--source include/assert.inc
+--let $shape_label=Wrapped distance sort retains exact semantics
+--let $shape_query=SELECT i FROM t1 WHERE i%4=0 AND i%3=0 AND i<500 ORDER BY ROUND(VECTOR_DISTANCE(j,@q,EUCLIDEAN),-8),i DESC FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+DROP TABLE t1,t2;
+SET vector_search_parallel=DEFAULT,vector_search_probes=DEFAULT,
+ vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT;
+--enable_result_log
+--enable_query_log
+--echo # Iterative filtering: plans, joins, budgets, errors, population shrink and wide PK verified

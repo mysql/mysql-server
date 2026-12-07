@@ -212,6 +212,9 @@ enum dberr_t {
   DB_BULK_GCOL_INVALID_DATA,
   /* Undo file is under truncation */
   DB_UNDO_FILE_UNDER_TRUNCATION,
+  /** Vector posting construction or mutation failed; roll back the statement.
+   */
+  DB_VECTOR_INDEX_ERROR,
 
   /* The following are partial failure codes */
 

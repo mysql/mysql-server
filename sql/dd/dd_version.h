@@ -233,7 +233,10 @@
  */
 namespace dd {
 
-static const uint DD_VERSION = 90200;
+// Prototype allocation for MSE-1224/1225; coordinate before release.
+// mysql.indexes appends VECTOR / IVF_AUX_TABLE enum values. This draft's
+// validation starts with fresh dictionaries; upgrade is separate work.
+static const uint DD_VERSION = 260700;
 static_assert(DD_VERSION <= MYSQL_VERSION_ID,
               "This release can not use a version number from the future");
 

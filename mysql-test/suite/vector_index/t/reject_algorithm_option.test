@@ -1,0 +1,4 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $vector_algorithm=IVF_AUX_TABLE
+--let $algorithm_option_error=ER_WRONG_USAGE
+--source suite/innodb_vector/include/reject_algorithm_option.inc

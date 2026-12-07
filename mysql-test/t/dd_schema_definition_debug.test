@@ -385,6 +385,14 @@ INSERT INTO dd_published_schema
 INSERT INTO dd_published_schema
   VALUES('90500', 1,
     '74da9e2f339801697f9daef2635d24c6d3bf982365d4b06dd67bd8b578e1ac1c');
+# Development-only vector-index DD version; this is not a released upgrade
+# compatibility entry. Keep the published schema fingerprints above unchanged.
+INSERT INTO dd_published_schema
+  VALUES('100000', 0,
+    '8fb29cbfd700393d354dd02932686d9ff351e64eba051f8e65e9d21319ae7580');
+INSERT INTO dd_published_schema
+  VALUES('100000', 1,
+    '9cc38ec32cc143e0c4e6c280966c32690305fc8ba103fc9ca3adc4ce9ea8fb17');
 --sorted_result
 SELECT IFNULL(CONCAT('The schema checksum corresponds to DD version ',
                      version, '.'),

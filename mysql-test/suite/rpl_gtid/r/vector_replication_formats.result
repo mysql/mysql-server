@@ -1,0 +1,214 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+include/rpl/stop_replica.inc
+SET GLOBAL binlog_format=MIXED;
+include/rpl/start_replica.inc
+CALL mtr.add_suppression("unsafe because it invokes a trigger or a stored function that inserts into an AUTO_INCREMENT column[.].*Statement: INSERT INTO format_source VALUES[(]1001[)]$");
+CALL mtr.add_suppression("unsafe because it uses a LIMIT clause[.].*Statement: INSERT INTO format_sink VALUES[(]1001,format_nearest[(][)],format_nearest_tab[(][)][)]$");
+SET SESSION optimizer_switch='hypergraph_optimizer=on',
+vector_search_max_expansion_postings=0,vector_search_probes=1;
+ALTER TABLE t1 ADD COLUMN payload INT NOT NULL DEFAULT 0;
+CREATE VECTOR INDEX tab_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+CREATE TABLE format_source(id INT PRIMARY KEY);
+CREATE TABLE format_sink(id INT PRIMARY KEY, chosen INT, tab_chosen INT);
+CREATE VIEW format_bytes AS SELECT i,HEX(j) AS bytes,payload FROM t1;
+CREATE TRIGGER format_insert AFTER INSERT ON format_source FOR EACH ROW
+INSERT INTO t1 VALUES(NEW.id,STRING_TO_VECTOR('[0,0,0]'),7);
+CREATE PROCEDURE format_update(IN target INT)
+UPDATE t1 SET payload=payload+10,j=STRING_TO_VECTOR('[1,2,3]') WHERE i=target;
+CREATE FUNCTION format_nearest() RETURNS INT READS SQL DATA
+BEGIN
+DECLARE nearest INT;
+SELECT i INTO nearest FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+RETURN nearest;
+END|
+CREATE FUNCTION format_nearest_tab() RETURNS INT READS SQL DATA
+BEGIN
+DECLARE nearest INT;
+SELECT i INTO nearest FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+RETURN nearest;
+END|
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+SET SESSION binlog_format=STATEMENT;
+UPDATE t1 SET payload=payload+1 WHERE i=1;
+INSERT INTO format_source VALUES(1001);
+Warnings:
+Note	1592	Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT. Statement is unsafe because it invokes a trigger or a stored function that inserts into an AUTO_INCREMENT column. Inserted values cannot be logged correctly.
+include/assert.inc [Statement-logged trigger preserves the ordinary unsafe-statement warning]
+CALL format_update(1001);
+START TRANSACTION;
+UPDATE t1 SET j=STRING_TO_VECTOR('[9,9,9]') WHERE i=1;
+SAVEPOINT before_delete;
+DELETE FROM t1 WHERE i=2;
+ROLLBACK TO SAVEPOINT before_delete;
+ROLLBACK;
+SET @before_function_queries=(SELECT COALESCE(SUM(queries),0)
+FROM information_schema.innodb_vector_indexes);
+INSERT INTO format_sink VALUES(1001,format_nearest(),format_nearest_tab());
+Warnings:
+Note	1592	Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT. The statement is unsafe because it uses a LIMIT clause. This is unsafe because the set of rows included cannot be predicted.
+include/assert.inc [Statement-logged LIMIT function preserves the ordinary unsafe-statement warning]
+# Functions feeding a binlogged write do not execute auxiliary ANN
+SELECT COALESCE(SUM(queries),0) INTO @after_function_queries
+FROM information_schema.innodb_vector_indexes;
+include/assert.inc [Functions feeding a binlogged write do not execute auxiliary ANN]
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:format_bytes,slave:format_bytes]
+include/diff_tables.inc [master:format_sink,slave:format_sink]
+# Trigger and procedure changes replay while rolled-back changes do not
+SELECT COUNT(*), SUM(i=2),
+SUM(i=1 AND payload=3-2 AND HEX(j)='E3A84A3F2FABCB3C2C10233F'),
+SUM(i=1001 AND payload=17 AND HEX(j)=HEX(STRING_TO_VECTOR('[1,2,3]')))
+INTO @rpl_row_count, @rpl_rollback_rows, @rpl_original_rows, @rpl_new_rows
+FROM t1;
+include/assert.inc [Trigger and procedure changes replay while rolled-back changes do not]
+# Stored-function result agrees with exact base-table search
+SELECT COUNT(*), MIN(chosen), MIN(tab_chosen),
+(SELECT i FROM t1 IGNORE INDEX(tab_index,second_index) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i
+LIMIT 1)
+INTO @rpl_sink_rows, @rpl_second_choice, @rpl_tab_choice, @rpl_exact_choice
+FROM format_sink WHERE id=1001;
+include/assert.inc [Stored-function result agrees with exact base-table search]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',
+vector_search_max_expansion_postings=0,vector_search_probes=1;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+include/assert_grep.inc [Ordinary safe UPDATE follows the requested statement/MIXED format]
+include/assert_grep.inc [Auxiliary maintenance is not separately binlogged]
+SET SESSION binlog_format=MIXED;
+UPDATE t1 SET payload=payload+1 WHERE i=1;
+INSERT INTO format_source VALUES(1002);
+CALL format_update(1002);
+START TRANSACTION;
+UPDATE t1 SET j=STRING_TO_VECTOR('[9,9,9]') WHERE i=1;
+SAVEPOINT before_delete;
+DELETE FROM t1 WHERE i=2;
+ROLLBACK TO SAVEPOINT before_delete;
+ROLLBACK;
+SET @before_function_queries=(SELECT COALESCE(SUM(queries),0)
+FROM information_schema.innodb_vector_indexes);
+INSERT INTO format_sink VALUES(1002,format_nearest(),format_nearest_tab());
+# Functions feeding a binlogged write do not execute auxiliary ANN
+SELECT COALESCE(SUM(queries),0) INTO @after_function_queries
+FROM information_schema.innodb_vector_indexes;
+include/assert.inc [Functions feeding a binlogged write do not execute auxiliary ANN]
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:format_bytes,slave:format_bytes]
+include/diff_tables.inc [master:format_sink,slave:format_sink]
+# Trigger and procedure changes replay while rolled-back changes do not
+SELECT COUNT(*), SUM(i=2),
+SUM(i=1 AND payload=3-1 AND HEX(j)='E3A84A3F2FABCB3C2C10233F'),
+SUM(i=1002 AND payload=17 AND HEX(j)=HEX(STRING_TO_VECTOR('[1,2,3]')))
+INTO @rpl_row_count, @rpl_rollback_rows, @rpl_original_rows, @rpl_new_rows
+FROM t1;
+include/assert.inc [Trigger and procedure changes replay while rolled-back changes do not]
+# Stored-function result agrees with exact base-table search
+SELECT COUNT(*), MIN(chosen), MIN(tab_chosen),
+(SELECT i FROM t1 IGNORE INDEX(tab_index,second_index) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i
+LIMIT 1)
+INTO @rpl_sink_rows, @rpl_second_choice, @rpl_tab_choice, @rpl_exact_choice
+FROM format_sink WHERE id=1002;
+include/assert.inc [Stored-function result agrees with exact base-table search]
+SET SESSION optimizer_switch='hypergraph_optimizer=on',
+vector_search_max_expansion_postings=0,vector_search_probes=1;
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+EXPLAIN FORMAT=JSON INTO @rpl_plan SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+# Replicated index produces an ANN access plan
+SELECT JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL;
+JSON_SEARCH(@rpl_plan,'one','index_distance_scan') IS NOT NULL
+1
+include/assert.inc [Replicated index produces an ANN access plan]
+SET @rpl_queries=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT COUNT(*),COUNT(DISTINCT i),GROUP_CONCAT(i ORDER BY i) INTO @rpl_count,@rpl_distinct,@rpl_keys FROM (SELECT i FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+# Replicated index returns the requested number of distinct base rows
+include/assert.inc [Replicated index returns the requested number of distinct base rows]
+include/assert.inc [IVF_AUX_TABLE queries advance the auxiliary backend counter]
+include/assert.inc [Replicated IVF_AUX_TABLE metadata retains its table, name, type, metric and ready status]
+include/assert.inc [Replicated table and vector structures pass CHECK TABLE]
+include/assert_grep.inc [Ordinary safe UPDATE follows the requested statement/MIXED format]
+include/assert_grep.inc [Auxiliary maintenance is not separately binlogged]
+DROP FUNCTION format_nearest;
+DROP FUNCTION format_nearest_tab;
+DROP PROCEDURE format_update;
+DROP TABLE format_source,format_sink;
+DROP INDEX tab_index ON t1;
+DROP INDEX second_index ON t1;
+UPDATE t1 SET payload=99 WHERE i=1;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:format_bytes,slave:format_bytes]
+DROP VIEW format_bytes;
+DROP TABLE t1;
+include/rpl/sync_to_replica.inc
+include/rpl/stop_replica.inc
+include/rpl/start_replica.inc
+include/rpl/deinit.inc
+Vector STATEMENT and MIXED replication, routines, rollback and ANN checks passed.

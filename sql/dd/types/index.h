@@ -54,7 +54,6 @@ class Index : virtual public Entity_object {
   typedef Index_impl Impl;
   typedef tables::Indexes DD_table;
 
-  // If you are changing this enum, make sure to change in indexes.cc
  public:
   enum enum_index_type  // similar to Keytype in sql_class.h but w/o FOREIGN_KEY
   {
@@ -73,7 +72,7 @@ class Index : virtual public Entity_object {
     IA_RTREE,
     IA_HASH,
     IA_FULLTEXT,
-    IA_KMEANS
+    IA_IVF_AUX_TABLE
   };
 
  public:

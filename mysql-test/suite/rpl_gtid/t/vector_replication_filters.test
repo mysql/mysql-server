@@ -1,33 +1,72 @@
-# Test support for replication of Cloudsql Vector columns
+# IVF_AUX_TABLE indexes obey replication filters
 # Replication filters, make sure do table/ignore table/wild ignore works with vector indexes
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
 --source include/rpl/init_source_replica.inc
 
---echo #
---echo # Test replicate-ignore-table filter
---echo #
 
 --source include/rpl/connection_replica.inc
 --source include/rpl/stop_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(test.t1);
 --source include/rpl/start_replica.inc
 
 --source include/rpl/connection_source.inc
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
-
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
 --error ER_NO_SUCH_TABLE
 SELECT COUNT(*) FROM t1;
-SELECT COUNT(*) FROM t2;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM t2;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=vec_index_2
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
 
 # cleanup
 --source include/rpl/connection_source.inc
@@ -35,30 +74,69 @@ DROP TABLE t1;
 DROP TABLE t2;
 
 
---echo #
---echo # Test replicate-do-table filter
---echo #
 
 --source include/rpl/sync_to_replica.inc
 --source include/rpl/stop_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(), REPLICATE_DO_TABLE=(test.t1);
 --source include/rpl/start_replica.inc
 
 --source include/rpl/connection_source.inc
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
-SELECT COUNT(*) FROM t1;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM t1;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 --error ER_NO_SUCH_TABLE
 SELECT COUNT(*) FROM t2;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
 
 # cleanup
 --source include/rpl/connection_source.inc
@@ -66,37 +144,75 @@ DROP TABLE t1;
 DROP TABLE t2;
 
 
---echo #
---echo # Test replicate-wild-ignore-table filter
---echo #
 
 --source include/rpl/sync_to_replica.inc
 --source include/rpl/stop_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 CHANGE REPLICATION FILTER REPLICATE_DO_TABLE=(), REPLICATE_WILD_IGNORE_TABLE=('test.t%');
 --source include/rpl/start_replica.inc
 
 --source include/rpl/connection_source.inc
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
 --let $table_name=j1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table j1
-
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX vec_index_3 ON test.j1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VECTOR INDEX vec_index_3 ON test.j1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.j1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
 --error ER_NO_SUCH_TABLE
 SELECT COUNT(*) FROM t1;
 --error ER_NO_SUCH_TABLE
 SELECT COUNT(*) FROM t2;
-SELECT COUNT(*) FROM j1;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM j1;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=j1
+--let $rpl_vector_index=vec_index_3
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=j1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
 
 --source include/rpl/connection_source.inc
 DROP INDEX vec_index_1 ON test.t1;
@@ -106,8 +222,39 @@ UPDATE j1 SET j = @new_j WHERE i = 1;
 INSERT INTO j1 VALUES(1001, @new_j);
 
 --source include/rpl/sync_to_replica.inc
-SELECT COUNT(*) FROM j1;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*),
+       SUM(i IN (1,1001) AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]')))
+INTO @rpl_row_count,@rpl_changed_vector_count
+FROM j1;
+--let $assert_text=Admitted table has all replicated rows
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1001 AND
+  [SELECT @rpl_changed_vector_count] = 2;
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=j1
+--let $rpl_vector_index=vec_index_3
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=j1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
 
 # cleanup
 --source include/rpl/connection_source.inc
@@ -116,36 +263,88 @@ DROP TABLE t2;
 DROP TABLE j1;
 
 
---echo #
---echo # Test replicate-wild-do-table filter
---echo #
 
 --source include/rpl/sync_to_replica.inc
 --source include/rpl/stop_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 CHANGE REPLICATION FILTER REPLICATE_WILD_IGNORE_TABLE=(), REPLICATE_WILD_DO_TABLE=('test.t%');
 --source include/rpl/start_replica.inc
 
 --source include/rpl/connection_source.inc
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
 --let $table_name=j1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table j1
-
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-CREATE VECTOR INDEX vec_index_3 ON test.j1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VECTOR INDEX vec_index_2 ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VECTOR INDEX vec_index_3 ON test.j1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.j1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
-SELECT COUNT(*) FROM t1;
-SELECT COUNT(*) FROM t2;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM t1;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM t2;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=vec_index_2
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 --error ER_NO_SUCH_TABLE
 SELECT COUNT(*) FROM j1;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 4
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 4
+--source include/assert.inc
 
 # cleanup
 --source include/rpl/connection_source.inc
@@ -154,12 +353,24 @@ DROP TABLE t2;
 DROP TABLE j1;
 
 
---echo #
---echo # Test replicate-do-db filter
---echo #
 
 --source include/rpl/sync_to_replica.inc
 --source include/rpl/stop_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 CHANGE REPLICATION FILTER REPLICATE_WILD_DO_TABLE=(), REPLICATE_DO_DB=(test);
 --source include/rpl/start_replica.inc
 
@@ -167,21 +378,48 @@ CHANGE REPLICATION FILTER REPLICATE_WILD_DO_TABLE=(), REPLICATE_DO_DB=(test);
 USE test;
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 CREATE DATABASE test2;
 USE test2;
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
-CREATE VECTOR INDEX vec_index_2 ON test2.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_2 ON test2.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test2.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
-SELECT COUNT(*) FROM test.t1;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM test.t1;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=test.t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=test.t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 --error ER_BAD_DB_ERROR
 SELECT COUNT(*) FROM test2.t2;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
 
 # cleanup
 --source include/rpl/connection_source.inc
@@ -189,12 +427,24 @@ DROP DATABASE test2;
 USE test;
 DROP TABLE t1;
 
---echo #
---echo # Test replicate-ignore-db filter
---echo #
 
 --source include/rpl/sync_to_replica.inc
 --source include/rpl/stop_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+
 CHANGE REPLICATION FILTER REPLICATE_DO_DB=(), REPLICATE_IGNORE_DB=(test2);
 --source include/rpl/start_replica.inc
 
@@ -202,21 +452,48 @@ CHANGE REPLICATION FILTER REPLICATE_DO_DB=(), REPLICATE_IGNORE_DB=(test2);
 USE test;
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test.t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 CREATE DATABASE test2;
 USE test2;
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
-CREATE VECTOR INDEX vec_index_2 ON test2.t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index_2 ON test2.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON test2.t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
 
 --source include/rpl/sync_to_replica.inc
-SELECT COUNT(*) FROM test.t1;
+--echo # Admitted table has all replicated rows
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM test.t1;
+--let $assert_text=Admitted table has all replicated rows
+--let $assert_cond= [SELECT @rpl_assert_count] = 1000
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=test.t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=test.t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 --error ER_BAD_DB_ERROR
 SELECT COUNT(*) FROM test2.t2;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 2
+--source include/assert.inc
 
 # cleanup
 --source include/rpl/connection_source.inc
@@ -224,4 +501,23 @@ DROP DATABASE test2;
 USE test;
 DROP TABLE t1;
 
+--source include/rpl/sync_to_replica.inc
+--echo # Only admitted base tables have vector definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema IN ('test','test2') AND (index_name LIKE 'vec_index_%' OR index_name='second_index');
+--let $assert_text=Only admitted base tables have vector definitions
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Auxiliary storage follows admitted base tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE (name LIKE 'test/vector_index_%' OR name LIKE 'test2/vector_index_%');
+--let $assert_text=Auxiliary storage follows admitted base tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--source include/rpl/stop_replica.inc
+CHANGE REPLICATION FILTER REPLICATE_IGNORE_DB=();
+--source include/rpl/start_replica.inc
 --source include/rpl/deinit.inc
+--echo Vector replication filters and auxiliary cleanup checks passed.

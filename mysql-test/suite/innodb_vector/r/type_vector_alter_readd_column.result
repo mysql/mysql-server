@@ -1,0 +1,31 @@
+CREATE TABLE readd_vector(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO readd_vector WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM n;
+CREATE VECTOR INDEX vi ON readd_vector(v) USING IVF_AUX_TABLE(lists=1);
+ALTER TABLE readd_vector DROP COLUMN v, ADD COLUMN v VECTOR(4) NOT NULL,
+ALGORITHM=COPY;
+ERROR 42000: This version of MySQL doesn't yet support 'destination-copy builds for this vector backend'
+SHOW CREATE TABLE readd_vector;
+Table	Create Table
+readd_vector	CREATE TABLE `readd_vector` (
+  `id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=1, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+SELECT COUNT(*) AS original_rows FROM readd_vector;
+original_rows
+1000
+include/assert.inc [Rejected rebuild preserves the original whole-column index]
+DROP TABLE readd_vector;
+CREATE TABLE readd_prefix (id INT PRIMARY KEY, s VARCHAR(8), KEY k(s(3)));
+ALTER TABLE readd_prefix DROP COLUMN s, ADD COLUMN s VARCHAR(12), ALGORITHM=COPY;
+SELECT index_name,column_name,sub_part FROM information_schema.statistics
+WHERE table_schema=DATABASE() AND table_name='readd_prefix' ORDER BY index_name,seq_in_index;
+INDEX_NAME	COLUMN_NAME	SUB_PART
+k	s	3
+PRIMARY	id	NULL
+include/assert.inc [Re-adding an ordinary indexed column preserves its explicit prefix]
+DROP TABLE readd_prefix;
+# Rejected vector rebuild preserves its key; ordinary prefixes are preserved

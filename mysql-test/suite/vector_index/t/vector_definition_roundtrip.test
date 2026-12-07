@@ -1,0 +1,49 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE definition_roundtrip (id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO definition_roundtrip WITH RECURSIVE seq(n) AS
+ (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+ SELECT n, TO_VECTOR(CONCAT('[',n,',1,2]')) FROM seq;
+CREATE VECTOR INDEX vi_euclidean ON definition_roundtrip(v)
+ USING IVF_AUX_TABLE(lists=2,encoding=sq8);
+CREATE VECTOR INDEX vi_tab ON definition_roundtrip(v)
+ USING IVF_AUX_TABLE(lists=4,distance=cosine,encoding=sq8);
+SET @definition_warnings=@@warning_count;
+--let $assert_text=Different options are not duplicate definitions
+--let $assert_cond= [SELECT @definition_warnings] = 0
+SELECT @definition_warnings AS definition_warnings;
+--source include/assert.inc
+
+--let $ddl=query_get_value(SHOW CREATE TABLE definition_roundtrip, Create Table, 1)
+eval SET @original_ddl='$ddl';
+SELECT @original_ddl AS original_vector_definitions;
+--let $assert_text=SHOW keeps both complete canonical vector definitions
+--let $vector_assert_value= `SELECT LOCATE('USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8)',@original_ddl)>0 AND LOCATE('USING IVF_AUX_TABLE (distance=COSINE, lists=4, encoding=sq8)',@original_ddl)>0`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+
+# Reopen exercises the DD loader for both indexes.
+FLUSH TABLES definition_roundtrip;
+--let $ddl=query_get_value(SHOW CREATE TABLE definition_roundtrip, Create Table, 1)
+eval SET @reopened_ddl='$ddl';
+--let $assert_text=DD reopen preserves the whole logical definition
+let $assert_cond= [SELECT BINARY @original_ddl=BINARY @reopened_ddl] = 1;
+SELECT BINARY @original_ddl=BINARY @reopened_ddl AS reopened_definition_matches;
+--source include/assert.inc
+# IVF_AUX_TABLE deliberately rejects COPY/rebuild: it cannot train an index while
+# the replacement table is still empty. Check that rejection preserves both
+# definitions and the existing data, rather than inventing COPY support here.
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE definition_roundtrip FORCE, ALGORITHM=COPY;
+--let $ddl=query_get_value(SHOW CREATE TABLE definition_roundtrip, Create Table, 1)
+eval SET @rejected_ddl='$ddl';
+--let $assert_text=Rejected TAB COPY preserves both original definitions and rows
+let $assert_cond= [SELECT BINARY @original_ddl=BINARY @rejected_ddl AND (SELECT COUNT(*)=1000 FROM definition_roundtrip)] = 1;
+SELECT BINARY @original_ddl=BINARY @rejected_ddl AS rejected_copy_preserved_definitions,
+       COUNT(*) AS base_rows FROM definition_roundtrip;
+--source include/assert.inc
+DROP INDEX vi_tab ON definition_roundtrip;
+
+DROP TABLE definition_roundtrip;
+--enable_result_log
+--enable_query_log
+--echo Vector definitions survive DD reopen; rejected COPY preserves both indexes.

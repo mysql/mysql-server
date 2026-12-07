@@ -204,10 +204,18 @@ It also has optimization such as pre-caching the rows, using AHI, etc.
                                 Note: if this is != 0, then prebuilt must has a
                                 pcur with stored position! In opening of a
                                 cursor 'direction' should be 0.
+@param[out] visible_trx_id Optional DB_TRX_ID of the visible version returned in
+buf; valid only on DB_SUCCESS. Supported only for an initial (direction=0),
+full unique clustered-key lookup (ROW_SEL_EXACT), with LOCK_NONE and an active
+READ COMMITTED/REPEATABLE READ view. No intrinsic table, HANDLER, InnoDB API,
+ICP or dummy-template reads. When requested, the lookup bypasses row buffers
+and prefetching, and captures the ID before releasing the record's protection.
+It is not metadata for a general scan or for row_search_no_mvcc().
 @return DB_SUCCESS or error code */
 [[nodiscard]] dberr_t row_search_mvcc(byte *buf, page_cur_mode_t mode,
                                       row_prebuilt_t *prebuilt,
-                                      ulint match_mode, const ulint direction);
+                                      ulint match_mode, const ulint direction,
+                                      trx_id_t *visible_trx_id = nullptr);
 
 /** Count rows in a R-Tree leaf level.
  @return DB_SUCCESS if successful */

@@ -17,39 +17,39 @@ PREPARE stmt FROM 'SELECT vector_to_string(j) FROM t1 WHERE i=?';
 EXECUTE stmt USING @value1;
 vector_to_string(j)
 [1.00000e+00,1.00000e+00,1.00000e+00]
-PREPARE stmt FROM "CREATE VECTOR INDEX vec_index ON t1(j) DISTANCE_MEASURE=l2_squared";
+PREPARE stmt FROM "CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN)";
 EXECUTE stmt;
 SELECT index_name FROM information_schema.innodb_vector_indexes;
 index_name
 vec_index
 # Test case 2: prepared statements with select into
-PREPARE stmt FROM 'SELECT cosine_distance(j, string_to_vector("[3,1,2]")) AS distance FROM t1 WHERE i=? INTO @temp';
+PREPARE stmt FROM 'SELECT VECTOR_DISTANCE(j, string_to_vector("[3,1,2]"), "COSINE") AS distance FROM t1 WHERE i=? INTO @temp';
 SET @value1 = 5;
 EXECUTE stmt USING @value1;
 PREPARE stmt FROM 'DROP INDEX vec_index ON t1';
 EXECUTE stmt;
 # Test case 3: select into
-CREATE VECTOR INDEX vec_index ON t1(j) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 SELECT vector_to_string(j) FROM t1 WHERE i = 10 INTO @vec;
 INSERT INTO t1 VALUES (1003, string_to_vector(@vec));
 # Select the count since vector values are random
-SELECT COUNT(*) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 2 INTO @num;
+SELECT COUNT(*) FROM t1 INTO @num;
 SELECT @num;
 @num
 1003
 DELETE FROM t1 WHERE i > 1000;
-PREPARE stmt FROM 'SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector("[1,2,3]"), "distance_measure=l2_squared") LIMIT ?';
+PREPARE stmt FROM 'SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector("[1,2,3]"), "EUCLIDEAN") FETCH APPROXIMATE FIRST ? ROWS ONLY';
 SET @v = 1;
 EXECUTE stmt USING @v;
 i
 1
-SELECT i, cosine_distance(j, string_to_vector('[1,2,3]')) dist FROM t1 ORDER BY dist LIMIT 1 INTO @closest, @dist;
+SELECT i, VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'COSINE') dist FROM t1 ORDER BY dist FETCH APPROXIMATE FIRST 1 ROWS ONLY INTO @closest, @dist;
 # Test case 4: fetch into
 CREATE PROCEDURE fetch_vectors()
 BEGIN
 DECLARE done INT DEFAULT FALSE;
 DECLARE v_id INT;
-DECLARE v_vector VECTOR(3) USING VARBINARY;
+DECLARE v_vector VECTOR(3);
 DECLARE vector_cursor CURSOR FOR
 SELECT i, j FROM t1;
 DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;

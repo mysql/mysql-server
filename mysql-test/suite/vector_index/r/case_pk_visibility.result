@@ -1,0 +1,932 @@
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE ann_case_pk(
+id VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci PRIMARY KEY,
+v VECTOR(3) NOT NULL
+) ENGINE=InnoDB;
+INSERT INTO ann_case_pk WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2048)
+SELECT IF(i=12,'a',CONCAT('r',LPAD(i,4,'0'))),
+TO_VECTOR(CONCAT('[',IF(MOD(i,2)=0,-1,1)*(1000+i),',0,0]')) FROM n;
+UPDATE ann_case_pk SET v=TO_VECTOR('[-1000,0,0]') WHERE id='a';
+CREATE VECTOR INDEX vi ON ann_case_pk(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2,encoding=SQ8);
+SET SESSION transaction_isolation='REPEATABLE-READ';
+SET vector_search_probes=2;
+SET @q=TO_VECTOR('[0,0,0]');
+SET @expected_hex='61',@expected_vector=TO_VECTOR('[-1000,0,0]');
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+# Initial snapshot sees lowercase a once
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+UPDATE ann_case_pk SET id='A' WHERE id='a';
+# Foreign case-only update: old read view still sees lowercase a once
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+UPDATE ann_case_pk SET id='a' WHERE id='a';
+# Reader's own case-only update sees lowercase a once
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+SAVEPOINT before_uppercase;
+UPDATE ann_case_pk SET id='A' WHERE id='a';
+SET @expected_hex='41';
+# Reader changes its own PK to uppercase A
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	41
+ROLLBACK TO SAVEPOINT before_uppercase;
+SET @expected_hex='61';
+# Savepoint rollback restores lowercase a
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+ROLLBACK;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SET @expected_hex='41';
+# A fresh read view sees the committed uppercase A once
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	41
+COMMIT;
+UPDATE ann_case_pk SET id='a',v=TO_VECTOR('[-1000,0,0]') WHERE id='a';
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SET @expected_hex='61',@expected_vector=TO_VECTOR('[-1000,0,0]');
+# Fresh lowercase snapshot before a cross-list move
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+UPDATE ann_case_pk SET id='A',v=TO_VECTOR('[1000,0,0]') WHERE id='a';
+# Foreign case and list change still returns the old lowercase version
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+UPDATE ann_case_pk SET id='a',v=TO_VECTOR('[999,0,0]') WHERE id='a';
+SET @expected_vector=TO_VECTOR('[999,0,0]');
+# Own cross-list update keeps lowercase a unique
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+SAVEPOINT before_uppercase;
+UPDATE ann_case_pk SET id='A',v=TO_VECTOR('[998,0,0]') WHERE id='a';
+SET @expected_hex='41',@expected_vector=TO_VECTOR('[998,0,0]');
+# Own cross-list uppercase update keeps A unique
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	41
+ROLLBACK TO SAVEPOINT before_uppercase;
+SET @expected_hex='61',@expected_vector=TO_VECTOR('[999,0,0]');
+# Cross-list savepoint rollback restores one lowercase version
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	61
+ROLLBACK;
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+SET @expected_hex='41',@expected_vector=TO_VECTOR('[1000,0,0]');
+# Fresh snapshot sees one committed uppercase version in the new list
+SET vector_search_parallel=MOD(4,2),
+vector_search_max_expansion_postings=(4>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(3,2),
+vector_search_max_expansion_postings=(3>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(2,2),
+vector_search_max_expansion_postings=(2>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SET vector_search_parallel=MOD(1,2),
+vector_search_max_expansion_postings=(1>2);
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL)) FROM
+(SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [Every case-sensitive observation must actually execute ANN]
+SELECT COUNT(*),COUNT(DISTINCT id),COUNT(DISTINCT HEX(id)),SUM(id='a'),
+GROUP_CONCAT(IF(id='a',HEX(id),NULL)),
+GROUP_CONCAT(IF(id='a',HEX(v),NULL))
+INTO @row_count,@ci_count,@byte_count,@target_count,@target_hex,@target_vector
+FROM (SELECT id,v FROM ann_case_pk FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 50 ROWS ONLY) hits;
+include/assert.inc [ANN returns one target with the exact visible PK bytes and vector in every search mode]
+SELECT COUNT(*),GROUP_CONCAT(HEX(id)),GROUP_CONCAT(HEX(v))
+INTO @base_count,@base_hex,@base_vector
+FROM ann_case_pk FORCE INDEX(PRIMARY) WHERE id='a';
+include/assert.inc [ANN and clustered lookup agree on the visible target version]
+SELECT @row_count AS returned_rows,@ci_count AS collation_distinct,
+@byte_count AS byte_distinct,@target_count AS target_rows,
+@target_hex AS target_hex;
+returned_rows	collation_distinct	byte_distinct	target_rows	target_hex
+50	50	50	1	41
+COMMIT;
+DROP TABLE ann_case_pk;

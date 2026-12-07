@@ -199,7 +199,7 @@ static const char *grant_names[] = {
 TYPELIB grant_types = {sizeof(grant_names) / sizeof(char **), "grant_types",
                        grant_names, nullptr};
 
-static void store_key_options(THD *thd, String *packet, TABLE *table,
+static bool store_key_options(THD *thd, String *packet, TABLE *table,
                               KEY *key_info);
 
 static void get_cs_converted_string_value(THD *thd, String *input_str,
@@ -2737,14 +2737,7 @@ bool store_create_info(THD *thd, Table_ref *table_list, String *packet,
   for (uint i = skip_gipk ? 1 : 0; i < share->keys; i++, key_info++) {
     KEY_PART_INFO *key_part = key_info->key_part;
     bool found_primary = false;
-
-    // Add vector key comment after PK/before its comma, since we can
-    // no longer assume there is a constraint in the table definition.
-    if (!(key_info->flags & HA_VECTOR)) {
-      packet->append(STRING_WITH_LEN(",\n  "));
-    } else {
-      packet->append(STRING_WITH_LEN("\n  "));
-    }
+    packet->append(STRING_WITH_LEN(",\n  "));
 
     if (i == primary_key && !strcmp(key_info->name, primary_key_name)) {
       found_primary = true;
@@ -2760,7 +2753,7 @@ bool store_create_info(THD *thd, Table_ref *table_list, String *packet,
     else if (key_info->flags & HA_SPATIAL)
       packet->append(STRING_WITH_LEN("SPATIAL KEY "));
     else if (key_info->flags & HA_VECTOR)
-      packet->append(STRING_WITH_LEN("/* VECTOR KEY "));
+      packet->append(STRING_WITH_LEN("VECTOR INDEX "));
     else
       packet->append(STRING_WITH_LEN("KEY "));
 
@@ -2793,7 +2786,7 @@ bool store_create_info(THD *thd, Table_ref *table_list, String *packet,
       if (key_part->field &&
           (key_part->length !=
                table->field[key_part->fieldnr - 1]->key_length() &&
-           !(key_info->flags & (HA_FULLTEXT | HA_SPATIAL)))) {
+           !(key_info->flags & (HA_FULLTEXT | HA_SPATIAL | HA_VECTOR)))) {
         packet->append_parenthesized((long)key_part->length /
                                      key_part->field->charset()->mbmaxlen);
       }
@@ -2801,15 +2794,12 @@ bool store_create_info(THD *thd, Table_ref *table_list, String *packet,
         packet->append(STRING_WITH_LEN(" DESC"));
     }
     packet->append(')');
-    store_key_options(thd, packet, table, key_info);
+    if (store_key_options(thd, packet, table, key_info)) return true;
     if (key_info->parser) {
       LEX_CSTRING *parser_name = plugin_name(key_info->parser);
       packet->append(STRING_WITH_LEN(" /*!50100 WITH PARSER "));
       append_identifier(thd, packet, parser_name->str, parser_name->length);
       packet->append(STRING_WITH_LEN(" */ "));
-    }
-    if (key_info->flags & HA_VECTOR) {
-      packet->append(STRING_WITH_LEN(" */"));
     }
   }
 
@@ -2823,7 +2813,6 @@ bool store_create_info(THD *thd, Table_ref *table_list, String *packet,
   if (table->table_check_constraint_list != nullptr) {
     for (auto &cc : *table->table_check_constraint_list) {
       packet->append(STRING_WITH_LEN(",\n  CONSTRAINT "));
-
       append_identifier(thd, packet, cc.name().str, cc.name().length);
 
       packet->append(STRING_WITH_LEN(" CHECK ("));
@@ -3204,17 +3193,24 @@ bool store_create_info(THD *thd, Table_ref *table_list, String *packet,
   return error;
 }
 
-static void store_key_options(THD *thd, String *packet, TABLE *table,
+static bool store_key_options(THD *thd, String *packet, TABLE *table,
                               KEY *key_info) {
   const bool foreign_db_mode = (thd->variables.sql_mode & MODE_ANSI) != 0;
   char *end, buff[32];
 
+  // Vector syntax requires this clause even in ANSI mode. Suppressing it as
+  // an optional engine attribute would produce a CREATE that cannot be parsed.
+  // Render the effective definition loaded into KEY, including resolved
+  // construction defaults, so a dump/reload requests the index we actually
+  // have. An allocation failure must fail SHOW rather than return a truncated
+  // or incomplete declaration that appears suitable for recreating the table.
+  if ((key_info->flags & HA_VECTOR) &&
+      key_info->vector_options.append_sql(packet, key_info->algorithm)) {
+    my_error(ER_OUT_OF_RESOURCES, MYF(0));
+    return true;
+  }
   if (!foreign_db_mode) {
-    /*
-      Send USING clause only if key algorithm was explicitly specified
-      at the table creation time.
-    */
-    if (key_info->is_algorithm_explicit) {
+    if (!(key_info->flags & HA_VECTOR) && key_info->is_algorithm_explicit) {
       if (key_info->algorithm == HA_KEY_ALG_BTREE)
         packet->append(STRING_WITH_LEN(" USING BTREE"));
 
@@ -3260,6 +3256,7 @@ static void store_key_options(THD *thd, String *packet, TABLE *table,
       packet->append(STRING_WITH_LEN(" */"));
     }
   }
+  return false;
 }
 
 void view_store_options(const THD *thd, Table_ref *table, String *buff) {
@@ -4953,10 +4950,10 @@ static int get_schema_tmp_table_keys_record(THD *thd, Table_ref *tables,
       }
 
       // INDEX_TYPE
-      if (key_info->flags & HA_SPATIAL)
-        str = "SPATIAL";
-      else if (key_info->flags & HA_VECTOR)
+      if (key_info->flags & HA_VECTOR)
         str = "VECTOR";
+      else if (key_info->flags & HA_SPATIAL)
+        str = "SPATIAL";
       else {
         const ha_key_alg key_alg = key_info->algorithm;
         /* If index algorithm is implicit get SE default. */
@@ -4976,9 +4973,6 @@ static int get_schema_tmp_table_keys_record(THD *thd, Table_ref *tables,
           case HA_KEY_ALG_FULLTEXT:
             str = "FULLTEXT";
             break;
-          case HA_KEY_ALG_KMEANS:
-            str = "TREE";
-            break;
           default:
             assert(0);
             str = "";
@@ -4987,7 +4981,7 @@ static int get_schema_tmp_table_keys_record(THD *thd, Table_ref *tables,
       table->field[TMP_TABLE_KEYS_INDEX_TYPE]->store(str, strlen(str), cs);
 
       // SUB_PART
-      if (!(key_info->flags & HA_FULLTEXT) &&
+      if (!(key_info->flags & (HA_FULLTEXT | HA_VECTOR)) &&
           (key_part->field &&
            key_part->length !=
                show_table->s->field[key_part->fieldnr - 1]->key_length())) {

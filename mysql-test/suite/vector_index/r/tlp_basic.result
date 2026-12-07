@@ -1,24 +1,156 @@
-create vector index vec_index on t1(j) distance_measure=cosine;
-select * from information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
-vec_index	test.t1	TREE_SQ	3	COSINE	Ready	INDEX_READY_TO_USE	100	100	0	0	4133
-select it.name as table_name, ii.name as index_name, avi.state, avi.config
-from information_schema.innodb_all_vector_indexes as avi
-join information_schema.innodb_tables as it on avi.table_id = it.table_id
-join information_schema.innodb_indexes as ii on avi.id = ii.index_id
-where it.name = 'test/t1' and ii.name = 'vec_index';
-table_name	index_name	state	config
-test/t1	vec_index	INDEX_READY_TO_USE	{"index_type":{"D":"TREE_SQ"},"distance_measure":{"D":"SquaredL2Distance","C":"CosineDistance"},"tree_levels":{"D":"1"},"num_partitions":{"G":"100"},"num_neighbors":{"D":"10"},"clusters_per_block":{"D":"16"},"min_cluster_size":{"D":"10.000000"},"max_clustering_iteration":{"D":"10"},"vector_dimensions":{"D":"768","C":"3"},"num_query_partitions":{"G":"100"}}
-drop index vec_index on t1;
-create vector index vec_index on t1(j) num_leaves=10000 distance_measure=l2_squared;
-select * from information_schema.innodb_vector_indexes;
-INDEX_NAME	TABLE_NAME	INDEX_TYPE	DIMENSION	DIST_MEASURE	STATUS	STATE	NUM_LEAVES	NUM_LEAVES_TO_SEARCH	QUERIES	MUTATIONS	TREE_MEMORY
-vec_index	test.t1	TREE_SQ	3	L2_SQUARED	Ready	INDEX_READY_TO_USE	10000	120	0	0	491687
-select it.name as table_name, ii.name as index_name, avi.state, avi.config
-from information_schema.innodb_all_vector_indexes as avi
-join information_schema.innodb_tables as it on avi.table_id = it.table_id
-join information_schema.innodb_indexes as ii on avi.id = ii.index_id
-where it.name = 'test/t1' and ii.name = 'vec_index';
-table_name	index_name	state	config
-test/t1	vec_index	INDEX_READY_TO_USE	{"index_type":{"D":"TREE_SQ"},"distance_measure":{"D":"SquaredL2Distance","C":"SquaredL2Distance"},"tree_levels":{"D":"1"},"num_partitions":{"C":"10000"},"num_neighbors":{"D":"10"},"clusters_per_block":{"D":"16"},"min_cluster_size":{"D":"10.000000"},"max_clustering_iteration":{"D":"10"},"vector_dimensions":{"D":"768","C":"3"},"num_query_partitions":{"G":"120"},"num_tlp":{"G":"1000"},"num_search_tlp":{"G":"100"}}
-drop table t1;
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=0;
+CREATE TABLE digits(n INT PRIMARY KEY);
+INSERT INTO digits VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
+CREATE TABLE t1(i INT PRIMARY KEY,j VECTOR(3));
+INSERT INTO t1 SELECT n+1,STRING_TO_VECTOR(CONCAT('[',MOD(n*37,10007)/10007.0+0.001,',',MOD(n*71,10009)/10009.0+0.002,',',MOD(n*97,10037)/10037.0+0.003,']')) FROM (SELECT a.n+10*b.n+100*c.n+1000*d.n AS n FROM digits a,digits b,digits c,digits d) seq;
+DROP TABLE digits;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=COSINE);
+include/assert.inc [Ten thousand rows use one hundred default leaf lists]
+include/assert.inc [Default index has no coarse level]
+SET @q=STRING_TO_VECTOR('[0.17,0.29,0.43]');
+SET SESSION vector_search_parallel=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'COSINE') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'COSINE') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+SET SESSION vector_search_parallel=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'COSINE') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'COSINE') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+# TLP auxiliary CHECK TABLE status=OK
+include/assert.inc [Hierarchy auxiliary storage passes CHECK TABLE]
+DROP INDEX vec_index ON t1;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10000);
+include/assert.inc [TLP threshold retains ten thousand leaves and raises probes to 120]
+include/assert.inc [Coarse configuration has 1000 groups with 100 searched]
+SET @q=STRING_TO_VECTOR('[0.17,0.29,0.43]');
+SET SESSION vector_search_parallel=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+SET SESSION vector_search_parallel=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+# TLP auxiliary CHECK TABLE status=OK
+include/assert.inc [Hierarchy auxiliary storage passes CHECK TABLE]
+UPDATE t1 SET j=STRING_TO_VECTOR('[-1,-2,-3]') WHERE i=1;
+UPDATE t1 SET j=NULL WHERE i=2;
+UPDATE t1 SET i=10003 WHERE i=3;
+DELETE FROM t1 WHERE i=4;
+INSERT INTO t1 VALUES(10001,STRING_TO_VECTOR('[2,3,4]'));
+SELECT COUNT(*),SUM(i IN (3,4)),SUM(i=10003),SUM(i=2 AND j IS NULL),SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]'))),SUM(i=10001 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,3,4]'))) INTO @rows,@deleted_ids,@updated_id,@null_vector,@updated_vector,@inserted_vector FROM t1;
+include/assert.inc [Post-build vector NULL PK delete and insert mutations survive]
+SET @q=STRING_TO_VECTOR('[0.17,0.29,0.43]');
+SET SESSION vector_search_parallel=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+SET SESSION vector_search_parallel=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+# TLP auxiliary CHECK TABLE status=OK
+include/assert.inc [Hierarchy auxiliary storage passes CHECK TABLE]
+# restart
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=0;
+SELECT COUNT(*),SUM(i IN (3,4)),SUM(i=10003),SUM(i=2 AND j IS NULL),SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]'))),SUM(i=10001 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,3,4]'))) INTO @rows,@deleted_ids,@updated_id,@null_vector,@updated_vector,@inserted_vector FROM t1;
+include/assert.inc [Post-build vector NULL PK delete and insert mutations survive]
+SET @q=STRING_TO_VECTOR('[0.17,0.29,0.43]');
+SET SESSION vector_search_parallel=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+SET SESSION vector_search_parallel=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+# TLP auxiliary CHECK TABLE status=OK
+include/assert.inc [Hierarchy auxiliary storage passes CHECK TABLE]
+include/assert.inc [TLP threshold retains ten thousand leaves and raises probes to 120]
+include/assert.inc [Coarse configuration has 1000 groups with 100 searched]
+UPDATE t1 SET j=STRING_TO_VECTOR('[9,8,7]') WHERE i=1;
+SET @q=STRING_TO_VECTOR('[0.17,0.29,0.43]');
+SET SESSION vector_search_parallel=0;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+SET SESSION vector_search_parallel=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [TLP test executes an ANN plan]
+SET @queries=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index');
+SELECT COUNT(*),COUNT(DISTINCT i) INTO @n,@distinct FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT queries,state INTO @queries_after,@index_state FROM information_schema.innodb_vector_indexes WHERE index_name='vec_index';
+include/assert.inc [Hierarchy returns ten distinct base rows]
+include/assert.inc [Hierarchy search advances the execution counter]
+# TLP auxiliary CHECK TABLE status=OK
+include/assert.inc [Hierarchy auxiliary storage passes CHECK TABLE]
+DROP TABLE t1;
+include/assert.inc [Dropping TLP index removes auxiliary storage]
+SET SESSION vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT;
+Default and top-level partitioners, DML and restart checks passed.

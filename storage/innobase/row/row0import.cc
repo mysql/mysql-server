@@ -1962,7 +1962,9 @@ dberr_t row_import::add_instant_dropped_columns(dict_table_t *target_table) {
   /* Generated-column dependencies also point into the old stored-column
   array. Rebind them before any caller derives an ordinal by subtraction. */
   const auto rebind = [&](dict_col_t *col) -> dict_col_t * {
-    if (col == nullptr) return nullptr;
+    if (col == nullptr) {
+      return nullptr;
+    }
     ut_ad(!col->is_virtual());
     ut_ad(col >= old_cols && col < old_cols + target_table->n_def);
     return target_table->get_col(static_cast<uint>(col - old_cols));

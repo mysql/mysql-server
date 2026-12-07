@@ -160,9 +160,9 @@ RETURNS INT
 RETURN IF(a = 0, b, a)|
 
 # Like the builtin LOCATE, but returns length+1 rather than 0 if nothing found.
-CREATE FUNCTION LOCATE2(needle LONGTEXT, haystack LONGTEXT, offset INT)
+CREATE FUNCTION LOCATE2(needle LONGTEXT, haystack LONGTEXT, offs INT)
 RETURNS INT
-RETURN IFZERO(LOCATE(needle, haystack, offset), LENGTH(haystack) + 1)|
+RETURN IFZERO(LOCATE(needle, haystack, offs), LENGTH(haystack) + 1)|
 
 # Return the number of GTIDs in the given GTID set.
 CREATE FUNCTION GTID_COUNT(gtid_set LONGTEXT)

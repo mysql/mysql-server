@@ -577,6 +577,7 @@ Param_mysql_functions documentation_mysql_functions_param[] = {
     {"FROM_VECTOR", PASS},
     {"VECTOR_TO_STRING", PASS},
     {"VECTOR_DIM", PASS},
+    {"VECTOR_DISTANCE", PASS},
     {"TRIM", PASS},
     {"TRUNCATE", PASS},
     {"UCASE", PASS},

@@ -878,15 +878,15 @@ bool sp_inline_instr::collect_functions_and_variables_from_query_block(
       },
       &subqueries);
 
-  if (qb->offset_limit != nullptr) {
-    if (walk_and_collect_functions_and_variables(thd, qb->offset_limit,
+  if (qb->result_offset() != nullptr) {
+    if (walk_and_collect_functions_and_variables(thd, qb->result_offset(),
                                                  variable_offsets,
                                                  used_sp_functions, err_reason))
       return true;
   }
 
-  if (qb->select_limit != nullptr) {
-    if (walk_and_collect_functions_and_variables(thd, qb->select_limit,
+  if (qb->result_limit() != nullptr) {
+    if (walk_and_collect_functions_and_variables(thd, qb->result_limit(),
                                                  variable_offsets,
                                                  used_sp_functions, err_reason))
       return true;
@@ -1136,14 +1136,18 @@ void sp_inline_instr::inline_order_by(
 void sp_inline_instr::inline_limit_offset(
     Query_block *qb, std::unordered_map<uint, Item *> &map_var_offset_to_value,
     Item **sp_args, uint sp_arg_count) {
-  if (qb->offset_limit != nullptr) {
-    inline_local_variables(&qb->offset_limit, map_var_offset_to_value, sp_args,
+  if (qb->result_offset() != nullptr) {
+    Item *offset = qb->result_offset();
+    inline_local_variables(&offset, map_var_offset_to_value, sp_args,
                            sp_arg_count, nullptr);
+    qb->set_result_offset(offset);
   }
 
-  if (qb->select_limit != nullptr) {
-    inline_local_variables(&qb->select_limit, map_var_offset_to_value, sp_args,
+  if (qb->result_limit() != nullptr) {
+    Item *limit = qb->result_limit();
+    inline_local_variables(&limit, map_var_offset_to_value, sp_args,
                            sp_arg_count, nullptr);
+    qb->set_result_limit(limit);
   }
 }
 

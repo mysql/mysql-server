@@ -244,7 +244,6 @@ inline bool DDL_Record::validate() const {
 class THD;
 struct que_thr_t;
 struct dtuple_t;
-
 /** Array of DDL records */
 using DDL_Records = std::vector<DDL_Record *>;
 

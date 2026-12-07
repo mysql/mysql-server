@@ -33,11 +33,11 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "ddl0impl-builder.h"
 #include "ddl0impl-cursor.h"
 #include "ddl0impl-loader.h"
-#include "ddl0sub_table.h"
 #include "handler0alter.h"
 #include "os0thread-create.h"
 #include "sync0debug.h"
 #include "ut0stage.h"
+#include "vector0interface.h"
 
 class THD;
 
@@ -270,7 +270,12 @@ Loader::~Loader() noexcept {
     Alter_stages alter_stages{};
 
     for (auto &builder : m_builders) {
-      alter_stages.push_back(builder->stage());
+      /* Preparation can fail before this builder creates its progress stage,
+      leaving subsequent builders uninitialized as well. Only aggregate stages
+      whose lifetime actually began. */
+      if (auto stage = builder->stage(); stage != nullptr) {
+        alter_stages.push_back(stage);
+      }
     }
 
     m_ctx.m_stage->aggregate(alter_stages);
@@ -373,7 +378,7 @@ dberr_t Loader::prepare() noexcept {
   ut_a(!srv_read_only_mode);
   ut_a(!m_ctx.m_add_cols || m_ctx.m_col_map != nullptr);
   ut_a((m_ctx.m_old_table == m_ctx.m_new_table) == !m_ctx.m_col_map ||
-       m_ctx.m_vec_index_build);
+       m_ctx.m_build_adapter);
 
   /* Allocate memory for merge file data structure and initialize fields */
 
@@ -384,11 +389,13 @@ dberr_t Loader::prepare() noexcept {
   }
 
   for (size_t i = 0; i < m_ctx.m_indexes.size(); ++i) {
+    const auto *index = m_ctx.m_indexes[i];
+    if (index->is_vector() && index->vector_index->uses_own_build_scan()) {
+      continue;
+    }
     Builder *builder{nullptr};
-    if (m_ctx.m_vec_index_build) {
-      builder = ut::new_withkey<VectorIndexBuilder>(
-          ut::make_psi_memory_key(mem_key_ddl), m_ctx, *this, i,
-          i == 0 ? nullptr : static_cast<VectorIndexBuilder*>(m_builders[0]));
+    if (m_ctx.m_build_adapter != nullptr) {
+      builder = m_ctx.m_build_adapter->create_builder(m_ctx, *this, i);
     } else {
       builder = ut::new_withkey<Builder>(ut::make_psi_memory_key(mem_key_ddl),
                                          m_ctx, *this, i);
@@ -490,7 +497,7 @@ dberr_t Loader::scan_and_build_indexes() noexcept {
 dberr_t Loader::build_all() noexcept {
   auto err = prepare();
 
-  if (err == DB_SUCCESS) {
+  if (err == DB_SUCCESS && !m_builders.empty()) {
     err = scan_and_build_indexes();
   }
 

@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,7 +19,6 @@
 #define SCANN_TREE_X_HYBRID_MUTATOR_H_
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +60,45 @@ namespace research_scann {
 class TreeAHHybridResidual;
 class TreeXHybridIncrementalOptions;
 
+namespace tree_x_hybrid_internal {
+
+struct MutationArtifactsCommon
+    : UntypedSingleMachineSearcherBase::PrecomputedMutationArtifacts {
+  vector<int32_t> tokens;
+  vector<unique_ptr<
+      UntypedSingleMachineSearcherBase::PrecomputedMutationArtifacts>>
+      leaf_precomputed_artifacts;
+};
+
+// Each Searcher retains its own artifact type for the checked downcasts.
+// Non-residual artifacts have no residual members, including empty wrappers.
+template <typename Searcher,
+          bool HasResidual = std::is_same_v<Searcher, TreeAHHybridResidual>>
+struct MutationArtifacts final : MutationArtifactsCommon {
+  using T = typename Searcher::DataType;
+  MutationArtifacts() = default;
+  DatapointPtr<T> GetMaybeResidual(const DatapointPtr<T>& dptr, size_t) const {
+    return dptr;
+  }
+  SCANN_DECLARE_MOVE_ONLY_CLASS(MutationArtifacts);
+};
+
+template <typename Searcher>
+struct MutationArtifacts<Searcher, true> final : MutationArtifactsCommon {
+  using T = typename Searcher::DataType;
+  MutationArtifacts() = default;
+  DatapointPtr<T> GetMaybeResidual(const DatapointPtr<T>&, size_t token_idx) const {
+    return MakeDatapointPtr<T>(
+        residual_storage[0].get() + token_idx * residual_dimensionality[0],
+        residual_dimensionality[0]);
+  }
+  unique_ptr<T[]> residual_storage[1];
+  uint32_t residual_dimensionality[1];
+  SCANN_DECLARE_MOVE_ONLY_CLASS(MutationArtifacts);
+};
+
+}  // namespace tree_x_hybrid_internal
+
 template <typename Searcher>
 class TreeXHybridMutator
     : public SingleMachineSearcherBase<typename Searcher::DataType>::Mutator {
@@ -76,29 +115,16 @@ class TreeXHybridMutator
   using SingleMachineSearcherBase<
       typename Searcher::DataType>::Mutator::UpdateDatapoint;
 
-  struct TreeXPrecomputedMutationArtifacts final
-      : public PrecomputedMutationArtifacts {
-    TreeXPrecomputedMutationArtifacts() = default;
-
-    DatapointPtr<T> GetMaybeResidual(const DatapointPtr<T>& dptr,
-                                     size_t token_idx) const {
-      if (!kIsTreeAHResidual) return dptr;
-      return MakeDatapointPtr<T>(
-          residual_storage[0].get() + token_idx * residual_dimensionality[0],
-          residual_dimensionality[0]);
-    }
-
-    vector<int32_t> tokens;
-    vector<unique_ptr<PrecomputedMutationArtifacts>> leaf_precomputed_artifacts;
-
-    enum { kIsTreeAHResidual = std::is_same_v<Searcher, TreeAHHybridResidual> };
-    unique_ptr<T[]> residual_storage[kIsTreeAHResidual];
-
-    uint32_t residual_dimensionality[kIsTreeAHResidual];
-    static_assert(kIsTreeAHResidual || sizeof(residual_storage) == 0);
-    static_assert(kIsTreeAHResidual || sizeof(residual_dimensionality) == 0);
-    SCANN_DECLARE_MOVE_ONLY_CLASS(TreeXPrecomputedMutationArtifacts);
-  };
+  using TreeXPrecomputedMutationArtifacts =
+      tree_x_hybrid_internal::MutationArtifacts<Searcher>;
+  static_assert(
+      std::is_same_v<Searcher, TreeAHHybridResidual> ||
+      sizeof(TreeXPrecomputedMutationArtifacts) ==
+          sizeof(tree_x_hybrid_internal::MutationArtifactsCommon));
+  static_assert(
+      std::is_same_v<Searcher, TreeAHHybridResidual> ||
+      alignof(TreeXPrecomputedMutationArtifacts) ==
+          alignof(tree_x_hybrid_internal::MutationArtifactsCommon));
 
   static StatusOr<unique_ptr<TreeXHybridMutator<Searcher>>> Create(
       Searcher* searcher);

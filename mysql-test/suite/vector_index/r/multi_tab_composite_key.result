@@ -1,0 +1,138 @@
+SET SESSION group_concat_max_len=262144;
+SET vector_search_probes=128,vector_search_max_neighbors=5000,
+vector_search_max_expansion_postings=0;
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE multi_key(id INT,v VECTOR(2),name VARCHAR(160) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+w VECTOR(5),PRIMARY KEY(name,id)) ENGINE=InnoDB;
+INSERT INTO multi_key
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT 1+MOD(i-1,512),TO_VECTOR(CONCAT('[',1+MOD(i,11),',',1+MOD(i,17),']')),
+ELT(1+FLOOR((i-1)/512),'A','a',_utf8mb4 X'C3A9',_utf8mb4 X'E6B189'),
+TO_VECTOR(CONCAT('[',1+MOD(i,13),',',1+MOD(i,19),',1,2,3]')) FROM seq;
+CREATE VECTOR INDEX key_l2 ON multi_key(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+CREATE VECTOR INDEX key_cos ON multi_key(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8);
+CREATE VECTOR INDEX key_w ON multi_key(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6);
+CREATE PROCEDURE check_multi_key()
+BEGIN
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key' AND index_name='key_l2';
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @n,@keys FROM
+(SELECT name,id FROM multi_key FORCE INDEX(key_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @en,@ekeys
+FROM multi_key FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key' AND index_name='key_l2';
+IF @n<>@en OR NOT(@keys <=> @ekeys) OR @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='key_l2 composite key or ANN-path mismatch';
+END IF;
+SELECT 'key_l2' AS index_name,@n AS candidate_count,@en AS reference_count,
+(@keys <=> @ekeys) AS complete_key_set_matches,(@after_queries>@before_queries) AS query_executed;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key' AND index_name='key_cos';
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @n,@keys FROM
+(SELECT name,id FROM multi_key FORCE INDEX(key_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @en,@ekeys
+FROM multi_key FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key' AND index_name='key_cos';
+IF @n<>@en OR NOT(@keys <=> @ekeys) OR @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='key_cos composite key or ANN-path mismatch';
+END IF;
+SELECT 'key_cos' AS index_name,@n AS candidate_count,@en AS reference_count,
+(@keys <=> @ekeys) AS complete_key_set_matches,(@after_queries>@before_queries) AS query_executed;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key' AND index_name='key_w';
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @n,@keys FROM
+(SELECT name,id FROM multi_key FORCE INDEX(key_w) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @en,@ekeys
+FROM multi_key FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key' AND index_name='key_w';
+IF @n<>@en OR NOT(@keys <=> @ekeys) OR @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='key_w composite key or ANN-path mismatch';
+END IF;
+SELECT 'key_w' AS index_name,@n AS candidate_count,@en AS reference_count,
+(@keys <=> @ekeys) AS complete_key_set_matches,(@after_queries>@before_queries) AS query_executed;
+END|
+CALL check_multi_key();
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_l2	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_cos	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_w	2048	2048	1	1
+START TRANSACTION;
+UPDATE multi_key SET name='' WHERE name='A' AND id=1;
+UPDATE multi_key SET name=REPEAT('z',140) WHERE name='A' AND id=2;
+UPDATE multi_key SET id=9000,v=TO_VECTOR('[-3,-4]'),w=TO_VECTOR('[-1,-2,-3,-4,-5]') WHERE name='a' AND id=3;
+DELETE FROM multi_key WHERE name='a' AND id=4;
+UPDATE multi_key SET v=NULL WHERE name=_utf8mb4 X'C3A9' AND id=5;
+UPDATE multi_key SET name='a' WHERE name='A' AND id=6;
+ERROR 23000: Duplicate entry 'a-6' for key 'multi_key.PRIMARY'
+CALL check_multi_key();
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_l2	2046	2046	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_cos	2046	2046	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_w	2047	2047	1	1
+ROLLBACK;
+CALL check_multi_key();
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_l2	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_cos	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_w	2048	2048	1	1
+UPDATE multi_key SET name=REPEAT('z',140) WHERE name='A' AND id=2;
+UPDATE multi_key SET id=9000 WHERE name='a' AND id=3;
+RENAME TABLE multi_key TO multi_key_renamed;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key_renamed' AND index_name='key_l2';
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @n,@keys FROM
+(SELECT name,id FROM multi_key_renamed FORCE INDEX(key_l2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @en,@ekeys
+FROM multi_key_renamed FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+include/assert.inc [Renamed table keeps key_l2 bound to complete composite keys]
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key_renamed' AND index_name='key_cos';
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @n,@keys FROM
+(SELECT name,id FROM multi_key_renamed FORCE INDEX(key_cos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @en,@ekeys
+FROM multi_key_renamed FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+include/assert.inc [Renamed table keeps key_cos bound to complete composite keys]
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.multi_key_renamed' AND index_name='key_w';
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @n,@keys FROM
+(SELECT name,id FROM multi_key_renamed FORCE INDEX(key_w) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,2,3,4,5]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+SELECT COUNT(*),GROUP_CONCAT(CONCAT(HEX(name),':',id) ORDER BY HEX(name),id) INTO @en,@ekeys
+FROM multi_key_renamed FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+include/assert.inc [Renamed table keeps key_w bound to complete composite keys]
+UPDATE multi_key_renamed SET w=TO_VECTOR('[9,8,7,6,5]') WHERE name=_utf8mb4 X'E6B189' AND id=7;
+RENAME TABLE multi_key_renamed TO multi_key;
+CALL check_multi_key();
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_l2	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_cos	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_w	2048	2048	1	1
+# restart
+SET SESSION group_concat_max_len=262144;
+SET vector_search_probes=128,vector_search_max_neighbors=5000,
+vector_search_max_expansion_postings=0;
+CALL check_multi_key();
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_l2	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_cos	2048	2048	1	1
+index_name	candidate_count	reference_count	complete_key_set_matches	query_executed
+key_w	2048	2048	1	1
+DROP PROCEDURE check_multi_key;
+DROP TABLE multi_key;

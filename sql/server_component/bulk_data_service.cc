@@ -217,8 +217,8 @@ static int format_blob_column(size_t keynr, Field *field,
       assert(!text_col.is_ext());
       const size_t len = text_col.m_data_len;
 
-      uint32 input_dims = get_dimensions(len, Field_vector::precision);
-      if (input_dims > Field_vector::max_dimensions) {
+      uint32 input_dims = dimensions(len, Field_vector::precision);
+      if (input_dims == 0) {
         error_details.m_column_length = len;
         error_details.column_input_data = text_col.m_data_ptr;
         return ER_TO_VECTOR_CONVERSION;

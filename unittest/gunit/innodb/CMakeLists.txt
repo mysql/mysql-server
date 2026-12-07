@@ -56,6 +56,7 @@ SET(TESTS
   rem0rec
   srv0conc
   sync0rw
+  vector0interface
   ut0bitset
   ut0crc32
   ut0lock_free_hash
@@ -80,6 +81,14 @@ IF(MSVC)
     ut0new-t.cc
     COMPILE_FLAGS "/bigobj"
     )
+ENDIF()
+
+# WITH_IVF_AUX_TABLE is otherwise defined only in the storage/innobase directory.
+# Enable the existing conditional backend-ownership checks in both the merged
+# unit executable and the standalone vector0interface test when TAB is built.
+IF(WITH_IVF_AUX_TABLE)
+  SET_PROPERTY(SOURCE vector0interface-t.cc APPEND PROPERTY
+    COMPILE_DEFINITIONS WITH_IVF_AUX_TABLE)
 ENDIF()
 
 LIST(TRANSFORM TESTS APPEND "-t.cc" OUTPUT_VARIABLE ALL_INNODB_TESTS)

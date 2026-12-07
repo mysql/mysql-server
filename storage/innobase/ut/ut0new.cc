@@ -64,6 +64,7 @@ PSI_memory_key mem_key_std;
 PSI_memory_key mem_key_trx_sys_t_rw_trx_ids;
 PSI_memory_key mem_key_undo_spaces;
 PSI_memory_key mem_key_ut_lock_free_hash_t;
+PSI_memory_key mem_key_vector_own_keys;
 /* Please obey alphabetical order in the definitions above. */
 
 #ifdef UNIV_PFS_MEMORY
@@ -110,6 +111,8 @@ static PSI_memory_info pfs_info[] = {
     {&mem_key_undo_spaces, "undo::Tablespaces", 0, 0, PSI_DOCUMENT_ME},
     {&mem_key_ut_lock_free_hash_t, "ut_lock_free_hash_t", 0, 0,
      PSI_DOCUMENT_ME},
+    {&mem_key_vector_own_keys, "vector_own_keys", PSI_FLAG_MEM_COLLECT, 0,
+     "Bounded ANN own-written primary keys and hash-table storage."},
     /* Please obey alphabetical order in the definitions above. */
 };
 

@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -46,8 +47,8 @@ double HybridDotProduct(const DatapointPtr<T>& a, const DatapointPtr<U>& b);
 
 template <typename T, typename U>
 double DotProduct(const DatapointPtr<T>& a, const DatapointPtr<U>& b) {
-  return SparseDenseDispatch(a, b, &SparseDotProduct<T>, &DenseDotProduct<T>,
-                             &HybridDotProduct<T>);
+  return SparseDenseDispatch(a, b, &SparseDotProduct<T, U>, &DenseDotProduct<T, U>,
+                             &HybridDotProduct<T, U>);
 }
 
 inline DimensionIndex BinaryDotProduct(const DatapointPtr<uint8_t>& a,

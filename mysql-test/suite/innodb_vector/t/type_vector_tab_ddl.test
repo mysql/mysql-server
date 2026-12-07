@@ -1,0 +1,80 @@
+--source include/have_innodb_16k.inc
+--source include/have_debug.inc
+if (`SELECT COUNT(*)=0 FROM information_schema.plugins WHERE plugin_name='INNODB_VECTOR_INDEXES'`)
+{
+  --skip Requires WITH_IVF_AUX_TABLE
+}
+
+--disable_result_log
+# These are IVF_AUX_TABLE-specific restrictions from the contribution. Rejection
+# must roll back any auxiliary storage prepared before backend build validation.
+CREATE TABLE t_tab_badpk(id INT, v VECTOR(3)) ENGINE=InnoDB;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+CREATE TABLE t_tab_badpk(id VARBINARY(8) PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+CREATE TABLE t_tab_badpk(id BIT(8) PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+CREATE TABLE t_tab_badpk(id VARCHAR(3001) CHARACTER SET latin1 PRIMARY KEY,
+                        v VECTOR(3)) ENGINE=InnoDB;
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON t_tab_badpk(v) USING IVF_AUX_TABLE(lists=1);
+DROP TABLE t_tab_badpk;
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t_tab_ddl(id INT PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t_tab_ddl
+  WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+  SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11),',',MOD(i,17),',',MOD(i,31),']'))
+  FROM seq;
+# Fail after the auxiliary table is created and pinned. Repeated attempts must
+# release the pin and roll back DD/storage without damaging the parent table.
+SET SESSION debug='+d,vector_tab_prepare_fail';
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+SET SESSION debug='-d,vector_tab_prepare_fail';
+--let $assert_text= Failed prepare leaves no logical index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t_tab_ddl' AND index_name='vi'] = 0
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+# Same-schema rename preserves ID-based auxiliary names and refreshes runtime
+# names; unsupported schema moves and truncate must leave the table usable.
+RENAME TABLE t_tab_ddl TO t_tab_renamed;
+UPDATE t_tab_renamed SET v=TO_VECTOR('[3,2,1]') WHERE id=16;
+--let $assert_text= Same-schema rename refreshes IVF_AUX_TABLE runtime names
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name='test.t_tab_renamed'] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+RENAME TABLE t_tab_renamed TO t_tab_ddl;
+CREATE DATABASE vector_tab_rename_target;
+--error ER_NOT_SUPPORTED_YET
+RENAME TABLE t_tab_ddl TO vector_tab_rename_target.t_tab_ddl;
+DROP DATABASE vector_tab_rename_target;
+--error ER_NOT_SUPPORTED_YET
+TRUNCATE TABLE t_tab_ddl;
+# Add a second binding without replacing the published index's state.
+CREATE VECTOR INDEX vi2 ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+UPDATE t_tab_ddl SET v=TO_VECTOR('[9,8,7]') WHERE id=17;
+--let $assert_text= Second index preserves the existing index
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='t_tab_ddl' AND index_name IN ('vi','vi2')] = 2
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+DROP INDEX vi ON t_tab_ddl;
+CREATE VECTOR INDEX vi ON t_tab_ddl(v) USING IVF_AUX_TABLE(lists=8);
+DROP TABLE t_tab_ddl;
+--enable_result_log
+--echo # Failed preparation, second-index creation and DROP/recreate complete
+--enable_query_log

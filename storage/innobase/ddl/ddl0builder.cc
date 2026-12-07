@@ -38,12 +38,12 @@ Created 2020-11-01 by Sunny Bains. */
 #include "ddl0impl-loader.h"
 #include "ddl0impl-merge.h"
 #include "ddl0impl-rtree.h"
-#include "ddl0sub_table.h"
 #include "lob0lob.h"
 #include "os0thread-create.h"
 #include "row0ext.h"
 #include "row0vers.h"
 #include "ut0stage.h"
+#include "vector0interface.h"
 
 namespace ddl {
 
@@ -542,6 +542,12 @@ dberr_t Key_sort_buffer_cursor::next() noexcept {
   return DB_SUCCESS;
 }
 
+Builder::Thread_ctx *Builder::create_thread_context(
+    size_t id, Key_sort_buffer *key_buffer) noexcept {
+  return ut::new_withkey<Thread_ctx>(ut::make_psi_memory_key(mem_key_ddl), id,
+                                     key_buffer);
+}
+
 Builder::Thread_ctx::Thread_ctx(size_t id, Key_sort_buffer *key_buffer) noexcept
     : m_id(id), m_key_buffer(key_buffer) {}
 
@@ -626,15 +632,7 @@ dberr_t Builder::init(Cursor &cursor, size_t n_threads) noexcept {
       return DB_OUT_OF_MEMORY;
     }
 
-    Thread_ctx *thread_ctx{nullptr};
-    if (m_ctx.m_vec_index_build) {
-      thread_ctx = ut::new_withkey<VectorIndexBuilder::SubTableThreadCtx>(
-          ut::make_psi_memory_key(mem_key_ddl), id, key_buffer,
-          m_index->is_clustered());
-    } else {
-      thread_ctx = ut::new_withkey<Thread_ctx>(
-          ut::make_psi_memory_key(mem_key_ddl), id, key_buffer);
-    }
+    Thread_ctx *thread_ctx = create_thread_context(id, key_buffer);
 
     if (thread_ctx == nullptr) {
       ut::delete_(key_buffer);
@@ -922,6 +920,21 @@ dberr_t Builder::copy_columns(Copy_ctx &ctx, size_t &mv_rows_added,
     if (dfield_is_null(field)) {
       ut_a(!(col->prtype & DATA_NOT_NULL));
       continue;
+    } else if (m_index->is_vector() && i == 0 && dfield_is_ext(field)) {
+      /* A logical vector build consumes the entire value, not an ordering
+      prefix. The ordering-undo prefix cache may deliberately omit this column.
+      The locked build protects the external value while it is copied. */
+      const auto *clustered = m_ctx.m_old_table->first_index();
+      const auto *data = lob::btr_copy_externally_stored_field(
+          nullptr, clustered, &len, nullptr,
+          static_cast<const byte *>(dfield_get_data(field)), page_size,
+          dfield_get_len(field), dict_index_is_sdi(clustered),
+          key_buffer->heap());
+      if (data == nullptr) {
+        key_buffer->pop_unfinished_tuple();
+        return DB_COMPUTE_VALUE_FAILED;
+      }
+      dfield_set_data(field, data, len);
     } else if (ctx.m_row.m_ext == nullptr) {
       /* Not an externally stored column. */
     } else if (m_index->is_clustered()) {
@@ -1396,6 +1409,22 @@ dberr_t Builder::add_to_key_buffer(Copy_ctx &ctx,
     return err;
   }
 
+  if (m_index->is_vector()) {
+    /* The sort buffer now owns the normalized secondary entry, including the
+    vector value and appended clustered-key fields. Present that exact typed
+    entry to the vector backend so backfill uses the same row identity as live
+    DML. */
+    const ulint n_fields = dict_index_get_n_fields(m_index);
+    dtuple_t entry{};
+    entry.n_fields = static_cast<uint16_t>(n_fields);
+    entry.n_fields_cmp = static_cast<uint16_t>(n_fields);
+    entry.fields = key_buffer->back();
+
+    if (!m_index->vector_index->append_build_entry(&entry)) {
+      return DB_ERROR;
+    }
+  }
+
   if (is_skip_file_sort()) {
     ut_a(!key_buffer->empty());
     auto &fields = key_buffer->back();
@@ -1439,6 +1468,19 @@ dberr_t Builder::bulk_add_row(Cursor &cursor, Row &row, size_t thread_id,
       return enqueue_parsing(*row.m_ptr);
     }
     return DB_END_OF_INDEX;
+  }
+
+  if (m_index->is_vector()) {
+    ut_ad(m_index->page == FIL_NULL);
+    if (cursor.eof()) {
+      return DB_END_OF_INDEX;
+    }
+    /* Normalize one entry for the backend, then release the temporary tuple.
+    The backend owns the build data and finalizes its storage separately. */
+    Copy_ctx ctx{row, m_ctx.m_eval_table, thread_id};
+    const auto err = add_to_key_buffer(ctx, mv_rows_added);
+    key_buffer->clear();
+    return err;
   }
 
   do {
@@ -2057,7 +2099,7 @@ dberr_t Builder::finish() noexcept {
     thread_ctx->m_file.m_file.close();
   }
 
-  if (get_error() != DB_SUCCESS || !m_ctx.m_online) {
+  if (get_error() != DB_SUCCESS || !m_ctx.m_online || m_index->is_vector()) {
     /* Do not apply any online log. */
   } else if (m_ctx.m_old_table != m_ctx.m_new_table) {
     ut_a(!m_index->online_log);
@@ -2095,7 +2137,9 @@ void Builder::set_next_state() noexcept {
       break;
 
     case State::ADD:
-      if (is_fts_index()) {
+      if (m_index->is_vector()) {
+        set_state(State::FINISH);
+      } else if (is_fts_index()) {
         set_state(State::FTS_SORT_AND_BUILD);
       } else if (!is_skip_file_sort()) {
         set_state(State::SETUP_SORT);

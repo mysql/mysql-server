@@ -38,7 +38,7 @@ Created Nov 22, 2013 Mattias Jonsson */
 #include <log.h>
 #include <my_check_opt.h>
 #include <mysqld.h>
-#include "sql/auth/sql_acl.h"
+#include <sql_acl.h>
 #include <sql_backup_lock.h>
 #include <sql_class.h>
 #include <sql_show.h>
@@ -85,6 +85,7 @@ Created Nov 22, 2013 Mattias Jonsson */
 #include "row0upd.h"
 #include "univ.i"
 #include "ut0ut.h"
+#include "vector0common.h"
 
 /* To be backwards compatible we also fold partition separator on windows. */
 
@@ -2437,9 +2438,12 @@ int ha_innopart::create(const char *name, TABLE *form,
     return HA_ERR_INTERNAL_ERROR;
   }
 
+  /* Server's hidden replacement table receives rows through whole-table
+  COPY. Resolve that intent here, before creating any of its partitions. */
+  const bool copy_build = create_info->m_hidden;
   create_table_info_t info(thd, form, create_info, table_name, remote_path,
                            tablespace_name, srv_file_per_table, false, 0, 0,
-                           true);
+                           true, copy_build);
 
   ut_ad(create_info != nullptr);
   ut_ad(m_part_info == form->part_info);
@@ -2896,6 +2900,26 @@ int ha_innopart::key_and_rowid_cmp(KEY **key_info, uchar *a, uchar *b) {
   in the priority queue. */
 
   return (memcmp(a - DATA_ROW_ID_LEN, b - DATA_ROW_ID_LEN, DATA_ROW_ID_LEN));
+}
+
+int ha_innopart::finish_copy_build(dd::Table *table_def) {
+  // COPY builds belong to every used partition, including empty ones. Do not
+  // complete just m_prebuilt->table, which denotes the last active partition.
+  for (uint i = m_part_info->get_first_used_partition(); i < m_tot_parts;
+       i = m_part_info->get_next_used_partition(i)) {
+    auto *part = m_part_share->get_table_part(i);
+    if (part->skip_alter_undo && !innobase_vector_finish_copy(part)) {
+      set_my_errno(HA_ERR_GENERIC);
+      return HA_ERR_GENERIC;
+    }
+  }
+  // Describe completed metadata only after every partition's build succeeds.
+  uint part_id = 0;
+  for (auto *dd_part : *table_def->leaf_partitions()) {
+    dd_complete_vector_index_metadata(dd_part,
+                                      m_part_share->get_table_part(part_id++));
+  }
+  return 0;
 }
 
 /** Extra hints from MySQL.

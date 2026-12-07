@@ -51,12 +51,28 @@ IF(MSVC AND NOT WIN32_CLANG)
   ADD_COMPILE_OPTIONS("/wd4589")
 ENDIF()
 
-# Build the bundled ScaNN implementation with the same toolchain as MySQL.
-ADD_SUBDIRECTORY(${CMAKE_SOURCE_DIR}/extra/ScaNN
-                 ${CMAKE_BINARY_DIR}/extra/ScaNN)
-INCLUDE_DIRECTORIES(${CMAKE_SOURCE_DIR}/sql)
-INCLUDE_DIRECTORIES(SYSTEM ${BUNDLED_ABSEIL_SRCDIR})
-INCLUDE_DIRECTORIES(${CMAKE_BINARY_DIR}/extra/ScaNN/generated)
+# Enable by default on supported platforms when the bundled ScaNN dependencies are available.
+SET(IVF_AUX_TABLE_DEFAULT OFF)
+IF((LINUX OR WIN32) AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64"
+   AND WITH_PROTOBUF STREQUAL "bundled")
+  SET(IVF_AUX_TABLE_DEFAULT ON)
+ENDIF()
+OPTION(WITH_IVF_AUX_TABLE "Enable the auxiliary-table IVF backend" ${IVF_AUX_TABLE_DEFAULT})
+IF(WITH_IVF_AUX_TABLE)
+  ADD_SUBDIRECTORY(${CMAKE_SOURCE_DIR}/extra/ScaNN
+                   ${CMAKE_BINARY_DIR}/extra/ScaNN)
+  ADD_DEFINITIONS(-DWITH_IVF_AUX_TABLE)
+  INCLUDE_DIRECTORIES(SYSTEM ${BUNDLED_ABSEIL_SRCDIR})
+  INCLUDE_DIRECTORIES(${CMAKE_BINARY_DIR}/extra/ScaNN/generated)
+  INCLUDE_DIRECTORIES(${CMAKE_SOURCE_DIR}/kmeans_interface
+                      ${CMAKE_SOURCE_DIR}/vector-common)
+ENDIF()
+
+# TODO: Fix up all non-canonical include paths and remove this.
+INCLUDE_DIRECTORIES(
+  ${CMAKE_SOURCE_DIR}/sql
+  ${CMAKE_SOURCE_DIR}/sql/auth
+)
 
 # Conflicting YYSTYPE, because we have multiple Bison grammars.
 # WL#11100 Migrate to Bison 3.x should fix this.
@@ -128,7 +144,6 @@ SET(INNOBASE_SOURCES
   ddl/ddl0fts.cc
   ddl/ddl0file-reader.cc
   ddl/ddl0loader.cc
-  ddl/ddl0sub_table.cc
   ddl/ddl0merge.cc
   ddl/ddl0rtree.cc
   ddl/ddl0par-scan.cc
@@ -240,7 +255,6 @@ SET(INNOBASE_SOURCES
   row/row0purge.cc
   row/row0pread-adapter.cc
   row/row0pread-histogram.cc
-  row/row0pread-range.cc
   row/row0row.cc
   row/row0sel.cc
   row/row0uins.cc
@@ -249,18 +263,6 @@ SET(INNOBASE_SOURCES
   row/row0upd.cc
   row/row0quiesce.cc
   row/row0vers.cc
-  vector/vector0build.cc
-  vector/vector0cfg.cc
-  vector/vector0dd.cc
-  vector/vector0persist.cc
-  vector/vector0pk.cc
-  vector/vector0quantizer.cc
-  vector/vector0subtable.cc
-  vector/vector0vector.cc
-  vector/tree/kmeans0index.cc
-  vector/tree/kmeans0partitioner.cc
-  vector/tree/kmeans0searcher.cc
-  vector/tree/kmeans0table.cc
   srv/srv0conc.cc
   srv/srv0mon.cc
   srv/srv0srv.cc
@@ -282,6 +284,7 @@ SET(INNOBASE_SOURCES
   usr/usr0sess.cc
   ut/ut0dbg.cc
   ut/ut0list.cc
+  vector/vector0common.cc
   ut/ut0math.cc
   ut/ut0mem.cc
   ut/ut0new.cc
@@ -367,24 +370,37 @@ IF(HAS_MISSING_PROFILE)
 ENDIF()
 
 
-INCLUDE_DIRECTORIES(
-  ${CMAKE_SOURCE_DIR}/kmeans_interface
-  ${CMAKE_SOURCE_DIR}/vector-common
-  ${CMAKE_SOURCE_DIR}/storage/innobase/include
-)
-
 UNSET(NUMA_LIBRARY)
 IF(HAVE_LIBNUMA)
   SET(NUMA_LIBRARY "numa")
 ENDIF()
 
+IF(WITH_IVF_AUX_TABLE)
+  LIST(APPEND INNOBASE_SOURCES
+    vector/vector0tab_ddl.cc
+    vector/vector0tab_parallel.cc
+    vector/vector0tab.cc
+    vector/vector0build.cc
+    vector/vector0cfg.cc
+    vector/vector0dd.cc
+    vector/vector0persist.cc
+    vector/vector0pk.cc
+    vector/vector0quantizer.cc
+    vector/vector0subtable.cc
+    vector/vector0vector.cc
+    vector/tree/kmeans0index.cc
+    vector/tree/kmeans0partitioner.cc
+    vector/tree/kmeans0searcher.cc
+    vector/tree/kmeans0table.cc)
+  SET(IVF_AUX_TABLE_LIBRARIES scann_mysql absl::synchronization)
+ENDIF()
 
 MYSQL_ADD_PLUGIN(innobase
   ${INNOBASE_SOURCES} ${INNOBASE_ZIP_DECOMPRESS_SOURCES} STORAGE_ENGINE
   MANDATORY
   MODULE_OUTPUT_NAME ha_innodb
   LINK_LIBRARIES sql_dd sql_gis ext::zlib ext::lz4 ${NUMA_LIBRARY}
-                 extra::rapidjson extra::unordered_dense library_mysys scann_mysql ext::libprotobuf)
+                 extra::rapidjson extra::unordered_dense library_mysys ${IVF_AUX_TABLE_LIBRARIES})
 
 # InnoDB needs DD/GIS symbols at final link, but the static archive can be
 # built without waiting for those archives to be created.

@@ -27,6 +27,8 @@
 #include <assert.h>
 #include <sys/types.h>  // TODO: replace with cstdint
 
+#include <cstdint>
+
 #include <bit>
 #include <cctype>  // std::isspace
 #include <cstddef>
@@ -433,8 +435,10 @@ class PT_limit_clause : public Parse_tree_node {
 
  protected:
   void add_json_info(Json_object *obj) override {
-    obj->add_alias("is_offset_first",
-                   create_dom_ptr<Json_boolean>(limit_options.is_offset_first));
+    obj->add_alias("is_offset_first", create_dom_ptr<Json_boolean>(
+                                          limit_options.m_limit_syntax == 2));
+    obj->add_alias("approximate",
+                   create_dom_ptr<Json_boolean>(limit_options.m_approximate));
   }
 
  public:
@@ -2450,36 +2454,12 @@ class PT_index_option : public PT_base_index_option {
   Option_type m_option_value;
 };
 
-/**
-  A template for options that set a single property in a KEY_CREATE_INFO, and
-  also records if the option was explicitly set.
-*/
-template <typename Option_type, Option_type KEY_CREATE_INFO::*Property,
-          bool KEY_CREATE_INFO::*Property_is_explicit>
-class PT_traceable_index_option : public PT_base_index_option {
- public:
-  PT_traceable_index_option(const POS &pos, Option_type option_value)
-      : PT_base_index_option(pos), m_option_value(option_value) {}
-
-  bool do_contextualize(Table_ddl_parse_context *pc) override {
-    pc->key_create_info->*Property = m_option_value;
-    pc->key_create_info->*Property_is_explicit = true;
-    return false;
-  }
-
- private:
-  Option_type m_option_value;
-};
-
 typedef Mem_root_array_YY<PT_base_index_option *> Index_options;
 typedef PT_index_option<ulong, &KEY_CREATE_INFO::block_size> PT_block_size;
 typedef PT_index_option<LEX_CSTRING, &KEY_CREATE_INFO::comment>
     PT_index_comment;
 typedef PT_index_option<LEX_CSTRING, &KEY_CREATE_INFO::parser_name>
     PT_fulltext_index_parser_name;
-typedef PT_index_option<ulong, &KEY_CREATE_INFO::m_num_partitions> PT_index_partitions_option;
-typedef PT_index_option<distance_measure, &KEY_CREATE_INFO::m_distance_measure> PT_index_distance_measure_option;
-typedef PT_index_option<ha_key_sub_alg, &KEY_CREATE_INFO::m_quantizer_option> PT_index_quantizer_option;
 typedef PT_index_option<bool, &KEY_CREATE_INFO::is_visible> PT_index_visibility;
 
 /**
@@ -2490,9 +2470,53 @@ typedef PT_index_option<bool, &KEY_CREATE_INFO::is_visible> PT_index_visibility;
   it's ignored. The terminology is somewhat confusing, but we stick to the
   manual in the parser.
 */
-typedef PT_traceable_index_option<ha_key_alg, &KEY_CREATE_INFO::algorithm,
-                                  &KEY_CREATE_INFO::is_algorithm_explicit>
-    PT_index_type;
+class PT_index_type : public PT_base_index_option {
+ public:
+  PT_index_type(const POS &pos, ha_key_alg algorithm)
+      : PT_base_index_option(pos), m_algorithm(algorithm) {}
+
+  bool do_contextualize(Table_ddl_parse_context *pc) override;
+
+ private:
+  const ha_key_alg m_algorithm;
+};
+
+class PT_vector_index_option : public PT_base_index_option {
+ public:
+  PT_vector_index_option(const POS &pos, LEX_CSTRING option_name,
+                         uint64_t numeric_value)
+      : PT_base_index_option(pos),
+        m_option_name(option_name),
+        m_has_numeric_value(true),
+        m_numeric_value(numeric_value) {}
+
+  PT_vector_index_option(const POS &pos, LEX_CSTRING option_name,
+                         LEX_CSTRING string_value)
+      : PT_base_index_option(pos),
+        m_option_name(option_name),
+        m_has_numeric_value(false),
+        m_string_value(string_value) {}
+
+  bool do_contextualize(Table_ddl_parse_context *pc) override;
+
+ private:
+  const LEX_CSTRING m_option_name;
+  const bool m_has_numeric_value;
+  const uint64_t m_numeric_value{0};
+  const LEX_CSTRING m_string_value{NullS, 0};
+};
+
+class PT_vector_index_type : public PT_index_type {
+ public:
+  PT_vector_index_type(const POS &pos, ha_key_alg algorithm,
+                       Index_options options)
+      : PT_index_type(pos, algorithm), m_options(options) {}
+
+  bool do_contextualize(Table_ddl_parse_context *pc) override;
+
+ private:
+  Index_options m_options;
+};
 
 class PT_create_index_stmt final : public PT_table_ddl_stmt_base {
  public:

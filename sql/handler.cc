@@ -727,10 +727,6 @@ int ha_init_errors(void) {
   SETMSG(HA_ERR_TOO_LONG_PATH, ER_DEFAULT(ER_TABLE_NAME_CAUSES_TOO_LONG_PATH));
   SETMSG(HA_ERR_FTS_TOO_MANY_NESTED_EXP,
          "Too many nested sub-expressions in a full-text search");
-  SETMSG(HA_ERR_ANN_FAILED,
-         "Vector ANN search failed");
-  SETMSG(HA_ERR_ANN_EXHAUSTED,
-         "Vector ANN search exhausted all data points");
   /* Register the error messages for use with my_error(). */
   return my_error_register(get_handler_errmsg, HA_ERR_FIRST, HA_ERR_LAST);
 }
@@ -3245,46 +3241,6 @@ int handler::ha_sample_next(void *scan_ctx, uchar *buf) {
   return result;
 }
 
-int handler::ha_cloudsql_vector_ann_search(std::vector<float> &&query,
-                                           VectorSearchOptions search_options,
-                                           VectorSearchResults *results) {
-  // force turn the query into a stream query in test mode
-  DBUG_EXECUTE_IF(
-    "vector_force_stream_query", {
-      if (search_options.stream_id == 0) {
-        search_options.stream_id = 1;
-      }
-      auto ret = cloudsql_vector_ann_search(
-                   std::move(query), search_options, results);
-      cloudsql_vector_ann_cleanup(search_options.stream_id, nullptr);
-      return ret;
-    });
-
-  // simulate the infinite stream query in test mode
-  DBUG_EXECUTE_IF(
-    "vector_infinite_stream_query", {
-      search_options.stream_id = 1;
-      int ret = 0;
-      do {
-        auto query_copy = query;
-        ret = cloudsql_vector_ann_search(
-                std::move(query_copy), search_options, results);
-      } while(ret != HA_ERR_ANN_EXHAUSTED);
-      cloudsql_vector_ann_cleanup(search_options.stream_id, nullptr);
-      return 0;
-    });
-
-  return cloudsql_vector_ann_search(std::move(query), search_options, results);
-}
-
-int handler::ha_cloudsql_vector_ann_cleanup(int64_t stream_id) {
-  return cloudsql_vector_ann_cleanup(stream_id, 0);
-}
-
-bool handler::ha_cloudsql_ann_index_usable() {
-  return cloudsql_ann_index_usable();
-}
-
 int handler::sample_init(void *&scan_ctx [[maybe_unused]], double, int,
                          enum_sampling_method, const bool) {
   return rnd_init(true);
@@ -5000,16 +4956,25 @@ void handler::ha_start_bulk_insert(ha_rows rows) {
 /**
   End bulk insert.
 
+  @param copy_table_def Mutable destination definition after a successful
+    ALTER TABLE COPY, or nullptr for ordinary bulk insertion or failed copying.
+    Cleanup runs in every case. Only successful copying permits the engine to
+    finish its build and describe it before the DDL commits the destination.
+
   @return Operation status
     @retval 0     Success
     @retval != 0  Failure (error code returned)
 */
 
-int handler::ha_end_bulk_insert() {
+int handler::ha_end_bulk_insert(dd::Table *copy_table_def) {
   DBUG_TRACE;
   assert(table_share->tmp_table != NO_TMP_TABLE || m_lock_type == F_WRLCK);
   estimation_rows_to_insert = 0;
-  return end_bulk_insert();
+  const int error = end_bulk_insert();
+  if (error == 0 && copy_table_def != nullptr) {
+    return finish_copy_build(copy_table_def);
+  }
+  return error;
 }
 
 /**
@@ -6298,6 +6263,13 @@ Cost_estimate handler::index_scan_cost(uint index,
   Cost_estimate cost;
   cost.add_io(io_cost);
   return cost;
+}
+
+bool handler::validate_vector_index_options(THD *, const KEY_CREATE_INFO &,
+                                            KEY *) const {
+  my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+           "vector index options for this storage engine");
+  return true;
 }
 
 Cost_estimate handler::read_cost(uint index, double ranges, double rows) {

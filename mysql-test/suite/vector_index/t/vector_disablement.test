@@ -1,81 +1,77 @@
 # Copyright 2026 Google LLC
-
-# Test that vector index creation is blocked when cloudsql_vector = OFF
-# Create a table with vector column before turning off vector.
-CREATE TABLE t1(i INTEGER PRIMARY KEY, j VECTOR(3) USING VARBINARY);
-# TODO: uncomment the following lines once this is fixed
-# Initial data
-#--let $table_name=t2
-#--let $dimensions=3
-#--let $rows=1000
-#--let $deterministic=1
-#--let $vector_data_table= $table_name
-#--source include/vector_data_generate.inc
-#--exec $MYSQL test < "$vector_data_file" 2>&1
-#--remove_file $vector_data_file
-#CREATE VECTOR INDEX t2_x ON t2(j) DISTANCE_MEASURE=l2_squared;
-
-# Turn off vector for rest of the Test
---let $restart_parameters = restart: --cloudsql_vector=OFF
---source include/restart_mysqld.inc
-
---echo # Create vector index is blocked if cloudsql_vector = OFF
---error ER_VECTOR_FEATURE_CANNOT_BE_USED
-CREATE VECTOR INDEX t1_x ON t1(j) DISTANCE_MEASURE=l2_squared;
-# --error ER_VECTOR_FEATURE_CANNOT_BE_USED TODO: enable once fixed
-# ALTER TABLE t1 ADD VECTOR INDEX t1_x(j) DISTANCE_MEASURE=l2_squared;
-
---echo # We should be able to drop existing vector index
---echo #  when cloudsql_vector = OFF
-# TODO: uncomment the following lines once this is fixed
-#DROP INDEX t2_x on t2;
-#DROP TABLE t2;
-DROP TABLE t1;
-
---echo # Check that scam_indexes directory does not exist when vector is disabled.
-let MYSQLD_DATADIR=`SELECT @@datadir`;
-perl;
-my $pdfilename = "$ENV{'MYSQLD_DATADIR'}#scam_indexes";
-my $dir = $ENV{'MYSQL_TMP_DIR'};
-open ( OUTPUT, ">$dir/tmp_data") ;
-if (-e $pdfilename) {
-    print OUTPUT "-->the file exists on PD\n";
-} else {
-    print OUTPUT "-->the file does not exist on PD\n";
+# Backend availability replaces the removed cloudsql_vector runtime switch.
+# This test must run with and without the optional ScaNN/IVF_AUX_TABLE build.
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_probes=2;
+--let $tab_available=`SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name='INNODB_VECTOR_INDEXES'`
+--error ER_UNKNOWN_SYSTEM_VARIABLE
+SET SESSION cloudsql_vector=OFF;
+CREATE TABLE t1(id INT PRIMARY KEY,v VECTOR(3));
+INSERT INTO t1 WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM seq;
+ALTER TABLE t1 ADD COLUMN extra VECTOR(3);
+UPDATE t1 SET extra=v WHERE id=1;
+--let $assert_text=VECTOR columns and text conversions remain available
+SELECT COUNT(*),MIN(HEX(extra)),MIN(HEX(STRING_TO_VECTOR(VECTOR_TO_STRING(v)))) INTO @row_count,@actual_hex,@roundtrip_hex FROM t1 WHERE id=1;
+let $assert_cond= [SELECT @row_count] = 1 AND [SELECT @actual_hex IS NOT NULL AND @roundtrip_hex IS NOT NULL] = 1 AND "[SELECT @actual_hex]" = "[SELECT @roundtrip_hex]";
+--source include/assert.inc
+--let $assert_text=Exact EUCLIDEAN scalar evaluation remains available
+SELECT VECTOR_DISTANCE(STRING_TO_VECTOR('[1,-2,3]'),STRING_TO_VECTOR('[1,0,30]'),'EUCLIDEAN') INTO @distance;
+let $assert_cond= [SELECT ABS(@distance-SQRT(733)) < 1e-10] = 1;
+--source include/assert.inc
+SET @q=STRING_TO_VECTOR('[0,0,0]');
+# The two build configurations execute different DDL. Keep their common
+# result file readable while checking the conditional paths with assertions.
+--disable_query_log
+--disable_result_log
+--let $include_silent=1
+if ($tab_available)
+{
+  CREATE VECTOR INDEX vi_tab ON t1(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+  --let $shape_label=Optional backend available when compiled in
+  --let $shape_query=SELECT id FROM t1 FORCE INDEX(vi_tab) WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 3 ROWS ONLY
+  --let $shape_ann=1
+  --source suite/vector_index/include/assert_tab_query_shape.inc
+  --let $assert_text=IVF_AUX_TABLE returns three distinct rows
+  SELECT COUNT(*),COUNT(DISTINCT id) INTO @hit_count,@unique_count FROM (SELECT id FROM t1 FORCE INDEX(vi_tab) WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+  let $assert_cond= [SELECT @hit_count] = 3 AND [SELECT @unique_count] = 3;
+  --source include/assert.inc
+  DROP INDEX vi_tab ON t1;
+  --let $assert_text=Dropping optional backend removes its runtime metadata
+  let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name="test.t1"] = 0;
+  --source include/assert.inc
 }
-EOF
-
---echo "Check that scam_indexes directory does not exist when vector is disabled."
---let $grep_file=$MYSQL_TMP_DIR/tmp_data
---let $grep_pattern=the file does not exist on PD
---let $grep_output=boolean
---source include/grep_pattern.inc
-
-USE test;
-
---echo # create table with vector type column when flag is disabled
-CREATE TABLE t2(id int PRIMARY KEY, emb vector(3) USING varbinary);
-
---echo # create dummy table to use
-CREATE TABLE t3 (id int PRIMARY KEY, emb VARCHAR(3));
-
---echo # add vector column when flag is disabled
-ALTER TABLE t3 ADD COLUMN emb2 vector(3) USING varbinary;
-
---echo # attempt to use ANN
---error ER_VECTOR_FEATURE_CANNOT_BE_USED
-SELECT id FROM t2 ORDER BY APPROX_DISTANCE(emb,string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 10;
-
---echo # attempt to create vector index when flag is disabled
---error ER_VECTOR_FEATURE_CANNOT_BE_USED
-CREATE VECTOR INDEX t2_x ON t2(emb) DISTANCE_MEASURE=l2_squared;
-
---echo # verify we can still use string_to_vector/vector_to_string
-SELECT vector_to_string(string_to_vector('[1.0, -2.0, 3]'));
-
---echo # verify we can still use vector_distance
-SELECT vector_distance(string_to_vector('[1.0, -2.0, 3]'), string_to_vector('[1.0, 0, 30]'));
-
---echo # Cleanup
---remove_file $MYSQL_TMP_DIR/tmp_data
-drop table t2;
+if (!$tab_available)
+{
+  --error ER_NOT_SUPPORTED_YET
+  CREATE VECTOR INDEX vi_tab ON t1(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+  --error ER_NOT_SUPPORTED_YET
+  ALTER TABLE t1 ADD VECTOR INDEX vi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+  --error ER_NOT_SUPPORTED_YET
+  CREATE TABLE unavailable(id INT PRIMARY KEY,v VECTOR(3),VECTOR INDEX vi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2));
+  --let $assert_text=Unavailable backend does not publish a table or index
+  let $assert_cond= [SELECT COUNT(*) FROM information_schema.tables WHERE table_schema="test" AND table_name="unavailable"] = 0 AND [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema="test" AND table_name="t1" AND index_name="vi_tab"] = 0;
+  --source include/assert.inc
+}
+--let $include_silent=0
+--enable_result_log
+--enable_query_log
+--echo # Optional-backend availability checks passed
+--let $assert_text=Base rows survive optional-backend operations
+--let $assert_cond= [SELECT (SELECT COUNT(*) FROM t1)=1000] = 1
+--source include/assert.inc
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+--let $assert_text=Removing the last vector index restores exact search
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NULL] = 1;
+--source include/assert.inc
+--let $assert_text=Exact fallback returns the three nearest base rows
+SELECT COUNT(*),SUM(id) INTO @hit_count,@id_sum FROM (SELECT id FROM t1 WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN'),id FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+let $assert_cond= [SELECT @hit_count] = 3 AND [SELECT @id_sum] = 6;
+--source include/assert.inc
+DROP TABLE t1;
+SET SESSION vector_search_probes=DEFAULT;
+--let $include_silent=0
+--enable_result_log
+--enable_query_log
+--echo Vector type, optional backend availability and exact fallback verified

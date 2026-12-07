@@ -1,0 +1,33 @@
+SET SESSION innodb_parallel_read_threads=4;
+SET SESSION vector_search_parallel=ON;
+SET SESSION vector_search_probes=4;
+SET SESSION vector_search_max_neighbors=100;
+SET SESSION vector_search_max_expansion_postings=0;
+CREATE TABLE reader_setup (id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO reader_setup WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON reader_setup(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET @q=TO_VECTOR('[10,10,1]');
+SET SESSION debug='+d,vector_tab_fail_scan_setup';
+# The same failing scan is attempted 65 times; show the first failure.
+SELECT id FROM reader_setup FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET SESSION debug='-d,vector_tab_fail_scan_setup';
+SET @serial_before=(SELECT count FROM information_schema.innodb_metrics
+WHERE name='single_thread_queries');
+SELECT COUNT(*) INTO @found FROM
+(SELECT id FROM reader_setup FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS neighbors;
+SELECT @found AS found;
+found
+10
+SET @serial_after=(SELECT count FROM information_schema.innodb_metrics
+WHERE name='single_thread_queries');
+SELECT @found=10 AS scan_recovers,
+@serial_before=@serial_after AS thread_reservations_released;
+scan_recovers	thread_reservations_released
+1	1
+DROP TABLE reader_setup;

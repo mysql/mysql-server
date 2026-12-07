@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -434,7 +435,7 @@ Status KMeansTreePartitioner<T>::ApplyAvq(
     const DefaultDenseDatasetView<T>& dataset,
     ConstSpan<std::vector<DatapointIndex>> datapoints_by_token, float avq_eta,
     ThreadPool* pool_or_null) {
-  if (!kmeans_tree_.unique()) {
+  if (kmeans_tree_.use_count() != 1) {
     return FailedPreconditionError(
         "Cannot apply AVQ to KMeansTreePartitioner instances with a shared "
         "KMeansTree.");

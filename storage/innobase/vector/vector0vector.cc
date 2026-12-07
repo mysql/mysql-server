@@ -11,47 +11,40 @@
 #include "db0err.h"
 #include "dict0dict.h"
 #include "dict0mem.h"
+#include "kmeans0index.h"
 #include "my_dbug.h"
 #include "row0mysql.h"
 #include "row0pread.h"
-#include "kmeans0index.h"
-#include "vector0pk.h"
-#include "vector0vector.h"
-#include "vector0cfg.h"
-#include "vector0dd.h"
-#include "vector0index.h"
-#include "vector0types.h"
+#include "scope_guard.h"
+#include "sql/key_spec.h"
 #include "ut0dbg.h"
 #include "ut0log.h"
+#include "vector0cfg.h"
+#include "vector0dd.h"
+#include "vector0pk.h"
+#include "vector0tab_types.h"
+#include "vector0vector.h"
 
 namespace ib_vector {
 
 /** Creates an index object. This does not put the object in index registry
 or perform any training or building steps.
-@param[in]     table      table handle to InnoDB table struct
-@param[in]     index_name name of the index
-@param[in]     index_cfg  validated index configuration. We only add dimensions
+@param[in]     index      exact logical vector index
+@param[in]     index_cfg  validated configuration, including column dimensions
 @param[out]    err_msg    filled with output
 @return pointer to index object or nullptr on failure */
-static std::shared_ptr<VectorIndex> create_index_object(
-    dict_table_t* table,
-    std::string index_name,
-    VectorCfg& index_cfg,
-    std::string& err_msg) {
-  dict_index_t* index = table->first_index();
-  ut_a(index);
+static std::shared_ptr<KMeansIndex> create_index_object(dict_index_t *index,
+                                                        VectorCfg &index_cfg,
+                                                        std::string &err_msg) {
+  ut_a(is_table_index(index));
 
-  const int dim = get_vector_dim(index);
-  index_cfg.set_cfg(Options::VECTOR_DIMENSION, (int)dim);
-
-  auto vector_col_info = get_vector_col_info(index);
-  ut_a(vector_col_info != nullptr);
-  auto base_table = vector_col_info->table_name_;
-  std::shared_ptr<VectorIndex> vector_index = nullptr;
+  auto index_name = index->name();
+  auto base_table = index->table->name.m_name;
+  std::shared_ptr<KMeansIndex> vector_index = nullptr;
   IndexType idx_type = index_cfg[Options::INDEX_TYPE];
   switch (idx_type) {
     case IndexType::TREE_SQ:
-      vector_index = std::shared_ptr<VectorIndex>(
+      vector_index = std::shared_ptr<KMeansIndex>(
           new KMeansIndex(index_name, base_table, std::move(index_cfg)));
       break;
     default:
@@ -66,72 +59,49 @@ static std::shared_ptr<VectorIndex> create_index_object(
 }
 
 bool CreateVectorIndexInfo::validate() const {
-  ut_a(m_alter_info);
   ut_a(m_mysql_table);
   ut_a(m_table);
   ut_a(m_trx);
   ut_a(m_vector_index);
-  ut_a(m_stage);
   ut_a(m_key_num > 0);
 
-  ut_a(ib_vector::table_has_vector_col(m_table));
-  ut_a(ib_vector::dict_table_has_vector_index(m_table));
-  ut_a(ib_vector::dict_table_get_vector_index(m_table) == m_vector_index);
-  ut_a(m_vector_index->type == DICT_VECTOR);
+  ut_a(is_table_index(m_vector_index));
+  ut_a(m_vector_index->table == m_table);
+  ut_a(tab_index_info(m_vector_index) != nullptr);
 
   return true;
 }
 
-static dberr_t get_vector_index_config(enum ha_key_alg alg,
-                                       enum ha_key_sub_alg quantizer,
-                                       enum distance_measure dist_measure,
-                                       uint32_t num_partitions,
-                                       VectorCfg& cfg) {
-  /* Algorithm is always specified. And in version 1 only KMEANS is supported. */
-  if (alg != HA_KEY_ALG_KMEANS) {
-    ib::error() << "Unsupported Vector Index Algorithm: " << alg;
+dberr_t get_vector_index_config(const dict_index_t *index, VectorCfg &cfg) {
+  if (!is_table_index(index) ||
+      index->vector_index->metadata().encoding != Vector_index_encoding::SQ8) {
     return DB_UNSUPPORTED;
   }
-
-  /* Only supported sub_alg is SQ8 in version 1. */
-  switch (quantizer) {
-    case HA_KEY_SUB_ALG_UNSPECIFIED:
-      cfg.set_default(Options::INDEX_TYPE, IndexType::TREE_SQ);
+  cfg.set_cfg(Options::INDEX_TYPE, IndexType::TREE_SQ);
+  cfg.set_cfg(Options::VECTOR_DIMENSION,
+              static_cast<int>(get_vector_dim(index)));
+  switch (index->vector_index->metadata().distance) {
+    case VECTOR_INDEX_DISTANCE_DOT:
+      cfg.set_cfg(Options::DIST_MEASURE, DistMeasure::DOT);
       break;
-    case HA_KEY_SUB_ALG_TREE_SQ:
-      cfg.set_cfg(Options::INDEX_TYPE, IndexType::TREE_SQ);
-      break;
-    default:
-      ib::error() << "Unsupported Vector Index Quantizer: " << quantizer;
-      return DB_UNSUPPORTED;
-  }
-
-  switch (dist_measure) {
-    case DISTANCE_MEASURE_DOT_PRODUCT:
-      cfg.set_cfg(Options::DIST_MEASURE, DistMeasure::DOT_PRODUCT);
-      break;
-    case DISTANCE_MEASURE_L2_SQUARED:
+    case VECTOR_INDEX_DISTANCE_EUCLIDEAN:
       cfg.set_cfg(Options::DIST_MEASURE, DistMeasure::L2_SQUARED);
       break;
-    case DISTANCE_MEASURE_COSINE:
+    case VECTOR_INDEX_DISTANCE_COSINE:
       cfg.set_cfg(Options::DIST_MEASURE, DistMeasure::COSINE);
       break;
-    case DISTANCE_MEASURE_UNSPECIFIED:
     default:
-      ib::error() << "Unsupported Vector Index Distance Measure: "
-                  << dist_measure;
       return DB_UNSUPPORTED;
   }
-
-  /* Zero num_partitions imply that user has not specified the value. */
-  if (num_partitions) {
-    cfg.set_cfg(Options::NUM_PARTITIONS, (int)num_partitions);
+  // Zero means unspecified: retain Google's size-based training heuristics.
+  if (index->vector_index->metadata().lists.value_or(0) != 0) {
+    cfg.set_cfg(Options::NUM_PARTITIONS,
+                static_cast<int>(*index->vector_index->metadata().lists));
   }
-
   return DB_SUCCESS;
 }
 
-dberr_t create_persistent_vector_index(CreateVectorIndexInfo* cr_info) {
+dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
   dberr_t err = DB_SUCCESS;
 
   std::shared_ptr<KMeansIndex> kmeans_index{nullptr};
@@ -143,14 +113,18 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo* cr_info) {
   auto index = cr_info->m_vector_index;
   auto table = cr_info->m_table;
   auto trx = cr_info->m_trx;
+  // This operation owns the training reservation until mark_ready converts it
+  // to loaded-index accounting. Cover failures between the individual stages,
+  // including interruption and persistence failure, not only training errors.
+  auto release_training = create_scope_guard([&] {
+    if (kmeans_index && kmeans_index->training_memory_size() != 0) {
+      index_registry->release_memory(kmeans_index->training_memory_size());
+    }
+  });
 
   /* Step 1: Get a vector config from user provided options */
-  const KEY* key = cr_info->m_alter_info->key_info_buffer + cr_info->m_key_num;
-
   ib::info() << "step 1: get_vector_index_config";
-  err = get_vector_index_config(key->algorithm, key->quantizer,
-                                key->distance_measure, key->m_num_partitions,
-                                cfg);
+  err = get_vector_index_config(index, cfg);
   DBUG_EXECUTE_IF("vector_index_cfg_err", err = DB_UNSUPPORTED;);
   DBUG_EXECUTE_IF("vector_index_cfg_crash", DBUG_SUICIDE(););
 
@@ -167,13 +141,12 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo* cr_info) {
 
   /* Step 2: Create a vector index object */
   ib::info() << "Step 2: Generating vector index object";
-  kmeans_index = std::dynamic_pointer_cast<KMeansIndex>(
-      create_index_object(table, index->name(), cfg, err_msg));
+  kmeans_index = create_index_object(index, cfg, err_msg);
   ut_a(kmeans_index);
   kmeans_index->set_pk_fixed_len(get_pk_fixed_len(table->first_index()));
 
   /* Initialize vector index info and register the index. */
-  vec_info = dict_table_get_vector_index_info(table);
+  vec_info = tab_index_info(index);
   ut_a(vec_info != nullptr);
   ut_a(vec_info->sub_table_id() != 0);
   ut_a(vec_info->index() == nullptr);
@@ -189,7 +162,7 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo* cr_info) {
   /* Step 3: Train the index */
   ib::info() << "Step 3: Training vector index";
   kmeans_index->set_status("Building");
-  err = kmeans_index->collect_training_data(table->first_index(), nullptr);
+  err = kmeans_index->collect_training_data(index, nullptr);
   DBUG_EXECUTE_IF("vector_index_scan_err", err = DB_IO_ERROR;);
   DBUG_EXECUTE_IF("vector_index_scan_crash", DBUG_SUICIDE(););
   if (err != DB_SUCCESS) {
@@ -241,7 +214,8 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo* cr_info) {
   /* Step 5: Mark the index as ready to use. */
   ib::info() << "Step 5: Marking vector index as ready to use";
   vec_info->mark_ready();
-  ut_a(dict_table_vector_index_is_ready(table));
+  release_training.release();
+  ut_a(vec_info->is_ready());
   ib::info() << "Step 5: Complete: Marking vector index as ready to use";
 
   return DB_SUCCESS;
@@ -255,12 +229,12 @@ err_exit:
   return err;
 }
 
-bool validate_sub_table_index_btree(dict_table_t* table, trx_t* trx) {
-  ut_a(table != nullptr);
+bool validate_sub_table_index_btree(dict_index_t *vector_index, trx_t *trx) {
+  ut_a(is_table_index(vector_index));
 
   bool ret = true;
-  dict_index_t* index;
-  auto vec_info = dict_table_get_vector_index_info(table);
+  dict_index_t *index;
+  auto vec_info = tab_index_info(vector_index);
   ut_a(vec_info);
   auto sub_table = vec_info->open_sub_table();
   if (sub_table == nullptr) {
@@ -270,7 +244,7 @@ bool validate_sub_table_index_btree(dict_table_t* table, trx_t* trx) {
 
   for (index = sub_table->first_index(); index != nullptr;
        index = index->next()) {
-    ut_a(!dict_index_is_vector(index));
+    ut_a(!is_table_index(index));
 
     if (index->is_corrupted()) {
       ib::info() << "Check table: corrupted index: " << index->name();
@@ -297,13 +271,12 @@ bool validate_sub_table_index_btree(dict_table_t* table, trx_t* trx) {
   return ret;
 }
 
-dberr_t scan_sub_table_recs(dict_table_t* table, trx_t* trx, size_t max_threads,
-                            bool check_keys,
-                            ulint* n_rows) {
-  ut_a(table != nullptr);
+dberr_t scan_sub_table_recs(dict_index_t *vector_index, trx_t *trx,
+                            size_t max_threads, bool, ulint *n_rows) {
+  ut_a(is_table_index(vector_index));
 
   dberr_t ret = DB_SUCCESS;
-  auto vec_info = dict_table_get_vector_index_info(table);
+  auto vec_info = tab_index_info(vector_index);
   ut_a(vec_info);
   auto sub_table = vec_info->open_sub_table();
   if (sub_table == nullptr) {
@@ -312,7 +285,7 @@ dberr_t scan_sub_table_recs(dict_table_t* table, trx_t* trx, size_t max_threads,
   }
 
   // TODO: To include non-clustered indexes as well.
-  dict_index_t* index = sub_table->first_index();
+  dict_index_t *index = sub_table->first_index();
   ut_a(index != nullptr);
   ut_a(index->is_clustered());
 
@@ -325,7 +298,6 @@ dberr_t scan_sub_table_recs(dict_table_t* table, trx_t* trx, size_t max_threads,
     goto close_sub_table_and_exit;
   }
 
-
   DBUG_EXECUTE_IF(
       "dict_set_sub_table_clust_index_row_scan_corrupted",
       if (index->is_clustered()) {
@@ -333,6 +305,7 @@ dberr_t scan_sub_table_recs(dict_table_t* table, trx_t* trx, size_t max_threads,
         goto close_sub_table_and_exit;
       });
 
+  DBUG_EXECUTE_IF("ib_disable_parallel_read", max_threads = 0;);
   ret = parallel_check_table(trx, index, max_threads, n_rows);
 
   DBUG_EXECUTE_IF("dict_set_sub_table_mismatch_rows_count", *n_rows = 103;);
@@ -349,11 +322,10 @@ close_sub_table_and_exit:
 }
 
 /* Mark a vector index as unusable if needed. */
-void mark_unusable_if_needed(dict_table_t* table, dict_index_t* index) {
-  ut_a(table != nullptr);
-  ut_a(dict_index_is_vector(index));
+void mark_unusable_if_needed(dict_index_t *index) {
+  ut_a(is_table_index(index));
   ut_a(index->is_corrupted());
-  auto vec_info = dict_table_get_vector_index_info(table);
+  auto vec_info = tab_index_info(index);
   ut_a(vec_info);
   vec_info->mark_unusable_if_needed(index);
 }

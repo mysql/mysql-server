@@ -64,6 +64,8 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <time.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <limits>
 #include <memory>
 #include <type_traits>
 
@@ -80,7 +82,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <mysql/service_thd_alloc.h>
 #include <mysql/service_thd_wait.h>
 #include <mysql_com.h>
-#include "sql/auth/sql_acl.h"
+#include <sql_acl.h>
 #include <sql_class.h>
 #include <sql_show.h>
 #include <sql_tablespace.h>
@@ -89,7 +91,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "api0misc.h"
 #include "arch0arch.h"
 #include "arch0page.h"
-#include "sql/auth/auth_acls.h"
+#include "auth_acls.h"
 #include "btr0btr.h"
 #include "btr0cur.h"
 #include "btr0sea.h"
@@ -204,10 +206,12 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "ut0bitset.h"
 #include "ut0mem.h"
 #include "ut0test.h"
-#include "vector0dd.h"
-#include "vector0pk.h"
-#include "vector0vector.h"
 #include "ut0ut.h"
+#include "vector0common.h"
+#include "vector0interface.h"
+#ifdef WITH_IVF_AUX_TABLE
+#include "vector0tab_service.h"
+#endif
 #else
 #include <typelib.h>
 #include "buf0types.h"
@@ -2060,10 +2064,6 @@ ulong thd_parallel_read_threads(THD *thd) {
   return THDVAR(thd, parallel_read_threads);
 }
 
-bool thd_parallel_vector_search_enabled(const THD *thd) {
-  return thd != nullptr && thd->variables.cloudsql_vector_parallel_search;
-}
-
 ulong thd_ddl_buffer_size(THD *thd) { return THDVAR(thd, ddl_buffer_size); }
 
 size_t thd_ddl_threads(THD *thd) noexcept { return THDVAR(thd, ddl_threads); }
@@ -2139,6 +2139,7 @@ int convert_error_code_to_mysql(dberr_t error, uint32_t flags, THD *thd) {
       return (HA_ERR_NULL_IN_SPATIAL);
 
     case DB_ERROR:
+    case DB_VECTOR_INDEX_ERROR:
     default:
       return (HA_ERR_GENERIC); /* unspecified error */
 
@@ -2315,8 +2316,6 @@ int convert_error_code_to_mysql(dberr_t error, uint32_t flags, THD *thd) {
     case DB_IO_NO_PUNCH_HOLE_FS:
     case DB_IO_NO_PUNCH_HOLE_TABLESPACE:
       return HA_ERR_UNSUPPORTED;
-    case DB_VEC_ANN_FAILED:
-      return (HA_ERR_ANN_FAILED);
   }
 }
 
@@ -3185,6 +3184,7 @@ bool trx_is_strict(trx_t *trx) /*!< in: transaction */
 /** Resets some fields of a m_prebuilt struct. The template is used in fast
  retrieval of just those column values MySQL needs in its processing. */
 void ha_innobase::reset_template(void) {
+  m_nn_clustered_template_ready = false;
   ut_ad(m_prebuilt->magic_n == ROW_PREBUILT_ALLOCATED);
   ut_ad(m_prebuilt->magic_n2 == m_prebuilt->magic_n);
 
@@ -5051,11 +5051,6 @@ static int innodb_init_params() {
     srv_buf_pool_size = srv_buf_pool_def_size;
   }
 
-  /* Don't run with cloudsql_vector when InnoDB is started in read_only mode. */
-  if (srv_read_only_mode || srv_force_recovery > 0) {
-    opt_cloudsql_vector = false;
-  }
-
   innodb_buffer_pool_size_init();
 
   innodb_redo_log_capacity_init();
@@ -5510,14 +5505,17 @@ static int innodb_init(void *p) {
                          HTON_SUPPORTS_TABLE_ENCRYPTION |
                          HTON_SUPPORTS_GENERATED_INVISIBLE_PK |
                          HTON_SUPPORTS_BULK_LOAD | HTON_SUPPORTS_SQL_FK;
-  // TODO(WL9440): to be enabled when distance scan is implemented in innodb.
-  //| HTON_SUPPORTS_DISTANCE_SCAN;
 
   innobase_hton->replace_native_transaction_in_thd = innodb_replace_trx_in_thd;
   innobase_hton->file_extensions = ha_innobase_exts;
   innobase_hton->data = &innodb_api_cb;
 
   innobase_hton->ddse_dict_init = innobase_ddse_dict_init;
+
+  innobase_hton->validate_vector_index_metadata = [](const dd::Index &index,
+                                                     const KEY *key) {
+    return !innobase_vector_validate_key_options(index, key);
+  };
 
   innobase_hton->dict_register_dd_table_id = innobase_dict_register_dd_table_id;
 
@@ -6656,6 +6654,94 @@ handler::Table_flags ha_innobase::table_flags() const {
   return (flags | HA_BINLOG_STMT_CAPABLE);
 }
 
+bool ha_innobase::is_index_algorithm_supported(ha_key_alg key_alg) const {
+  // FULLTEXT/SPATIAL support is reported through ha_table_flags(). Resolve
+  // vector algorithms through the registry so disabled backends are rejected.
+  assert(key_alg != HA_KEY_ALG_FULLTEXT && key_alg != HA_KEY_ALG_RTREE);
+  if (key_alg == HA_KEY_ALG_BTREE) {
+    return true;
+  }
+  KEY key;
+  key.flags = HA_VECTOR;
+  key.algorithm = key_alg;
+  return innobase_vector_resolve_backend(&key) != nullptr;
+}
+
+bool ha_innobase::validate_vector_index_options(
+    THD *thd, const KEY_CREATE_INFO &create_info, KEY *key_info) const {
+  return innobase_vector_validate_index_options(thd, create_info, key_info);
+}
+
+bool ha_innobase::vector_index_scan_is_supported(uint keynr) {
+  const auto isolation = thd_tx_isolation(ha_thd());
+  if (srv_read_only_mode || srv_force_recovery > 0 || m_prebuilt == nullptr ||
+      m_prebuilt->table->is_temporary() ||
+      thd_sql_command(ha_thd()) != SQLCOM_SELECT ||
+      (isolation != ISO_READ_COMMITTED && isolation != ISO_REPEATABLE_READ) ||
+      m_prebuilt->select_lock_type != LOCK_NONE) {
+    return false;
+  }
+  /* Planning may precede external_lock strengthening FOR UPDATE to LOCK_X.
+  Inspect the statement descriptor as well as the engine read mode. */
+  if (table->pos_in_table_list == nullptr) {
+    return false;
+  }
+  const auto lock_type = table->pos_in_table_list->lock_descriptor().type;
+  if (lock_type != TL_READ_DEFAULT && lock_type != TL_READ &&
+      lock_type != TL_READ_HIGH_PRIORITY) {
+    return false;
+  }
+  if (keynr >= table->s->keys) {
+    return false;
+  }
+  const dict_index_t *index = innobase_get_index(keynr);
+  // A pinned snapshot can predate ADD INDEX without ever having opened this
+  // table. Its C=0 baseline cannot answer that historical read. Reject the
+  // candidate before FORCE INDEX suppresses the clustered fallback. Do not
+  // create a snapshot merely for EXPLAIN; prepare_nn_scan pins/rechecks it
+  // before reading any posting, and the table's MDL protects this definition.
+  return index != nullptr && index->is_vector() && index->vector_index &&
+         index->is_usable(m_prebuilt->trx);
+}
+
+void ha_innobase::column_bitmaps_signal() {
+  handler::column_bitmaps_signal();
+  m_nn_clustered_template_ready = false;
+}
+
+void ha_innobase::configure_vector_scan(ha_rows nrows,
+                                        bool might_ask_for_more) {
+  const auto &variables = ha_thd()->variables;
+  m_nn_options = {};
+  ut_ad(nrows > 0 && nrows != HA_POS_ERROR);
+  m_nn_options.limit = nrows;
+  m_nn_options.post_filter = might_ask_for_more;
+  m_nn_options.tuning = {
+      std::min(variables.vector_search_probes,
+               max_system_variables.vector_search_probes),
+      max_system_variables.vector_search_probes,
+      std::min(variables.vector_search_max_expansion_postings,
+               max_system_variables.vector_search_max_expansion_postings),
+      std::min(variables.vector_search_max_neighbors,
+               max_system_variables.vector_search_max_neighbors),
+      variables.vector_search_parallel,
+      static_cast<uint32_t>(thd_parallel_read_threads(ha_thd()))};
+}
+
+handler::Distance_scan_cost ha_innobase::distance_scan_cost(uint keynr,
+                                                            ha_rows limit,
+                                                            double rows) {
+  const auto fallback = handler::distance_scan_cost(keynr, limit, rows);
+  const dict_index_t *index = innobase_get_index(keynr);
+  if (index == nullptr || !index->is_vector() || !index->vector_index) {
+    return fallback;
+  }
+  const auto estimate = index->vector_index->estimate_scan_cost(
+      limit,
+      {fallback.startup_cost, fallback.total_cost, fallback.output_rows});
+  return {estimate.startup_cost, estimate.total_cost, estimate.output_rows};
+}
+
 /** Returns the table type (storage engine name).
  @return table type */
 
@@ -6667,6 +6753,11 @@ const char *ha_innobase::table_type() const { return (innobase_hton_name); }
 ulong ha_innobase::index_flags(uint key, uint, bool) const {
   if (table_share->key_info[key].algorithm == HA_KEY_ALG_FULLTEXT) {
     return (0);
+  }
+
+  if (table_share->key_info[key].flags & HA_VECTOR) {
+    /* Vector indexes support nearest-neighbor iteration only. */
+    return HA_READ_NEXT | HA_KEY_SCAN_NOT_ROR;
   }
 
   ulong flags = HA_READ_NEXT | HA_READ_PREV | HA_READ_ORDER | HA_READ_RANGE |
@@ -7935,8 +8026,7 @@ int ha_innobase::open(const char *name, int, uint open_flags,
   }
 #endif /* UNIV_DEBUG */
 
-  if (m_prebuilt->table->is_fts_aux() ||
-      m_prebuilt->table->is_vector_sub_table) {
+  if (m_prebuilt->table->is_fts_aux()) {
     dict_table_close(m_prebuilt->table, false, false);
   }
 
@@ -8856,6 +8946,11 @@ retrieval of just those column values MySQL needs in its processing.
 @param[in] whole_row true if access is needed to a whole row, false if accessing
 individual fields is enough */
 void ha_innobase::build_template(bool whole_row) {
+  DBUG_EXECUTE_IF("vector_assert_no_redundant_template_build", {
+    ut_a(!m_nn_scan_active || !m_nn_clustered_template_ready);
+  });
+  // Any unrelated template construction replaces the cached ANN lookup layout.
+  m_nn_clustered_template_ready = false;
   dict_index_t *index;
   dict_index_t *clust_index;
   ulint n_fields;
@@ -10488,6 +10583,369 @@ void ha_innobase::try_semi_consistent_read(bool yes) {
   }
 }
 
+void ha_innobase::clear_nn_scan_state() {
+  // Release nodes and buckets at scan end, including error and reinit paths.
+  decltype(m_nn_seen_own_keys){m_nn_seen_own_keys.get_allocator()}.swap(
+      m_nn_seen_own_keys);
+  m_nn_clustered_template_ready = false;
+  innobase_vector_end_scan(&m_nn_cursor);
+  m_nn_key_heap.reset();
+  m_nn_key = nullptr;
+  m_nn_query_index = MAX_KEY;
+  m_nn_scan_active = false;
+}
+
+/** Use the same storage diagnostic for initial and continued vector batches. */
+static int innobase_vector_scan_error(trx_t *trx, const dict_index_t &index) {
+  const std::string message =
+      std::string("Vector index '") + index.name() +
+      "' scan failed: could not read or validate index storage";
+  trx_set_detailed_error(trx, message.c_str());
+  return HA_ERR_GENERIC;
+}
+
+int ha_innobase::read_next_nn_candidate(
+    uchar *buf) /*!< in/out: buffer for the row */
+    try {
+  if (!m_nn_scan_active) {
+    return HA_ERR_END_OF_FILE;
+  }
+
+  const uint current_keynr = m_nn_query_index;
+  dict_index_t *vector_index = innobase_get_index(current_keynr);
+
+  dtuple_t *clustered_ref = m_nn_key;
+  double score = 0.0;
+  innobase_vector_scan_result result;
+  while ((result = innobase_vector_next_candidate(&m_nn_cursor, clustered_ref,
+                                                  &score)) ==
+         innobase_vector_scan_result::READY) {
+    /* The backend score guides candidate selection. SQL evaluates the actual
+    distance from the returned clustered vector and applies final sorting. */
+    (void)score;
+
+    // Test the outer contract with a forged, cursor-owned reference. Stored
+    // pages remain intact; the hooks do not depend on a backend representation.
+    DBUG_EXECUTE_IF("vector_scan_alter_pk_case", {
+      auto *field = dtuple_get_nth_field(clustered_ref, 0);
+      if (dfield_get_len(field)) {
+        *static_cast<byte *>(dfield_get_data(field)) ^= 0x20;
+      }
+    });
+    DBUG_EXECUTE_IF("vector_scan_next_pk", {
+      auto *field = dtuple_get_nth_field(clustered_ref, 0);
+      if (dfield_get_len(field)) {
+        ++*static_cast<byte *>(dfield_get_data(field));
+      }
+    });
+
+    /* ANN visibility: a visible posting does not prove a visible base row.
+
+    The vector engine filters postings using the MVCC information available to
+    it, but its answer is still a proposal. In particular, an InnoDB consistent
+    read must see both its snapshot and the effects of its owning transaction.
+    Those two rules can disagree about postings stored in different places:
+
+      1. Reader R opens a read view in which row p and posting P_old exist.
+      2. Writer W changes p's vector and commits. The change creates P_new,
+         possibly in another centroid list, and retires P_old. R can still
+         see P_old because W's changes are newer than R's read view.
+      3. R performs a current-read DELETE of p, or changes p's primary key.
+         This acts on the current base row and its current posting P_new.
+         It need not update P_old's historical deletion information to say
+         that R itself has now hidden the old base-row identity.
+
+    Looking only at P_old, the engine can therefore still propose the old PK.
+    Returning that row would be wrong: our own DELETE or PK change takes
+    precedence over the snapshot. The clustered lookup below is authoritative
+    and can discover that no version of the proposed row is visible anymore.
+    In that case, skip this proposal and ask the engine for another one.
+
+    Do not remove this lookup merely because an engine already implements
+    posting-level visibility. We need the visible clustered row anyway: SQL
+    must evaluate WHERE/join expressions and rescore the result using the real
+    visible vector, not the engine's historical or quantized posting. Use that
+    same lookup to enforce base-row visibility, including the reader's own
+    writes. Ordinary missing-row results mean rejection; actual read errors
+    must still propagate rather than silently turning into fewer results. */
+    DBUG_EXECUTE_IF("vector_assert_no_pk_fetch", ut_error;);
+    DEBUG_SYNC_C("innodb_vector_before_clustered_lookup");
+
+    /* The backend exposes a borrowed typed clustered key. Its bytes remain
+    valid throughout lookup (including retries) and exact-key validation. */
+    // Build the clustered-row layout on the first actual lookup, not for an
+    // empty scan. Later proposals use the same SQL projection. Retain the
+    // ordinary index-usability checks on every switch. The typed PK proposal
+    // below supplies search_tuple; an empty stop tuple needs no type
+    // conversion.
+    int error = change_active_index(MAX_KEY, !m_nn_clustered_template_ready);
+    if (error != 0) {
+      clear_nn_scan_state();
+      return error;
+    }
+    m_nn_clustered_template_ready = true;
+
+    trx_id_t visible_trx_id = 0;
+    const trx_id_t own_id = m_prebuilt->trx->id;
+    {
+      dtuple_t *saved_search_tuple = m_prebuilt->search_tuple;
+      const auto restore_tuple = create_scope_guard(
+          [&] { m_prebuilt->search_tuple = saved_search_tuple; });
+      m_prebuilt->search_tuple = clustered_ref;
+      dtuple_set_n_fields(m_prebuilt->m_stop_tuple, 0);
+      error = index_read_innodb_tuple(buf, HA_READ_KEY_EXACT,
+                                      own_id != 0 ? &visible_trx_id : nullptr);
+    }
+    /* ANN candidate identity: why compare bytes after a successful PK lookup?
+
+    The clustered lookup obeys the PK's collation. For a case-insensitive PK,
+    a proposal carrying "a" may find a visible row whose actual PK is "A".
+    This extra check asks a stronger question: does the visible row have the
+    exact indexed PK bytes carried by this particular posting reference?
+
+    This is not required merely to establish visibility or to avoid duplicate
+    SQL rows. Accepting the collation-equal visible row would not, by itself,
+    violate those properties. This is approximate search: a proposal need not
+    identify an exact nearest neighbour, and SQL rescores the visible vector.
+
+    Deduplication below uses the visible base row's canonical PK bytes, not
+    the spelling in a historical posting. Several collation-equal references
+    therefore identify the same visible row, even if their bytes differ.
+
+    We retain the check as conservative rejection of a stale reference. The
+    posting may have been produced when the key had a different spelling and
+    the vector had a different value. Its stored-code score might make it seem
+    much closer than the vector actually visible to this query. Rejecting that
+    mismatched reference can leave room in the Server's limited survivor set
+    for another candidate, rather than letting the old score spend a result
+    slot on a different visible version than the posting intended to describe.
+
+    This is a possible candidate-quality/recall benefit, NOT a guarantee of
+    improved recall. The engine may already have discarded other candidates
+    from its private heap; this check cannot recover them. A matching PK also
+    does not prove that the posting encodes the visible vector: we do not
+    re-encode that vector and compare it with the posting here. Final scoring
+    must still use the visible base vector. Treat removal of this check as a
+    deliberate change of the posting-reference contract, not as removal of
+    the visibility check or of the duplicate gate described below. */
+    const bool reference_matches =
+        error == 0 &&
+        innobase_vector_row_matches_reference(
+            table, m_prebuilt->index, buf,
+            m_prebuilt->clust_index_was_generated ? m_prebuilt->row_id
+                                                  : nullptr,
+            clustered_ref);
+
+    // Restore logical and physical vector selection for handler dispatch,
+    // generated-column processing and reexecution. The bound vector cursor
+    // supplies typed PK proposals without reading mysql_template, so rebuilding
+    // a vector template here would only destroy the reusable PK layout.
+    int restore_error = change_active_index(current_keynr, false);
+    if (restore_error != 0) {
+      clear_nn_scan_state();
+      return restore_error;
+    }
+
+    /* ANN own-write duplicates.
+
+    Posting MVCC selects a snapshot, but must also see its owner's writes.
+    Suppose R sees an old posting, W replaces it and commits after R's snapshot,
+    then R updates the current row. R may now see both the old snapshot posting
+    and its own new posting. They can be in different IVF_AUX_TABLE centroid
+    lists. Both clustered lookups find the SAME own-written visible row.
+    Repeated proposals are not SQL join fanout: returning that row twice would
+    make the join process it twice.
+
+    Without an own-written base version, the supported consistent-read modes
+    have only the snapshot's posting history. Thus only rows whose VISIBLE
+    clustered DB_TRX_ID is our own need a seen-key set. An unrelated own update
+    may qualify without producing duplicates; this conservative test is fine.
+    The optional lookup output refers to the reconstructed version, never an
+    invisible current record. A transaction with ID zero needs no set at all.
+
+    Remember own-written keys before offering them to Server. Later WHERE or
+    join rejection does not remove them. To bound memory independently of SQL
+    LIMIT and the transaction's undo count, at tuning.max_neighbors keys we
+    reject ALL further own-written proposals, including previously seen ones.
+    Ordinary snapshot rows still pass. This intentionally trades recall for
+    bounded storage: selective predicates can return fewer rows, even zero,
+    after rejected own-written candidates fill the set. ANN permits omission,
+    but never repeated visits to the same base row. Allocation errors still
+    propagate; an unremembered own-written row must never be returned.
+
+    The set belongs to this scan execution, not the transaction or table.
+    One returned row may produce any number of legitimate joined SQL rows;
+    no notification from Server is needed to suppress a later base-row visit.
+    Backends must not repeat snapshot-only rows under this contract. */
+    if (error == 0 && reference_matches) {
+      if (own_id != 0 && visible_trx_id == own_id) {
+        if (m_nn_seen_own_keys.size() >= m_nn_options.tuning.max_neighbors) {
+          continue;
+        }
+        // position() uses the returned row's PK spelling (or hidden row ID).
+        // Never use the engine proposal as a binary deduplication key.
+        position(buf);
+        DBUG_EXECUTE_IF("vector_candidate_key_alloc_fail", {
+          if (!m_nn_seen_own_keys.empty()) {
+            throw std::bad_alloc();
+          }
+        });
+        NnKey key(reinterpret_cast<const char *>(ref), ref_length,
+                  ut::allocator<char>(mem_key_vector_own_keys));
+        DBUG_EXECUTE_IF("vector_candidate_accept_alloc_fail", {
+          if (!m_nn_seen_own_keys.empty()) {
+            throw std::bad_alloc();
+          }
+        });
+        if (!m_nn_seen_own_keys.insert(std::move(key)).second) {
+          continue;
+        }
+      }
+      return 0;
+    }
+
+    /* Missing or changed keys are ordinary proposal rejection. All other
+    clustered-read failures must propagate rather than become exhaustion. */
+    if (error != 0 && error != HA_ERR_KEY_NOT_FOUND &&
+        error != HA_ERR_END_OF_FILE) {
+      clear_nn_scan_state();
+      return error;
+    }
+  }
+
+  clear_nn_scan_state();
+  if (ha_thd()->killed) {
+    return HA_ERR_QUERY_INTERRUPTED;
+  }
+  return result == innobase_vector_scan_result::ERROR
+             ? innobase_vector_scan_error(m_prebuilt->trx, *vector_index)
+             : HA_ERR_END_OF_FILE;
+} catch (const std::bad_alloc &) {
+  if (m_nn_query_index != MAX_KEY) {
+    change_active_index(m_nn_query_index, !m_nn_clustered_template_ready);
+  }
+  clear_nn_scan_state();
+  return HA_ERR_OUT_OF_MEM;
+}
+
+/** Initialize a vector scan and fetch its first visible clustered row.
+Consistent reads establish their read view before collecting postings, including
+when the backend returns no candidates. Locking reads retain the normal
+clustered-row locking path and do not acquire a consistent-read view here.
+@param[out] buf      Buffer receiving the first matching MySQL row.
+@param[in]  key_ptr  Serialized query-vector coordinates.
+@param[in]  key_len  Query-vector size in bytes.
+@return zero on success, HA_ERR_KEY_NOT_FOUND if no visible row matches, or
+        another handler error on invalid metadata or a failed scan. */
+int ha_innobase::prepare_nn_scan(uchar *buf, const uchar *key_ptr,
+                                 uint key_len) {
+  clear_nn_scan_state();
+
+  /* Invalid scan input or dictionary metadata is not an empty index. */
+  if (key_ptr == nullptr || key_len == 0 || active_index >= table->s->keys) {
+    return HA_ERR_TABLE_DEF_CHANGED;
+  }
+
+  KEY *key_info = table->key_info + active_index;
+  if (key_info->user_defined_key_parts != 1) {
+    return HA_ERR_TABLE_DEF_CHANGED;
+  }
+
+  Field *field = key_info->key_part[0].field;
+  if (field == nullptr || field->real_type() != MYSQL_TYPE_VECTOR) {
+    return HA_ERR_TABLE_DEF_CHANGED;
+  }
+
+  auto *vector_field = static_cast<Field_vector *>(field);
+  if (vector_field->key_length() != key_len ||
+      key_len % Field_vector::precision != 0) {
+    return HA_ERR_TABLE_DEF_CHANGED;
+  }
+
+  /* Reference verification needs the full PK even when it is not projected.
+  SQL distance expressions and predicates request the vector through the normal
+  read set; the handler does not fetch it for codec-specific verification. */
+  if (table_share->primary_key < MAX_KEY) {
+    table->mark_columns_used_by_index_no_reset(table_share->primary_key,
+                                               table->read_set);
+  }
+
+  dict_index_t *index = m_prebuilt->index;
+  if (index == nullptr || !index->is_vector()) {
+    return HA_ERR_TABLE_DEF_CHANGED;
+  }
+
+  if (!m_prebuilt->table->is_intrinsic()) {
+    trx_t *trx = m_prebuilt->trx;
+    if (TrxInInnoDB::is_aborted(trx)) {
+      innobase_rollback(ht, m_user_thd, false);
+      return convert_error_code_to_mysql(DB_FORCED_ABORT, 0, m_user_thd);
+    }
+
+    /* The vector scan can finish without entering row_search_mvcc(). Start
+    the transaction and pin its snapshot before inspecting any postings, so
+    even an empty first read establishes the REPEATABLE READ view. The normal
+    statement cleanup closes READ COMMITTED views between statements. */
+    trx_start_if_not_started(trx, false, UT_LOCATION_HERE);
+    if (m_prebuilt->select_lock_type == LOCK_NONE && !srv_read_only_mode) {
+      trx_assign_read_view(trx);
+    }
+
+    /* Leave sql_stat_start unchanged: the first clustered fetch still needs
+    its normal statement setup, including intention locks for locking reads.
+    Assigning an already-active read view there preserves this snapshot. */
+  }
+
+  DEBUG_SYNC_C("innodb_vector_before_candidate_collection");
+  trx_t *scan_trx = m_prebuilt->trx;
+  const Read_view_interface *posting_view = nullptr;
+  if (m_prebuilt->select_lock_type == LOCK_NONE &&
+      !m_prebuilt->table->is_temporary() &&
+      (scan_trx->isolation_level == TRX_ISO_READ_COMMITTED ||
+       scan_trx->isolation_level == TRX_ISO_REPEATABLE_READ) &&
+      trx_sys->mvcc->is_view_open(scan_trx->read_view)) {
+    /* Index initialization may have happened before this statement acquired
+    its first read view. Recheck the build horizon now: baseline postings do
+    not contain the older history required by an ineligible snapshot. */
+    if (!index->is_usable(scan_trx)) {
+      return HA_ERR_TABLE_DEF_CHANGED;
+    }
+    posting_view = scan_trx->read_view;
+  }
+  // Table membership survives partial rollback; undo_no also counts changes
+  // to other tables and auxiliary indexes, so this intentionally overestimates.
+  m_nn_options.own_row_changes_upper_bound =
+      scan_trx->mod_tables.count(index->table) ? scan_trx->undo_no : 0;
+  if (!innobase_vector_begin_scan(m_prebuilt->table, index, key_ptr, key_len,
+                                  m_nn_options, &m_nn_cursor, posting_view,
+                                  scan_trx)) {
+    if (ha_thd()->killed) {
+      clear_nn_scan_state();
+      return HA_ERR_QUERY_INTERRUPTED;
+    }
+    /* A failed read/validation must reach SQL as an engine error. Only a
+    successful scan with no visible candidates may report "not found". */
+    clear_nn_scan_state();
+    return innobase_vector_scan_error(m_prebuilt->trx, *index);
+  }
+  DEBUG_SYNC_C("innodb_vector_after_candidate_collection");
+  // Successful common initialization installs a source even for an empty scan.
+  ut_ad(m_nn_cursor.source != nullptr);
+
+  // Allocate only descriptors, once per scan. Field payloads are borrowed
+  // from the backend until the next advance or clear_nn_scan_state().
+  auto *clustered = m_prebuilt->table->first_index();
+  const auto fields = dict_index_get_n_unique_in_tree(clustered);
+  m_nn_key_heap.reset(mem_heap_create(256, UT_LOCATION_HERE));
+  m_nn_key = dtuple_create(m_nn_key_heap.get(), fields);
+  dict_index_copy_types(m_nn_key, clustered, fields);
+  m_nn_scan_active = true;
+  m_nn_query_index = active_index;
+
+  const int error = read_next_nn_candidate(buf);
+  return (error == HA_ERR_END_OF_FILE) ? HA_ERR_KEY_NOT_FOUND : error;
+}
+
 /** Initializes a handle to use an index.
  @return 0 or error number */
 int ha_innobase::index_init(uint keynr, /*!< in: key (index) number */
@@ -10497,6 +10955,9 @@ int ha_innobase::index_init(uint keynr, /*!< in: key (index) number */
 {
   DBUG_TRACE;
 
+  if (m_nn_scan_active) {
+    clear_nn_scan_state();
+  }
   return change_active_index(keynr);
 }
 
@@ -10515,6 +10976,10 @@ int ha_innobase::index_end(void) {
   in_range_check_pushed_down = false;
 
   m_ds_mrr.dsmrr_close();
+  if (m_nn_scan_active) {
+    DEBUG_SYNC_C("innodb_vector_before_scan_end");
+    clear_nn_scan_state();
+  }
 
   return 0;
 }
@@ -10609,6 +11074,29 @@ start of a new SQL statement. Since the query id can theoretically
 overwrap, we use this test only as a secondary way of determining the
 start of a new SQL statement. */
 
+/** Translate key-part selection into the key length expected by index_read().
+Vector distance queries carry raw coordinate bytes, including when the column
+is nullable; their query key has no SQL NULL marker or length prefix.
+@param[out] buf          Buffer receiving the matching row.
+@param[in]  key          Search key or serialized query vector.
+@param[in]  keypart_map  Selected key parts.
+@param[in]  find_flag    Search mode.
+@return zero on success, or a handler error code.
+*/
+int ha_innobase::index_read_map(uchar *buf, const uchar *key,
+                                key_part_map keypart_map,
+                                ha_rkey_function find_flag) {
+  if (find_flag == HA_READ_NEAREST_NEIGHBOR && active_index < table->s->keys &&
+      (table->key_info[active_index].flags & HA_VECTOR)) {
+    const KEY &vector_key = table->key_info[active_index];
+    if (keypart_map != 1 || vector_key.user_defined_key_parts != 1) {
+      return HA_ERR_WRONG_COMMAND;
+    }
+    return index_read(buf, key, vector_key.key_part[0].length, find_flag);
+  }
+  return handler::index_read_map(buf, key, keypart_map, find_flag);
+}
+
 /** Positions an index cursor to the index specified in the handle. Fetches the
  row if any.
  @return 0, HA_ERR_KEY_NOT_FOUND, or error number */
@@ -10650,6 +11138,17 @@ int ha_innobase::index_read(
 
   if (index->type & DICT_FTS) {
     return HA_ERR_KEY_NOT_FOUND;
+  }
+
+  if (find_flag == HA_READ_NEAREST_NEIGHBOR) {
+    if (!index->is_vector()) {
+      return HA_ERR_KEY_NOT_FOUND;
+    }
+    return prepare_nn_scan(buf, key_ptr, key_len);
+  }
+
+  if (index->is_vector()) {
+    return HA_ERR_WRONG_COMMAND;
   }
 
   /* For R-Tree index, we will always place the page lock to
@@ -10698,7 +11197,6 @@ int ha_innobase::index_read(
   }
 
   ut_ad(m_prebuilt->m_mysql_handler == this);
-  m_prebuilt->m_stop_tuple_found = false;
   if (end_range != nullptr) {
     row_sel_convert_mysql_key_to_innobase(
         m_prebuilt->m_stop_tuple, m_prebuilt->srch_key_val2,
@@ -10706,6 +11204,38 @@ int ha_innobase::index_read(
   } else {
     dtuple_set_n_fields(m_prebuilt->m_stop_tuple, 0);
   }
+
+  return index_read_innodb_tuple(buf, find_flag);
+}
+
+/** Search the active InnoDB index with an already-populated search tuple.
+
+This is the common lower half of index_read(). Normal handler reads first
+convert a MySQL key into m_prebuilt->search_tuple; vector candidate reads
+decode their native clustered reference directly into that tuple.
+
+@param[out] buf        MySQL row buffer receiving the matching row.
+@param[in]  find_flag  Handler search mode to execute.
+@param[out] visible_trx_id  Optional transaction ID of the returned visible
+                           version; valid only on success. The declaration
+                           documents the supported lookup restrictions.
+@return zero on success, HA_ERR_KEY_NOT_FOUND when no row matches, or another
+        handler error code.
+*/
+int ha_innobase::index_read_innodb_tuple(uchar *buf, ha_rkey_function find_flag,
+                                         trx_id_t *visible_trx_id) {
+  if (visible_trx_id != nullptr) {
+    ut_ad(find_flag == HA_READ_KEY_EXACT);
+    ut_ad(m_prebuilt->index->is_clustered());
+    ut_ad(dtuple_get_n_fields(m_prebuilt->search_tuple) ==
+          dict_index_get_n_unique(m_prebuilt->index));
+    ut_ad(!m_prebuilt->table->is_intrinsic());
+    ut_ad(m_prebuilt->select_lock_type == LOCK_NONE);
+    ut_ad(trx_sys->mvcc->is_view_open(m_prebuilt->trx->read_view));
+    ut_ad(!m_prebuilt->used_in_HANDLER && !m_prebuilt->innodb_api);
+    ut_ad(!m_prebuilt->idx_cond);
+  }
+  m_prebuilt->m_stop_tuple_found = false;
 
   page_cur_mode_t mode = convert_search_mode_to_innobase(find_flag);
 
@@ -10739,7 +11269,8 @@ int ha_innobase::index_read(
 
       m_prebuilt->ins_sel_stmt = thd_is_ins_sel_stmt(m_user_thd);
 
-      ret = row_search_mvcc(buf, mode, m_prebuilt, match_mode, 0);
+      ret =
+          row_search_mvcc(buf, mode, m_prebuilt, match_mode, 0, visible_trx_id);
 
     } else {
       m_prebuilt->session = thd_to_innodb_session(m_user_thd);
@@ -10861,13 +11392,19 @@ dict_index_t *ha_innobase::innobase_get_index(
 }
 
 /** Changes the active index of a handle.
- @return 0 or error code */
-int ha_innobase::change_active_index(
-    uint keynr) /*!< in: use this index; MAX_KEY means always clustered
-                index, even if it was internally generated by
-                InnoDB */
-{
+@param[in] keynr Index to select; MAX_KEY selects the clustered index, including
+an internally generated one.
+@param[in] prepare_row_access Initialize search-tuple types and the row
+template. Only ANN may retain its clustered lookup layout while selecting its
+producer; its row fetch uses a separately typed PK proposal and no stop key.
+@return 0 or error code */
+int ha_innobase::change_active_index(uint keynr, bool prepare_row_access) {
   DBUG_TRACE;
+
+  ut_ad(prepare_row_access ||
+        (m_nn_scan_active &&
+         (keynr == m_nn_query_index ||
+          (keynr == MAX_KEY && m_nn_clustered_template_ready))));
 
   ut_ad(m_user_thd == ha_thd());
   ut_a(m_prebuilt->trx == thd_to_trx(m_user_thd));
@@ -10939,7 +11476,9 @@ int ha_innobase::change_active_index(
       m_prebuilt->fts_doc_id_in_read_set = true;
     }
   } else {
-    m_prebuilt->init_search_tuples_types();
+    if (prepare_row_access) {
+      m_prebuilt->init_search_tuples_types();
+    }
 
     /* If it's FTS query and FTS_DOC_ID exists FTS_DOC_ID field is
     always added to read_set. */
@@ -10954,7 +11493,9 @@ int ha_innobase::change_active_index(
   the flag ROW_MYSQL_WHOLE_ROW below, but that caused unnecessary
   copying. Starting from MySQL-4.1 we use a more efficient flag here. */
 
-  build_template(false);
+  if (prepare_row_access) {
+    build_template(false);
+  }
 
   return 0;
 }
@@ -10971,6 +11512,10 @@ int ha_innobase::general_fetch(
                      ROW_SEL_EXACT_PREFIX */
 {
   DBUG_TRACE;
+
+  if (m_prebuilt->index->is_vector()) {
+    return HA_ERR_WRONG_COMMAND;
+  }
 
   const trx_t *trx = m_prebuilt->trx;
 
@@ -11052,6 +11597,10 @@ int ha_innobase::index_next(uchar *buf) /*!< in/out: buffer for next row in
 {
   ha_statistic_increment(&System_status_var::ha_read_next_count);
 
+  if (m_nn_scan_active) {
+    return read_next_nn_candidate(buf);
+  }
+
   return (general_fetch(buf, ROW_SEL_NEXT, 0));
 }
 
@@ -11063,6 +11612,10 @@ int ha_innobase::index_next_same(uchar *buf, /*!< in/out: buffer for the row */
                                  uint)          /*!< in: key value length */
 {
   ha_statistic_increment(&System_status_var::ha_read_next_count);
+
+  if (m_nn_scan_active) {
+    return read_next_nn_candidate(buf);
+  }
 
   return (general_fetch(buf, ROW_SEL_NEXT, m_last_match_mode));
 }
@@ -11671,157 +12224,6 @@ void ha_innobase::ft_end() {
   rnd_end();
 }
 
-/** Perform ANN query based on the vector index on the target table
-@param[in]      query   the query vector
-@param[in]      search_options ANN search options
-@param[in,out]  results the container holding the list of nearest neighbors
-@return <beats_me> */
-int ha_innobase::cloudsql_vector_ann_search(std::vector<float> &&query,
-                                            VectorSearchOptions search_options,
-                                            VectorSearchResults *results) {
-  if (!opt_cloudsql_vector) {
-    return HA_ERR_ANN_FAILED;
-  }
-
-  /* Sanity checks */
-  ut_a(table && m_prebuilt && m_prebuilt->table && m_prebuilt->trx);
-
-  THD* thd = ha_thd();
-  ut_ad(thd);
-
-  /* We should be in a SELECT */
-  ut_ad(thd_sql_command(thd) == SQLCOM_SELECT);
-
-  /* A non locking SELECT */
-  ut_ad(m_prebuilt->select_lock_type == LOCK_NONE);
-
-  /* The trx is sane */
-  ut_a(m_prebuilt->trx == thd_to_trx(thd));
-
-  auto base_table = m_prebuilt->table;
-  ut_ad(ib_vector::dict_table_has_vector_index(base_table));
-  auto vec_info = ib_vector::dict_table_get_vector_index_info(base_table);
-
-  bool first_stream_query = false;
-  bool sub_table_index_needed = true;
-  if (search_options.stream_id != 0) {
-    auto vector_index = vec_info->index();
-    if (vector_index->has_cached_query(search_options.stream_id)) {
-      sub_table_index_needed = false;
-    } else {
-      first_stream_query = true;
-      MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_QUERIES);
-    }
-  } else {
-    MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_QUERIES);
-  }
-
-  auto vector_index = vec_info->index();
-  ut_ad(vector_index);
-
-  dict_index_t* sub_table_index = nullptr;
-
-  dict_table_t* st_handle = nullptr;
-  if (sub_table_index_needed) {
-    st_handle = vec_info->load_index_and_open_sub_table(base_table);
-    if (st_handle == nullptr) {
-      MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_QUERIES_FAILED);
-      return HA_ERR_ANN_FAILED;
-    }
-    if ((size_t)vector_index->dims() != query.size()) {
-      my_error(ER_VECTOR_QUERY_DIMENSION_MISMATCH, MYF(0), query.size(),
-              vector_index->dims());
-      MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_QUERIES_FAILED);
-      vec_info->release_index_lock();
-      vec_info->close_sub_table(st_handle);
-      return HA_ERR_ANN_FAILED;
-    }
-
-    // Get the clustered index of sub_table for ANN search
-    sub_table_index = st_handle->first_index();
-    ut_a(sub_table_index);
-
-    /* To be safe start the transaction if it is not already active */
-    trx_start_if_not_started(m_prebuilt->trx, false, UT_LOCATION_HERE);
-
-    /* We need MVCC to do ANN search */
-    trx_assign_read_view(m_prebuilt->trx);
-  }
-
-  std::vector<std::pair<std::string, float>> ann_results;
-  auto kmeans_err =
-      vector_index->get_neighbors(std::move(query), ann_results, search_options,
-                                  sub_table_index, m_prebuilt->trx);
-
-  // do the clean up when it is not a stream query
-  // the caller of a stream query will do the clean up separately
-  if (search_options.stream_id == 0) {
-    cloudsql_vector_ann_cleanup(search_options.stream_id, st_handle);
-  }
-
-  if (kmeans_err == ib_vector::SUCCESS) {
-    if (!ann_results.empty()) {
-      auto base_table_index = base_table->first_index();
-      ut_ad(base_table_index);
-      ib_vector::convert_search_results_to_mysql_format(
-          base_table_index, ann_results, results, false);
-    } else {
-      ut_ad(search_options.stream_id);
-    }
-
-    if (!search_options.stream_id || first_stream_query) {
-      vec_info->inc_queries();
-    }
-    return 0;
-  } else if (kmeans_err == ib_vector::NOT_ENOUGH_DATA_POINTS) {
-    /* Having empty partitions is not an error. */
-    return HA_ERR_ANN_EXHAUSTED;
-  } else {
-    MONITOR_INC(MONITOR_VECTOR_INDEXES_NUM_QUERIES_FAILED);
-    return HA_ERR_ANN_FAILED;
-  }
-}
-
-int ha_innobase::cloudsql_vector_ann_cleanup(ib_vector::StreamIdT stream_id,
-                                             void* st_handle) {
-  dict_table_t* sub_table = (dict_table_t*)st_handle;
-  ut_ad((stream_id == 0) ^ (sub_table == nullptr));
-
-  auto base_table = m_prebuilt->table;
-  ut_ad(ib_vector::dict_table_has_vector_index(base_table));
-  auto vec_info = ib_vector::dict_table_get_vector_index_info(base_table);
-
-  if (stream_id != 0) {
-    sub_table = (dict_table_t*) vec_info->index()->cached_sub_table(stream_id);
-  }
-
-  // we are depending on the basic assumption that the base- & sub-table are
-  // locked and unlocked together
-  if (sub_table) {
-    if (stream_id) {
-      vec_info->index()->release_cached_query(stream_id);
-    }
-    vec_info->release_index_lock();
-    vec_info->close_sub_table(sub_table);
-  }
-
-  return 0;
-}
-
-/** Should be called after the base table is opened.
-@return true if the vector index is usable. */
-bool ha_innobase::cloudsql_ann_index_usable() {
-  if (!opt_cloudsql_vector) {
-    return false;
-  }
-
-  ut_ad(m_prebuilt->trx == thd_to_trx(m_user_thd));
-  ut_ad(m_prebuilt->table);
-
-  auto index = ib_vector::dict_table_get_vector_index(m_prebuilt->table);
-  return index && index->is_usable(m_prebuilt->trx);
-}
-
 /**
 Store a reference to the current row to 'ref' field of the handle.
 Note that in the case where we have generated the clustered index for the
@@ -12233,13 +12635,6 @@ void innodb_base_col_setup_for_stored(const dict_table_t *table,
         old_part_col->se_private_data().get(s, &phy_pos);
       }
 
-      if (dd_table) {
-        const dd::Column *column = dd_find_column(dd_table, field_name);
-        if (opt_cloudsql_vector && column->type() == dd::enum_column_types::VECTOR) {
-          ib_vector::set_vector_col_info(table, column);
-        }
-      }
-
       dict_mem_table_add_col(
           table, i, heap, field_name, col_type,
           dtype_form_prtype((ulint)field->type() | nulls_allowed |
@@ -12552,8 +12947,6 @@ inline int create_index(
     ind_type = DICT_SPATIAL;
   } else if (key->flags & HA_FULLTEXT) {
     ind_type = DICT_FTS;
-  } else if (key->flags & HA_VECTOR) {
-    ind_type = DICT_VECTOR;
   }
 
   if (ind_type == DICT_SPATIAL) {
@@ -12622,7 +13015,11 @@ inline int create_index(
 
   index = dict_mem_index_create(table_name, key->name, 0, ind_type,
                                 key->user_defined_key_parts);
-
+  if (!innobase_fill_vector_metadata_from_key(key, index)) {
+    dict_mem_index_free(index);
+    my_free(field_lengths);
+    return HA_ERR_GENERIC;
+  }
   innodb_session_t *&priv = thd_to_innodb_session(trx->mysql_thd);
   dict_table_t *handler = priv->lookup_table_handler(table_name);
 
@@ -12673,7 +13070,7 @@ inline int create_index(
     col_type = get_innobase_type_from_mysql_type(&is_unsigned, key_part->field);
 
     /* Multi-value prefix index is not supported. */
-    if (!innobase_is_multi_value_fld(key_part->field) &&
+    if (!index->is_vector() && !innobase_is_multi_value_fld(key_part->field) &&
         (DATA_LARGE_MTYPE(col_type) ||
          (key_part->length < field->pack_length() &&
           field->type() != MYSQL_TYPE_VARCHAR) ||
@@ -14372,11 +14769,6 @@ int create_table_info_t::create_table(const dd::Table *dd_table,
   DEBUG_SYNC_C("before_copy_ddl_tmp_table_fk_inserted");
   assert(m_form->s->keys <= MAX_KEY);
 
-  if (m_form->s->has_vector_key()) {
-    my_error(ER_VECTOR_INDEX_DURING_CREATE_TABLE, MYF(0));
-    return HA_ERR_UNSUPPORTED;
-  }
-
   /* Check if dd table has hidden fts doc id index.
   Note: in case of TRUNCATE a fulltext table with
   hidden doc id index. */
@@ -14411,6 +14803,14 @@ int create_table_info_t::create_table(const dd::Table *dd_table,
   }
 
   ut_ad(m_table != nullptr);
+
+  /* Announce the destination-copy build before creating its indexes.
+  A vector backend must prepare an unfinished index that will receive copied
+  rows, rather than create an empty index ready for ordinary DML. After all
+  rows have been copied, finish_copy_build() completes each destination index
+  before the replacement table or partition is published. This also covers
+  partition reorganization, which does not call HA_EXTRA_BEGIN_ALTER_COPY. */
+  m_table->skip_alter_undo = m_copy_build;
 
   /* Create the keys */
 
@@ -14694,7 +15094,7 @@ int create_table_info_t::create_table_update_global_dd(Table *dd_table) {
 
   dd_set_table_options(dd_table, m_table);
 
-  dd_write_table(dd_space_id, dd_table, m_table);
+  dd_write_table(dd_space_id, dd_table, m_table, !m_copy_build);
 
   if (m_flags2 & (DICT_TF2_FTS | DICT_TF2_FTS_ADD_DOC_ID)) {
     ut_d(bool ret =) fts_create_common_dd_tables(m_table);
@@ -14719,7 +15119,8 @@ int innobase_basic_ddl::create_impl(THD *thd, const char *name, TABLE *form,
                                     bool file_per_table, bool evictable,
                                     bool skip_strict, uint32_t old_flags,
                                     uint32_t old_flags2,
-                                    const dd::Table *old_part_table) {
+                                    const dd::Table *old_part_table,
+                                    bool copy_build) {
   char norm_name[FN_REFLEN] = {'\0'};   /* {database}/{tablename} */
   char remote_path[FN_REFLEN] = {'\0'}; /* Absolute path of table */
   char tablespace[NAME_LEN] = {'\0'};   /* Tablespace name identifier */
@@ -14740,7 +15141,18 @@ int innobase_basic_ddl::create_impl(THD *thd, const char *name, TABLE *form,
 
   create_table_info_t info(thd, form, create_info, norm_name, remote_path,
                            tablespace, file_per_table, skip_strict, old_flags,
-                           old_flags2, false);
+                           old_flags2, false, copy_build);
+
+  if (copy_build) {
+    for (uint i = 0; i < form->s->keys; ++i) {
+      const auto *backend = innobase_vector_resolve_backend(&form->key_info[i]);
+      if (backend != nullptr && !backend->supports_copy_build()) {
+        my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+                 "destination-copy builds for this vector backend");
+        return HA_ERR_UNSUPPORTED;
+      }
+    }
+  }
 
   /* Initialize the object. */
   int error = info.initialize();
@@ -14825,11 +15237,11 @@ cleanup:
 
 template int innobase_basic_ddl::create_impl<dd::Table>(
     THD *, const char *, TABLE *, HA_CREATE_INFO *, dd::Table *, bool, bool,
-    bool, uint32_t, uint32_t, const dd::Table *);
+    bool, uint32_t, uint32_t, const dd::Table *, bool);
 
 template int innobase_basic_ddl::create_impl<dd::Partition>(
     THD *, const char *, TABLE *, HA_CREATE_INFO *, dd::Partition *, bool, bool,
-    bool, uint32_t, uint32_t, const dd::Table *);
+    bool, uint32_t, uint32_t, const dd::Table *, bool);
 
 template <typename Table>
 int innobase_basic_ddl::delete_impl(THD *thd, const char *name,
@@ -14987,14 +15399,16 @@ int innobase_basic_ddl::rename_impl(THD *thd, const char *from, const char *to,
     return (convert_error_code_to_mysql(error, 0, nullptr));
   }
 
-  /* Moving a table with vector indexes across databases/schemas is not
-  supported because vector index sub tables are schema-qualified. */
-  if (ib_vector::dict_table_has_vector_index(table) &&
-      !dict_tables_have_same_db(norm_from, norm_to)) {
-    dd_table_close(table, thd, nullptr, false);
-    my_error(ER_VECTOR_INDEX_OPERATION_ERROR, MYF(0), "Rename Table",
-             "Moving a table with vector indexes to another schema is not supported.");
-    return HA_ERR_UNSUPPORTED;
+  if (!dict_tables_have_same_db(norm_from, norm_to)) {
+    for (auto *index = table->first_index(); index; index = index->next()) {
+      if (index->is_vector() && index->vector_index != nullptr &&
+          !index->vector_index->supports_cross_schema_rename()) {
+        dd_table_close(table, thd, nullptr, false);
+        my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+                 "cross-schema rename with this vector-index backend");
+        return HA_ERR_UNSUPPORTED;
+      }
+    }
   }
 
   rename_file = dict_table_is_file_per_table(table);
@@ -15433,6 +15847,11 @@ int ha_innobase::get_extra_columns_and_keys(const HA_CREATE_INFO *,
     }
 
     switch (i->algorithm()) {
+      case dd::Index::IA_IVF_AUX_TABLE:
+        if (i->type() == dd::Index::IT_VECTOR) {
+          continue;
+        }
+        break;
       case dd::Index::IA_SE_SPECIFIC:
         ut_d(ut_error);
         ut_o(break);
@@ -15462,22 +15881,15 @@ int ha_innobase::get_extra_columns_and_keys(const HA_CREATE_INFO *,
             continue;
           case dd::Index::IT_MULTIPLE:
             continue;
-          case dd::Index::IT_VECTOR:
           case dd::Index::IT_FULLTEXT:
           case dd::Index::IT_SPATIAL:
+          case dd::Index::IT_VECTOR:
             ut_d(ut_error);
         }
         break;
       case dd::Index::IA_FULLTEXT:
         if (i->type() == dd::Index::IT_FULLTEXT) {
           has_fulltext = true;
-          continue;
-        }
-        ut_d(ut_error);
-        ut_o(break);
-      case dd::Index::IA_KMEANS:
-        if (i->type() == dd::Index::IT_VECTOR) {
-          /* todo */
           continue;
         }
         ut_d(ut_error);
@@ -15746,6 +16158,11 @@ int ha_innobase::create(const char *name, TABLE *form,
     innobase_register_trx(ht, thd, trx);
   }
 
+  /* At this handler entry point, Server's hidden ALTER replacement is a
+  destination for whole-table COPY. Pass that intent explicitly so lower-level
+  creation code does not infer a build protocol from DD visibility. */
+  const bool copy_build = create_info->m_hidden;
+
   /* Determine if this CREATE TABLE will be making a file-per-table
   tablespace.  Note that "srv_file_per_table" is not under
   dict_sys mutex protection, and could be changed while creating the
@@ -15753,7 +16170,7 @@ int ha_innobase::create(const char *name, TABLE *form,
   decisions based on this. */
   return (innobase_basic_ddl::create_impl(ha_thd(), name, form, create_info,
                                           table_def, srv_file_per_table, true,
-                                          false, 0, 0, nullptr));
+                                          false, 0, 0, nullptr, copy_build));
 }
 
 /** Discards or imports an InnoDB tablespace.
@@ -15777,6 +16194,16 @@ int ha_innobase::discard_or_import_tablespace(bool discard,
   }
 
   dict_table_t *dict_table = m_prebuilt->table;
+
+  /* Vector storage is not transported by the B-tree tablespace importer.
+  Reject before DISCARD can remove the data or IMPORT can publish an unusable
+  index. Drop and recreate vector indexes around tablespace transport. */
+  if (dict_table->has_vector_index()) {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+             discard ? "DISCARD TABLESPACE on tables with vector indexes"
+                     : "IMPORT TABLESPACE on tables with vector indexes");
+    return HA_ERR_UNSUPPORTED;
+  }
 
   if (dict_table->is_temporary()) {
     ib_senderrf(m_prebuilt->trx->mysql_thd, IB_LOG_LEVEL_ERROR,
@@ -15929,10 +16356,14 @@ int ha_innobase::truncate_impl(const char *name, TABLE *form,
     return error;
   }
 
-  if (ib_vector::dict_table_has_vector_index(innodb_table)) {
-    my_error(ER_VECTOR_INDEX_OPERATION_ERROR, MYF(0), "Truncate",
-             "Truncate is not supported on tables with vector indexes.");
-    return HA_ERR_UNSUPPORTED;
+  for (auto *index = innodb_table->first_index(); index;
+       index = index->next()) {
+    if (index->is_vector() && index->vector_index != nullptr &&
+        !index->vector_index->supports_truncate()) {
+      my_error(ER_NOT_SUPPORTED_YET, MYF(0),
+               "TRUNCATE with this vector-index backend");
+      return HA_ERR_UNSUPPORTED;
+    }
   }
 
   has_autoinc = dict_table_has_autoinc_col(innodb_table);
@@ -17377,6 +17808,11 @@ ha_rows ha_innobase::records_in_range(
     n_rows = HA_POS_ERROR;
     goto func_exit;
   }
+  if (index->is_vector()) {
+    /* IVF supports distance scans, not scalar key-range estimates. */
+    n_rows = HA_POS_ERROR;
+    goto func_exit;
+  }
   if (index->is_corrupted()) {
     n_rows = HA_ERR_INDEX_CORRUPT;
     goto func_exit;
@@ -18082,12 +18518,10 @@ void ha_innobase::info_low_key(uint flag, const dict_table_t *ib_table) {
 
     double pct_cached;
 
-    /* We do not maintain stats for fulltext, vector or spatial indexes.
-    Thus, we can't calculate pct_cached below because we need
-    dict_index_t::stat_n_leaf_pages for that. See
-    dict_stats_should_ignore_index(). */
-    if ((key->flags & HA_FULLTEXT) || (key->flags & HA_SPATIAL) ||
-        (key->flags & HA_VECTOR)) {
+    /* We do not maintain stats for fulltext or spatial indexes. Thus, we can't
+    calculate pct_cached below because we need dict_index_t::stat_n_leaf_pages
+    for that. See dict_stats_should_ignore_index(). */
+    if ((key->flags & HA_FULLTEXT) || (key->flags & HA_SPATIAL)) {
       pct_cached = IN_MEMORY_ESTIMATE_UNKNOWN;
     } else {
       pct_cached = index_pct_cached(index);
@@ -18105,11 +18539,8 @@ void ha_innobase::info_low_key(uint flag, const dict_table_t *ib_table) {
       }
 
       for (ulong j = 0; j < key->actual_key_parts; j++) {
-        if ((key->flags & HA_FULLTEXT) || (key->flags & HA_SPATIAL) ||
-            (key->flags & HA_VECTOR)) {
-          /* The record per key does not apply to FTS, Vector or Spatial
-           * indexes. */
-
+        if ((key->flags & HA_FULLTEXT) || (key->flags & HA_SPATIAL)) {
+          /* The record per key does not apply to FTS or Spatial indexes. */
           key->set_records_per_key(j, 1.0f);
           continue;
         }
@@ -18423,7 +18854,7 @@ static bool innobase_get_index_column_cardinality(
     }
   }
 
-  if (ib_table->is_fts_aux() || ib_table->is_vector_sub_table) {
+  if (ib_table->is_fts_aux()) {
     /* Server should not ask for Stats for Internal Tables */
     dd_table_close(ib_table, thd, &mdl, false);
     ut_d(ut_error);
@@ -18438,10 +18869,7 @@ static bool innobase_get_index_column_cardinality(
       }
 
       DEBUG_SYNC(thd, "innodb.after_init_check");
-      /** Skip calulcating cardinality for vector indexes as they
-      * don't have traditional key cardinality, similar to FTS and Spatial
-      * indexes. */
-      if (index->type & (DICT_FTS | DICT_SPATIAL | DICT_VECTOR)) {
+      if (index->type & (DICT_FTS | DICT_SPATIAL)) {
         /* For these indexes innodb_rec_per_key is
         fixed as 1.0 */
         *cardinality = ib_table->stat_n_rows;
@@ -18824,6 +19252,9 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
   ulint n_rows_in_table = ULINT_UNDEFINED;
   ulint n_dups = 0;
   bool is_ok = true;
+#ifdef UNIV_DEBUG
+  bool vector_validation_failed = false;
+#endif /* UNIV_DEBUG */
   ulint old_isolation_level;
   dberr_t ret;
 
@@ -18884,19 +19315,39 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
       continue;
     }
 
-    if (!(check_opt->flags & T_QUICK) && !index->is_corrupted()) {
-      bool valid = false;
+    /* Vector postings require backend-specific validation. NULL vectors and
+    retained MVCC versions need not correspond one-for-one to the clustered
+    records counted by CHECK TABLE. */
+    if (index->is_vector()) {
+      // Test only the dictionary state: do not damage storage or persist the
+      // injected flag, so restart can verify that native work was retained.
+      DBUG_EXECUTE_IF("vector_mark_dictionary_corrupt",
+                      index->type |= DICT_CORRUPT;);
+      ret = index->vector_index
+                ? index->vector_index->check_index(
+                      m_prebuilt->trx, (check_opt->flags & T_QUICK) != 0,
+                      thd_parallel_read_threads(m_prebuilt->trx->mysql_thd),
+                      n_rows_in_table)
+                : DB_CORRUPTION;
+      if (ret == DB_INTERRUPTED || thd_killed(m_user_thd)) {
+        break;
+      }
+      if (ret != DB_SUCCESS || index->is_corrupted()) {
+        is_ok = false;
+        continue;
+      }
+      DBUG_EXECUTE_IF("vector_validate_pages", {
+        vector_validation_failed |= !index->vector_index->debug_validate();
+      });
+      continue;
+    }
 
+    if (!(check_opt->flags & T_QUICK) && !index->is_corrupted()) {
       /* Enlarge the fatal lock wait timeout during
       CHECK TABLE. */
       srv_fatal_semaphore_wait_extend.fetch_add(1);
 
-      if (dict_index_is_vector(index)) {
-        valid = ib_vector::validate_sub_table_index_btree(m_prebuilt->table,
-                                                          m_prebuilt->trx);
-      } else {
-        valid = btr_validate_index(index, m_prebuilt->trx, false);
-      }
+      bool valid = btr_validate_index(index, m_prebuilt->trx, false);
       DBUG_EXECUTE_IF("check_table_fail_secondary_validation", {
         if (!index->is_clustered()) {
           valid = false;
@@ -18913,9 +19364,6 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
         // index; reporting the CHECK result alone leaves it dictionary-usable.
         if (!index->is_corrupted()) {
           dict_set_corrupted(index);
-          if (dict_index_is_vector(index)) {
-            ib_vector::mark_unusable_if_needed(m_prebuilt->table, index);
-          }
         }
         push_warning_printf(thd, Sql_condition::SL_WARNING, ER_NOT_KEYFILE,
                             "InnoDB: The B-tree of"
@@ -18974,9 +19422,6 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
         n_dups = 0;
         ret = row_count_rtree_recs(m_prebuilt, &n_rows, &n_dups);
       }
-    } else if (dict_index_is_vector(index)) {
-      ret = ib_vector::scan_sub_table_recs(m_prebuilt->table, m_prebuilt->trx,
-                                           max_threads, true, &n_rows);
     } else {
       ret = row_scan_index_for_mysql(m_prebuilt, index, max_threads, true,
                                      &n_rows);
@@ -18997,31 +19442,18 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
     }
     if (ret != DB_SUCCESS) {
       /* Assume some kind of corruption. */
-      if (dict_index_is_vector(index)) {
-        push_warning_printf(thd, Sql_condition::SL_WARNING, ER_NOT_KEYFILE,
-                            "InnoDB: The vector index %s is corrupted.",
-                            index->name());
-      } else {
-        push_warning_printf(thd, Sql_condition::SL_WARNING, ER_NOT_KEYFILE,
-                            "InnoDB: The B-tree of index %s is corrupted.",
-                            index->name());
-      }
+      push_warning_printf(thd, Sql_condition::SL_WARNING, ER_NOT_KEYFILE,
+                          "InnoDB: The B-tree of"
+                          " index %s is corrupted.",
+                          index->name());
       is_ok = false;
       dict_set_corrupted(index);
     }
 
     if (index == m_prebuilt->table->first_index()) {
       n_rows_in_table = n_rows;
-    } else if (dict_index_is_vector(index) && (n_rows != n_rows_in_table + 2)) {
-      push_warning_printf(thd, Sql_condition::SL_WARNING, ER_NOT_KEYFILE,
-                          "InnoDB: Vector index '%-.200s' contains %lu"
-                          " entries, should be %lu.",
-                          index->name(), (ulong)n_rows,
-                          (ulong)n_rows_in_table + 2);
-      is_ok = false;
-      dict_set_corrupted(index);
-    } else if (!dict_index_is_vector(index) && !(index->type & DICT_FTS) &&
-               (n_rows != n_rows_in_table) && (!index->is_multi_value()) &&
+    } else if (!(index->type & DICT_FTS) && (n_rows != n_rows_in_table) &&
+               (!index->is_multi_value()) &&
                (!dict_index_is_spatial(index) || (n_rows < n_rows_in_table) ||
                 (n_dups < n_rows - n_rows_in_table))) {
       push_warning_printf(thd, Sql_condition::SL_WARNING, ER_NOT_KEYFILE,
@@ -19030,11 +19462,6 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
                           index->name(), (ulong)n_rows, (ulong)n_rows_in_table);
       is_ok = false;
       dict_set_corrupted(index);
-    }
-
-    // Mark the vector index as unusable if it is corrupted.
-    if (dict_index_is_vector(index) && index->is_corrupted()) {
-      ib_vector::mark_unusable_if_needed(m_prebuilt->table, index);
     }
   }
 
@@ -19057,15 +19484,40 @@ int ha_innobase::check(THD *thd,                /*!< in: user thread handle */
     thd_set_kill_status(m_user_thd);
   }
 
+#ifdef UNIV_DEBUG
+  /* Test waits may observe retained delete marks. Do not mark the dictionary
+  index corrupt merely because physical purge has not finished yet. */
+  if (vector_validation_failed) {
+    return HA_ADMIN_FAILED;
+  }
+#endif /* UNIV_DEBUG */
   return is_ok ? HA_ADMIN_OK : HA_ADMIN_CORRUPT;
+}
+
+/* Training is a successful-COPY completion step, not bulk-insert cleanup.
+The Server does not call this hook after a row-copying failure. In that case
+the unfinished destination is reclaimed by the existing DDL rollback paths. */
+int ha_innobase::finish_copy_build(dd::Table *table_def) {
+  auto *table = m_prebuilt->table;
+  ut_ad(table != nullptr && table->skip_alter_undo);
+  if (!innobase_vector_finish_copy(table)) {
+    const int error =
+        ha_thd()->killed ? HA_ERR_QUERY_INTERRUPTED : HA_ERR_GENERIC;
+    set_my_errno(error);
+    return error;
+  }
+  dd_complete_vector_index_metadata(table_def, table);
+  return 0;
 }
 
 /** Tells something additional to the handler about how to do things.
  @return 0 or error number */
-
 int ha_innobase::extra(enum ha_extra_function operation)
 /*!< in: HA_EXTRA_FLUSH or some other flag */
 {
+  // Hints can change key-only coverage or locking requirements. Invalidate
+  // conservatively; the next ANN clustered lookup rebuilds if one is needed.
+  m_nn_clustered_template_ready = false;
   if (m_prebuilt->table) {
 #ifdef UNIV_DEBUG
     if (m_prebuilt->table->n_ref_count > 0)
@@ -23924,29 +24376,64 @@ char **thd_innodb_interpreter(THD *thd) {
 }
 #endif /* UNIV_DEBUG */
 
-static void innodb_cloudsql_vector_mem_regulation_update(
-    THD *thd, SYS_VAR *, void *, const void *save) {
-  bool val = *static_cast<const bool *>(save);
-  static bool disabled = !srv_innodb_cloudsql_vector_mem_regulation;
-  if (!disabled && !val) {
+#ifdef WITH_IVF_AUX_TABLE
+static void innodb_vector_tab_max_mem_size_update(THD *, SYS_VAR *,
+                                                  void *variable,
+                                                  const void *save) {
+  *static_cast<ulong *>(variable) = *static_cast<const ulong *>(save);
+  ib_vector::update_vector_max_mem_size();
+}
+
+static void innodb_vector_tab_mem_regulation_update(THD *thd, SYS_VAR *,
+                                                    void *variable,
+                                                    const void *save) {
+  const bool value = *static_cast<const bool *>(save);
+  auto *enabled = static_cast<bool *>(variable);
+  if (*enabled && !value) {
     ib_vector::disable_vector_index_memory_regulator();
-    srv_innodb_cloudsql_vector_mem_regulation = val;
-    disabled = true;
-  } else if (val && !srv_innodb_cloudsql_vector_mem_regulation) {
-    push_warning_printf(thd, Sql_condition::SL_WARNING, ER_WRONG_ARGUMENTS,
-                        "Vector index memory regulation cannot be turned back "
-                        "ON without restarting, if it is already OFF.");
+    *enabled = false;
+  } else if (!*enabled && value) {
+    push_warning_printf(
+        thd, Sql_condition::SL_WARNING, ER_WRONG_ARGUMENTS,
+        "IVF_AUX_TABLE memory regulation cannot be enabled again "
+        "without restarting the server");
   }
 }
 
+#ifdef UNIV_DEBUG
+static constexpr ulong IVF_AUX_TABLE_MIN_MEMORY = 1024;
+#else
+static constexpr ulong IVF_AUX_TABLE_MIN_MEMORY = 128UL * 1024 * 1024;
+#endif
+
+static MYSQL_SYSVAR_ULONG(vector_tab_max_mem_size, srv_vector_tab_max_mem_size,
+                          PLUGIN_VAR_RQCMDARG,
+                          "Estimated memory budget in bytes for IVF_AUX_TABLE "
+                          "training and partitioners",
+                          nullptr, innodb_vector_tab_max_mem_size_update,
+                          1024UL * 1024 * 1024, IVF_AUX_TABLE_MIN_MEMORY,
+                          ULONG_MAX, 1024);
+
+static MYSQL_SYSVAR_BOOL(vector_tab_mem_regulation,
+                         srv_vector_tab_mem_regulation, PLUGIN_VAR_RQCMDARG,
+                         "Enforce the IVF_AUX_TABLE memory budget; disabling "
+                         "lasts until server restart",
+                         nullptr, innodb_vector_tab_mem_regulation_update,
+                         true);
+
 static MYSQL_SYSVAR_BOOL(
-    cloudsql_vector_mem_regulation, srv_innodb_cloudsql_vector_mem_regulation,
-    PLUGIN_VAR_RQCMDARG,
-    "Controls whether limit the vector index memory consumption, up to "
-    "cloudsql_vector_max_mem_size",
-    nullptr, innodb_cloudsql_vector_mem_regulation_update, true);
+    vector_tab_test_mode, srv_vector_tab_test_mode,
+    PLUGIN_VAR_RQCMDARG | PLUGIN_VAR_READONLY | PLUGIN_VAR_NOPERSIST,
+    "Enable randomized IVF_AUX_TABLE parallel-search coverage (testing only)",
+    nullptr, nullptr, false);
+#endif
 
 static SYS_VAR *innobase_system_variables[] = {
+#ifdef WITH_IVF_AUX_TABLE
+    MYSQL_SYSVAR(vector_tab_max_mem_size),
+    MYSQL_SYSVAR(vector_tab_mem_regulation),
+    MYSQL_SYSVAR(vector_tab_test_mode),
+#endif
     MYSQL_SYSVAR(api_trx_level),
     MYSQL_SYSVAR(api_bk_commit_interval),
     MYSQL_SYSVAR(autoextend_increment),
@@ -23959,7 +24446,6 @@ static SYS_VAR *innobase_system_variables[] = {
     MYSQL_SYSVAR(buffer_pool_dump_at_shutdown),
     MYSQL_SYSVAR(buffer_pool_in_core_file),
     MYSQL_SYSVAR(buffer_pool_dump_pct),
-    MYSQL_SYSVAR(cloudsql_vector_mem_regulation),
 #ifdef UNIV_DEBUG
     MYSQL_SYSVAR(buffer_pool_evict),
 #endif /* UNIV_DEBUG */
@@ -24193,10 +24679,12 @@ mysql_declare_plugin(innobase){
     i_s_innodb_ft_index_cache, i_s_innodb_ft_index_table, i_s_innodb_tables,
     i_s_innodb_tablestats, i_s_innodb_indexes, i_s_innodb_tablespaces,
     i_s_innodb_columns, i_s_innodb_virtual, i_s_innodb_cached_indexes,
-    i_s_innodb_session_temp_tablespaces,
-    i_s_innodb_vector_indexes,
-    i_s_innodb_vector_indexes_memory,
+    i_s_innodb_session_temp_tablespaces
+#ifdef WITH_IVF_AUX_TABLE
+    ,
+    i_s_innodb_vector_indexes, i_s_innodb_vector_indexes_memory,
     i_s_innodb_all_vector_indexes
+#endif
 
     mysql_declare_plugin_end;
 

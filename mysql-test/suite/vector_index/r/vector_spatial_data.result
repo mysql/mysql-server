@@ -1,90 +1,70 @@
-USE test;
-# return a POINT object string with random latitude/longitude on earch
-CREATE FUNCTION rand_location(i int)
-RETURNS
-VARCHAR(100)
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=10;
+CREATE FUNCTION rand_location(i INT) RETURNS VARCHAR(100) DETERMINISTIC
 BEGIN
-RETURN(CONCAT(
-'POINT(',
--32.3 + i/10.0, ' ',
--124.24 + i/10.0,
-')'
-    )
-);
-END  |
-# Convert a POINT type to a vector string
-CREATE FUNCTION vector_from_point(location POINT)
-RETURNS
-VARCHAR(100)
+RETURN CONCAT('POINT(',-32.3+i/10.0,' ',-124.24+i/10.0,')');
+END|
+CREATE FUNCTION vector_from_point(location POINT) RETURNS VARCHAR(100) DETERMINISTIC
 BEGIN
-RETURN(CONCAT(
-'[',
-ST_X(location), ', ',
-ST_Y(location),
-']'
-    )
-);
-END  |
-# Fill t1 with random longitude/laditude pairs in California
+RETURN CONCAT('[',ST_X(location),',',ST_Y(location),']');
+END|
 CREATE PROCEDURE fill_location_table(n_rows INT)
 BEGIN
 DECLARE i INT DEFAULT 1;
-WHILE i <= n_rows DO
-INSERT INTO t1 (location) VALUES (ST_PointFromText(rand_location(i)));
-SET i = i + 1;
-END while;
-END |
-CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, location POINT);
+WHILE i<=n_rows DO
+INSERT INTO t1(location) VALUES(ST_PointFromText(rand_location(i)));
+SET i=i+1;
+END WHILE;
+END|
+CREATE TABLE t1(id INT PRIMARY KEY AUTO_INCREMENT,location POINT);
 CALL fill_location_table(1000);
-CREATE TABLE t2 (id INT PRIMARY KEY AUTO_INCREMENT, location VECTOR(2) USING VARBINARY);
-# Convert the point column in t1 to a vector type column in t2
-INSERT INTO t2 SELECT id, string_to_vector(vector_from_point(location)) FROM t1;
-CREATE VECTOR INDEX vec_index ON test.t2(location) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product;
-SET @sunnyvale_coordinates = vector_from_point(ST_PointFromText('POINT(37.36 -122.06)'));
-# Use ANN/KNN functions with a POINT converted to vector type search param
-SELECT id FROM t2 ORDER BY APPROX_DISTANCE(location, string_to_vector(@sunnyvale_coordinates), 'distance_measure=cosine'), id LIMIT 5;
-id
-538
-539
-537
-540
-536
-Warnings:
-Warning	9003	Unable to perform similarity search. Performing exact search instead, Reason: No Vector index with the specified distance measure found
-SELECT APPROX_DISTANCE(location, string_to_vector(@sunnyvale_coordinates), 'distance_measure=cosine') FROM t2 ORDER BY 1 LIMIT 5;
-APPROX_DISTANCE(location, string_to_vector(@sunnyvale_coordinates), 'distance_measure=cosine')
-0.000000324593173672838
-0.00000034196663700747365
-0.000003039975799423722
-0.000003381651516254358
-0.000008617992951487352
-Warnings:
-Warning	9003	Unable to perform similarity search. Performing exact search instead, Reason: No Vector index with the specified distance measure found
-SELECT id, cosine_distance(location, string_to_vector(@sunnyvale_coordinates)) from t2 order by 2 limit 5;
-id	cosine_distance(location, string_to_vector(@sunnyvale_coordinates))
-538	0.000000324593173672838
-539	0.00000034196663700747365
-537	0.000003039975799423722
-540	0.000003381651516254358
-536	0.000008617992951487352
-SELECT vector_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-vector_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates))
-531.1550521850586
-SELECT cosine_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-cosine_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates))
-0.000019009004541326036
-SELECT dot_product(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-dot_product(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates))
--13353.653564453125
-SELECT l2_squared_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-l2_squared_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates))
-531.1550521850586
-DROP INDEX vec_index ON test.t2;
-SELECT COUNT(*) FROM t1;
-COUNT(*)
-1000
-DROP TABLE t1;
-DROP TABLE t2;
+CREATE TABLE t2(id INT PRIMARY KEY AUTO_INCREMENT,location VECTOR(2) NOT NULL);
+INSERT INTO t2 SELECT id,STRING_TO_VECTOR(vector_from_point(location)) FROM t1;
+SELECT COUNT(*),SUM(HEX(v.location)=HEX(STRING_TO_VECTOR(vector_from_point(p.location)))),SUM(OCTET_LENGTH(v.location)=8) INTO @row_count,@matching_vectors,@eight_byte_vectors FROM t1 p JOIN t2 v USING(id);
+include/assert.inc [All points convert into two float coordinates without losing rows or keys]
+CREATE VECTOR INDEX vec_index ON t2(location) USING IVF_AUX_TABLE(distance=COSINE,lists=10);
+SET @sunnyvale_coordinates=vector_from_point(ST_PointFromText('POINT(37.36 -122.06)'));
+SET @q=STRING_TO_VECTOR(@sunnyvale_coordinates);
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,STRING_TO_VECTOR(@sunnyvale_coordinates),COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Converted POINT query uses matching COSINE index plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,STRING_TO_VECTOR(@sunnyvale_coordinates),COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Converted POINT query uses matching COSINE index actual ANN execution]
+SELECT COUNT(*),COUNT(DISTINCT id),MIN(id),MAX(id) INTO @hit_count,@unique_count,@min_id,@max_id FROM (SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [ANN returns five distinct existing point IDs]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Distance-only projection also uses ANN with a converted query plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Distance-only projection also uses ANN with a converted query actual ANN execution]
+SELECT COUNT(*),COUNT(d),MIN(d),MAX(d) INTO @hit_count,@distance_count,@min_distance,@max_distance FROM (SELECT VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Projected cosine distances stay in their mathematical range]
+DROP INDEX vec_index ON t2;
+CREATE VECTOR INDEX vec_index ON t2(location) USING IVF_AUX_TABLE(distance=DOT,lists=10);
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Converted POINT with a mismatched metric uses exact fallback plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Converted POINT with a mismatched metric uses exact fallback actual ANN execution]
+SELECT GROUP_CONCAT(id ORDER BY d,id) INTO @fallback FROM
+(SELECT id,VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d,id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+SELECT GROUP_CONCAT(id ORDER BY d,id) INTO @exact FROM
+(SELECT id,VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 IGNORE INDEX(vec_index) ORDER BY d,id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+include/assert.inc [Metric mismatch produces the same exact five rows in the same order]
+include/assert.inc [Exact cosine ordering preserves the original POINT fixture identities]
+EXPLAIN FORMAT=JSON INTO @shape_plan SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,DOT),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Matching DOT query uses the replacement index plan eligibility]
+SET @shape_before=(SELECT COALESCE(SUM(queries),0) FROM information_schema.innodb_vector_indexes);
+SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,DOT),id FETCH APPROXIMATE FIRST 5 ROWS ONLY;
+include/assert.inc [Matching DOT query uses the replacement index actual ANN execution]
+SET @a=STRING_TO_VECTOR(vector_from_point(ST_PointFromText('POINT(-3 4)')));
+SET @b=STRING_TO_VECTOR(vector_from_point(ST_PointFromText('POINT(0 2)')));
+include/assert.inc [Default and EUCLIDEAN distances are Euclidean rather than squared]
+include/assert.inc [Cosine distance on converted points is one minus normalized dot product]
+include/assert.inc [Dot-product distance on converted points uses the smaller-is-closer convention]
+DROP INDEX vec_index ON t2;
+include/assert.inc [Index creation and removal preserve both populations]
+DROP TABLE t1,t2;
 DROP FUNCTION rand_location;
 DROP PROCEDURE fill_location_table;
 DROP FUNCTION vector_from_point;
+POINT conversion, metric-aware ANN and exact fallback checks passed.

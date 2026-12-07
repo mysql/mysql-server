@@ -170,7 +170,7 @@ typedef std::map<const char *, dict_index_t *, ut_strcmp_functor,
 static inline bool dict_stats_should_ignore_index(
     const dict_index_t *index) /*!< in: index */
 {
-  return ((index->type & DICT_FTS) || dict_index_is_vector(index) ||
+  return ((index->type & DICT_FTS) || index->is_vector() ||
           index->is_corrupted() || dict_index_is_spatial(index) ||
           index->to_be_dropped || !index->is_committed());
 }
@@ -348,6 +348,9 @@ static dict_table_t *dict_stats_table_clone_create(
     idx->table = t;
 
     idx->type = index->type;
+#ifndef UNIV_HOTBACKUP
+    idx->vector_index = nullptr;
+#endif
 
     idx->to_be_dropped = 0;
 
@@ -409,8 +412,9 @@ static void dict_stats_empty_index(dict_index_t *index) /*!< in/out: index */
     index->stats.n_non_null_key_vals[i] = 0;
   }
 
-  index->stats.index_size = 1;
-  index->stats.n_leaf_pages = 1;
+  /* Generic B-tree statistics do not account for vector backend pages. */
+  index->stats.index_size = index->is_vector() ? 0 : 1;
+  index->stats.n_leaf_pages = index->is_vector() ? 0 : 1;
 }
 
 /** Write all zeros (or 1 where it makes sense) into a table and its indexes'
@@ -423,18 +427,21 @@ static void dict_stats_empty_table(dict_table_t *table) /*!< in/out: table */
 
   table->stat_n_rows = 0;
   table->stat_clustered_index_size = 1;
-  /* 1 page for each index, not counting the clustered */
+  /* Count ordinary secondary roots; exclude vector indexes below. */
   table->stat_sum_of_other_index_sizes = UT_LIST_GET_LEN(table->indexes) - 1;
   table->stat_modified_counter = 0;
 
   for (auto index : table->indexes) {
-    if (index->type & DICT_FTS || dict_index_is_vector(index)) {
+    if (index->type & DICT_FTS) {
       continue;
     }
 
     ut_ad(!dict_index_is_ibuf(index));
 
     dict_stats_empty_index(index);
+    if (index->is_vector()) {
+      --table->stat_sum_of_other_index_sizes;
+    }
   }
 
   /* Just ensure initialized for exceptional cases. */
@@ -537,7 +544,7 @@ static void dict_stats_copy(dict_table_t *dst, /*!< in/out: destination table */
       src_idx = src_idx->next();
     }
     if (dict_stats_should_ignore_index(dst_idx)) {
-      if (!(dst_idx->type & DICT_FTS) && !dict_index_is_vector(dst_idx)) {
+      if (!(dst_idx->type & DICT_FTS)) {
         dict_stats_empty_index(dst_idx);
       }
       continue;
@@ -2354,8 +2361,7 @@ static dberr_t dict_stats_update_persistent(dict_table_t *table) {
   for (index = index->next(); index != nullptr; index = index->next()) {
     ut_ad(!dict_index_is_ibuf(index));
 
-    if (index->type & DICT_FTS || dict_index_is_spatial(index) ||
-        dict_index_is_vector(index)) {
+    if (index->type & DICT_FTS || dict_index_is_spatial(index)) {
       continue;
     }
 
@@ -3123,6 +3129,13 @@ void dict_stats_update_for_index(dict_index_t *index) /*!< in/out: index */
   DBUG_TRACE;
 
   ut_ad(!dict_sys_mutex_own());
+
+  if (index->is_vector()) {
+    dict_table_stats_lock(index->table, RW_X_LATCH);
+    dict_stats_empty_index(index);
+    dict_table_stats_unlock(index->table, RW_X_LATCH);
+    return;
+  }
 
   /* Heap to store index stats */
   const size_t heap_size = dict_stats_index_stats_heap_size(index);

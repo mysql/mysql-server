@@ -1,0 +1,41 @@
+SET @saved_global=@@global.vector_search_probes, @saved_session=@@session.vector_search_probes, @saved_mode=@@sql_mode;
+SET SESSION sql_mode='STRICT_ALL_TABLES';
+Warnings:
+Warning	3135	'NO_ZERO_DATE', 'NO_ZERO_IN_DATE' and 'ERROR_FOR_DIVISION_BY_ZERO' sql modes should be used with strict mode. They will be merged with strict mode in a future release.
+SET GLOBAL vector_search_probes=DEFAULT;
+SET SESSION vector_search_probes=DEFAULT;
+include/assert.inc [Default matches the declared control default]
+SET SESSION vector_search_probes=0;
+include/assert.inc [Boundary or interior value is accepted exactly]
+SET SESSION vector_search_probes=17;
+include/assert.inc [Boundary or interior value is accepted exactly]
+SET SESSION vector_search_probes=4294967295;
+include/assert.inc [Boundary or interior value is accepted exactly]
+SET SESSION vector_search_probes=-1;
+ERROR 42000: Variable 'vector_search_probes' can't be set to the value of '-1'
+SET SESSION vector_search_probes=4294967296;
+ERROR 42000: Variable 'vector_search_probes' can't be set to the value of '4294967296'
+SET SESSION vector_search_probes='invalid';
+ERROR 42000: Incorrect argument type to variable 'vector_search_probes'
+include/assert.inc [Rejected assignments preserve the prior value]
+SET GLOBAL vector_search_probes=23;
+include/assert.inc [Global update leaves the existing session unchanged]
+include/assert.inc [New session inherits the global value]
+SELECT /*+ SET_VAR(vector_search_probes=7) */ @@session.vector_search_probes INTO @hint_value;
+include/assert.inc [Statement hint takes effect and is then restored]
+# Performance schema exposes the current value
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_probes';
+include/assert.inc [Performance schema exposes the current value]
+# Performance schema exposes the current value
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='vector_search_probes';
+include/assert.inc [Performance schema exposes the current value]
+SET GLOBAL vector_search_probes=@saved_global;
+SET SESSION vector_search_probes=@saved_session;
+SET SESSION sql_mode=@saved_mode;
+vector_search_probes_basic checks passed.

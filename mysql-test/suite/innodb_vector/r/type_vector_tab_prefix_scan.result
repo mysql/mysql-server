@@ -1,0 +1,78 @@
+SET NAMES utf8mb4;
+SET SESSION vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[0,1,2]');
+SET @marker='';
+CREATE TABLE t_prefix(id VARCHAR(20) NOT NULL, v VECTOR(3) NOT NULL,
+PRIMARY KEY(id(5))) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT INTO t_prefix WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT CONCAT(@marker,LPAD(i,4,'0'),'-old'),
+STRING_TO_VECTOR(IF(i=1,'[0,1,2]',CONCAT('[',100+i,',1,2]'))) FROM n;
+CREATE VECTOR INDEX vi ON t_prefix(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Prefix-key regression must use ANN]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [ANN prefix reference matches the full visible SQL column]
+BEGIN;
+UPDATE t_prefix SET id=CONCAT(@marker,'0001-new')
+WHERE id=CONCAT(@marker,'0001-old');
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Unindexed PK suffix changes do not invalidate the prefix reference]
+SAVEPOINT suffix_changed;
+UPDATE t_prefix SET id=CONCAT(@marker,'9001-new')
+WHERE id=CONCAT(@marker,'0001-new');
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [A changed prefix remains searchable]
+ROLLBACK TO suffix_changed;
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Savepoint rollback restores the original prefix]
+ROLLBACK;
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Full rollback restores the visible suffix too]
+DROP TABLE t_prefix;
+SET @marker='';
+SET @marker=CONVERT(0xE78CAB USING utf8mb4);
+CREATE TABLE t_prefix(id VARCHAR(20) NOT NULL, v VECTOR(3) NOT NULL,
+PRIMARY KEY(id(5))) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT INTO t_prefix WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT CONCAT(@marker,LPAD(i,4,'0'),'-old'),
+STRING_TO_VECTOR(IF(i=1,'[0,1,2]',CONCAT('[',100+i,',1,2]'))) FROM n;
+CREATE VECTOR INDEX vi ON t_prefix(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Prefix-key regression must use ANN]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [ANN prefix reference matches the full visible SQL column]
+BEGIN;
+UPDATE t_prefix SET id=CONCAT(@marker,'0001-new')
+WHERE id=CONCAT(@marker,'0001-old');
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Unindexed PK suffix changes do not invalidate the prefix reference]
+SAVEPOINT suffix_changed;
+UPDATE t_prefix SET id=CONCAT(@marker,'9001-new')
+WHERE id=CONCAT(@marker,'0001-new');
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [A changed prefix remains searchable]
+ROLLBACK TO suffix_changed;
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Savepoint rollback restores the original prefix]
+ROLLBACK;
+SELECT id INTO @actual FROM t_prefix FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Full rollback restores the visible suffix too]
+DROP TABLE t_prefix;
+SET SESSION vector_search_probes=DEFAULT;
+# IVF_AUX_TABLE prefix PK lookup: ASCII, multibyte, suffix changes, key moves and rollback

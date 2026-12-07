@@ -481,9 +481,11 @@ bool Item_in_subselect::finalize_exists_transform(THD *thd,
     Note that if the subquery is "SELECT1 UNION SELECT2" then this is not
     working optimally (Bug#14215895).
   */
-  if (!(query_expr()->global_parameters()->select_limit = new Item_int(1))) {
-    return true;
-  }
+  Item *limit = new Item_int(1);
+  if (limit == nullptr) return true;
+
+  query_expr()->global_parameters()->set_result_limit(limit);
+  // TODO: Make internal limit private
   query_expr()->global_parameters()->m_internal_limit = true;
 
   if (query_expr()->set_limit(thd, query_expr()->global_parameters()))
@@ -523,7 +525,7 @@ bool Item_in_subselect::finalize_materialization_transform(THD *thd,
   // No UNION in materialized subquery so this holds:
   assert(join->query_block == query_expr()->first_query_block());
   assert(join->query_expression() == query_expr());
-  assert(query_expr()->global_parameters()->select_limit == nullptr);
+  assert(query_expr()->global_parameters()->result_limit() == nullptr);
 
   strategy = Subquery_strategy::SUBQ_MATERIALIZATION;
 
@@ -595,7 +597,7 @@ void Item_in_subselect::cleanup() {
         Back to EXISTS_OR_MAT, so that next execution of this statement can
         choose between the two.
       */
-      query_expr()->global_parameters()->select_limit = nullptr;
+      query_expr()->global_parameters()->set_result_limit(nullptr);
       strategy = Subquery_strategy::CANDIDATE_FOR_IN2EXISTS_OR_MAT;
       break;
     default:
@@ -1566,11 +1568,11 @@ bool Item_exists_subselect::resolve_type(THD *thd) {
       Note that if the subquery is "SELECT1 UNION SELECT2" then this is not
       working optimally (Bug#14215895).
     */
-    if (query_expr()->global_parameters()->select_limit == nullptr ||
-        query_expr()->global_parameters()->select_limit->val_uint() > 0) {
-      query_expr()->global_parameters()->select_limit = new Item_int(1);
-      if (query_expr()->global_parameters()->select_limit == nullptr)
-        return true;
+    if (query_expr()->global_parameters()->result_limit() == nullptr ||
+        query_expr()->global_parameters()->result_limit()->val_uint() > 0) {
+      Item *limit = new Item_int(1);
+      if (limit == nullptr) return true;
+      query_expr()->global_parameters()->set_result_limit(limit);
       query_expr()->global_parameters()->m_internal_limit = true;
     }
   }
@@ -1585,10 +1587,11 @@ bool Item_exists_subselect::transformer(THD *, Item **) {
     working optimally (Bug#14215895).
   */
   Query_block *params = query_expr()->global_parameters();
-  Item *limit = params->select_limit;
+  Item *limit = params->result_limit();
   if (limit == nullptr || (limit->const_item() && limit->val_uint() > 0)) {
-    params->select_limit = new Item_int(1);
-    if (params->select_limit == nullptr) return true;
+    limit = new Item_int(1);
+    if (limit == nullptr) return true;
+    params->set_result_limit(limit);
     params->m_internal_limit = true;
   }
   return false;

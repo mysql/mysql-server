@@ -1,0 +1,112 @@
+SET SESSION cte_max_recursion_depth=2100;
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CREATE TABLE metric_mutation(id INT PRIMARY KEY,v VECTOR(2),w VECTOR(5));
+INSERT INTO metric_mutation
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,IF(i<=1024,TO_VECTOR('[100,0]'),TO_VECTOR('[1,1]')),
+IF(i<=1024,TO_VECTOR('[1,1,0,0,0]'),TO_VECTOR('[100,0,0,0,0]')) FROM seq;
+CREATE VECTOR INDEX ml2 ON metric_mutation(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+CREATE VECTOR INDEX mcos ON metric_mutation(v) USING IVF_AUX_TABLE(distance=COSINE,lists=2);
+CREATE VECTOR INDEX mw ON metric_mutation(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+CREATE PROCEDURE check_metric_mutation(v_changed BOOL,w_changed BOOL)
+BEGIN
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.metric_mutation' AND index_name='ml2';
+SELECT COUNT(*),SUM(IF(v_changed,id BETWEEN 1 AND 10,id>1024)) INTO @n,@correct FROM
+(SELECT id FROM metric_mutation FORCE INDEX(ml2) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0.1]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.metric_mutation' AND index_name='ml2';
+IF @n<>10 OR @correct<>10 OR @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ml2 stale/wrong model or ANN-path mismatch';
+END IF;
+SELECT 'ml2' AS index_name,@n AS candidate_count,@correct AS expected_rows_matching,
+(@after_queries>@before_queries) AS query_executed;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.metric_mutation' AND index_name='mcos';
+SELECT COUNT(*),SUM(IF(v_changed,id BETWEEN 1 AND 10,id<=1024)) INTO @n,@correct FROM
+(SELECT id FROM metric_mutation FORCE INDEX(mcos) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0.1]'),COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.metric_mutation' AND index_name='mcos';
+IF @n<>10 OR @correct<>10 OR @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='mcos stale/wrong model or ANN-path mismatch';
+END IF;
+SELECT 'mcos' AS index_name,@n AS candidate_count,@correct AS expected_rows_matching,
+(@after_queries>@before_queries) AS query_executed;
+SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.metric_mutation' AND index_name='mw';
+SELECT COUNT(*),SUM(IF(w_changed,id BETWEEN 1025 AND 1034,id<=1024)) INTO @n,@correct FROM
+(SELECT id FROM metric_mutation FORCE INDEX(mw) WHERE w IS NOT NULL
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,0.1,0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.metric_mutation' AND index_name='mw';
+IF @n<>10 OR @correct<>10 OR @after_queries<=@before_queries THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='mw stale/wrong model or ANN-path mismatch';
+END IF;
+SELECT 'mw' AS index_name,@n AS candidate_count,@correct AS expected_rows_matching,
+(@after_queries>@before_queries) AS query_executed;
+END|
+CALL check_metric_mutation(FALSE,FALSE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+START TRANSACTION;
+UPDATE metric_mutation SET v=TO_VECTOR('[1,0.1]') WHERE id BETWEEN 1 AND 10;
+CALL check_metric_mutation(TRUE,FALSE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+UPDATE metric_mutation SET w=TO_VECTOR('[1,0.1,0,0,0]') WHERE id BETWEEN 1025 AND 1034;
+CALL check_metric_mutation(TRUE,TRUE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+ROLLBACK;
+CALL check_metric_mutation(FALSE,FALSE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+START TRANSACTION;
+UPDATE metric_mutation SET v=TO_VECTOR('[1,0.1]') WHERE id BETWEEN 1 AND 10;
+UPDATE metric_mutation SET w=TO_VECTOR('[1,0.1,0,0,0]') WHERE id BETWEEN 1025 AND 1034;
+COMMIT;
+CALL check_metric_mutation(TRUE,TRUE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+CALL check_metric_mutation(TRUE,TRUE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+# restart
+SET vector_search_probes=128,
+vector_search_max_expansion_postings=0;
+CALL check_metric_mutation(TRUE,TRUE);
+index_name	candidate_count	expected_rows_matching	query_executed
+ml2	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mcos	10	10	1
+index_name	candidate_count	expected_rows_matching	query_executed
+mw	10	10	1
+DROP PROCEDURE check_metric_mutation;
+DROP TABLE metric_mutation;

@@ -1,0 +1,108 @@
+SET @saved_explain=@@explain_json_format_version;
+SET explain_json_format_version=2;
+SET vector_search_probes=1,vector_search_parallel=OFF,
+vector_search_max_expansion_postings=1000000;
+CREATE TABLE ao_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ao_docs WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+SELECT n,TO_VECTOR(CONCAT('[',IF(n<=10,n,100),',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON ao_docs(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=SQ8);
+CREATE TABLE ao_tags(id INT PRIMARY KEY,doc_id INT NOT NULL,
+label VARCHAR(10) NOT NULL,KEY by_doc(doc_id));
+INSERT INTO ao_tags VALUES(21,2,'keep'),(22,2,'keep'),(31,3,'drop'),(9901,2001,'orphan');
+ANALYZE TABLE ao_docs,ao_tags;
+Table	Op	Msg_type	Msg_text
+test.ao_docs	analyze	status	OK
+test.ao_tags	analyze	status	OK
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [ANN must drive a streaming outer or anti join]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT GROUP_CONCAT(CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')) ORDER BY did,tid) INTO @actual FROM (SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Outer-join output must preserve NULL rows, filtering and legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The outer-join query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id AS did,t.id AS tid FROM ao_tags t RIGHT JOIN ao_docs d FORCE INDEX(vi) ON t.doc_id=d.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [ANN must drive a streaming outer or anti join]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT GROUP_CONCAT(CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')) ORDER BY did,tid) INTO @actual FROM (SELECT d.id AS did,t.id AS tid FROM ao_tags t RIGHT JOIN ao_docs d FORCE INDEX(vi) ON t.doc_id=d.id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Outer-join output must preserve NULL rows, filtering and legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The outer-join query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id WHERE t.label='keep' OR t.id IS NULL ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [ANN must drive a streaming outer or anti join]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT GROUP_CONCAT(CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')) ORDER BY did,tid) INTO @actual FROM (SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id WHERE t.label='keep' OR t.id IS NULL ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [Outer-join output must preserve NULL rows, filtering and legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The outer-join query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id WHERE t.id IS NULL ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [ANN must drive a streaming outer or anti join]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT GROUP_CONCAT(CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')) ORDER BY did,tid) INTO @actual FROM (SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id WHERE t.id IS NULL ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+include/assert.inc [Outer-join output must preserve NULL rows, filtering and legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The outer-join query actually executed IVF_AUX_TABLE]
+EXPLAIN FORMAT=JSON INTO @plan SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id AND t.label='drop' ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 3 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 1
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+include/assert.inc [ANN must drive a streaming outer or anti join]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT GROUP_CONCAT(CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')) ORDER BY did,tid) INTO @actual FROM (SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi) LEFT JOIN ao_tags t ON t.doc_id=d.id AND t.label='drop' ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 3 ROWS ONLY) hits;
+include/assert.inc [Outer-join output must preserve NULL rows, filtering and legitimate fanout]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [The outer-join query actually executed IVF_AUX_TABLE]
+START TRANSACTION;
+UPDATE ao_docs SET v=TO_VECTOR('[0.5,0,0]') WHERE id=2;
+SELECT COUNT(*),COUNT(DISTINCT CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')))
+INTO @rows,@unique_rows FROM
+(SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi)
+LEFT JOIN ao_tags t ON t.doc_id=d.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+include/assert.inc [An own-write duplicate proposal must not repeat outer-join fanout]
+ROLLBACK;
+SET @saved_debug=@@debug;
+SET debug='+d,filesort_force_sort_row_ids';
+SELECT GROUP_CONCAT(CONCAT(did,':',COALESCE(CAST(tid AS CHAR),'NULL')) ORDER BY did,tid)
+INTO @actual FROM
+(SELECT d.id AS did,t.id AS tid FROM ao_docs d FORCE INDEX(vi)
+LEFT JOIN ao_tags t ON t.doc_id=d.id
+ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN),t.id FETCH APPROXIMATE FIRST 4 ROWS ONLY) hits;
+SET debug=@saved_debug;
+include/assert.inc [Row-ID sorting preserves unmatched rows and inner payload identities]
+EXPLAIN FORMAT=JSON INTO @plan SELECT t.id AS tid,d.id AS did FROM ao_tags t LEFT JOIN ao_docs d FORCE INDEX(vi) ON d.id=t.doc_id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+SELECT (JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL) = 0
+AS selected_ann_path_matches_expectation;
+selected_ann_path_matches_expectation
+1
+include/assert.inc [The selected access path must match the query's ANN eligibility]
+SELECT COUNT(*),SUM(did IS NULL),SUM(did IS NOT NULL) INTO @rows,@unmatched,@matched FROM (SELECT t.id AS tid,d.id AS did FROM ao_tags t LEFT JOIN ao_docs d FORCE INDEX(vi) ON d.id=t.doc_id ORDER BY VECTOR_DISTANCE(d.v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+include/assert.inc [Only the genuinely orphaned tag is unmatched]
+DROP TABLE ao_tags,ao_docs;
+SET explain_json_format_version=@saved_explain;
+SET vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT;
+# ANN outer joins: preserved rows, filters, fanout, own writes and NULL payload verified

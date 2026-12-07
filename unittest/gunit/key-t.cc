@@ -24,9 +24,13 @@
 
 #include <gtest/gtest.h>
 
+#include <type_traits>
+
 #include "sql/key.h"  // KEY
 
 namespace key_unittest {
+
+static_assert(std::is_trivially_copyable_v<Vector_index_options>);
 
 /**
   Test the API for setting and getting in-memory estimates.

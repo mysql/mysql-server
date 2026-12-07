@@ -1,4 +1,4 @@
-# Copyright (c) 2006, 2026, Oracle and/or its affiliates. 
+﻿# Copyright (c) 2006, 2026, Oracle and/or its affiliates.
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License, version 2.0,
@@ -367,6 +367,7 @@ SET(SQL_SHARED_SOURCES
   auth/sha2_password_common.cc
   auth/sha2_password.cc
   ../vector-common/vector_conversion.cc
+  ../vector-common/vector_distance.cc
   ssl_wrapper_service.cc
   bootstrap.cc
   check_stack.cc
@@ -411,7 +412,6 @@ SET(SQL_SHARED_SOURCES
   item_regexp_func.cc
   item_row.cc
   item_strfunc.cc
-  item_cloudsql_vector_func.cc
   item_subselect.cc
   item_sum.cc
   window.cc
@@ -420,7 +420,6 @@ SET(SQL_SHARED_SOURCES
   item_inetfunc.cc
   iterators/basic_row_iterators.cc
   iterators/bka_iterator.cc
-  iterators/cloudsql_vector_iterators.cc
   iterators/composite_iterators.cc
   iterators/hash_join_buffer.cc
   iterators/hash_join_chunk.cc
@@ -437,6 +436,7 @@ SET(SQL_SHARED_SOURCES
   json_duality_view/utils.cc
   join_optimizer/access_path.cc
   join_optimizer/build_interesting_orders.cc
+  join_optimizer/vector_index_access.cc
   join_optimizer/common_subexpression_elimination.cc
   join_optimizer/cost_model.cc
   join_optimizer/derived_keys.cc
@@ -497,7 +497,6 @@ SET(SQL_SHARED_SOURCES
   partition_info.cc
   partitioning/partition_handler.cc
   persisted_variable.cc
-  vector_opts.cc
   protocol_classic.cc
   psi_memory_key.cc
   psi_memory_resource.cc
@@ -1064,7 +1063,7 @@ ADD_LIBRARY(sql_dd STATIC
   )
 ADD_DEPENDENCIES(sql_dd ${SQL_DD_GENERATED_DEPENDENCIES})
 TARGET_LINK_LIBRARIES(sql_dd
-  PRIVATE ${SQL_SERVER_HEADER_LIBRARIES} absl::span)
+  PRIVATE ${SQL_SERVER_HEADER_LIBRARIES})
 
 IF(MSVC AND SQL_DD_BASENAME_COLLISION_SOURCES)
   ADD_LIBRARY(sql_dd_basename_collisions STATIC
@@ -1072,7 +1071,7 @@ IF(MSVC AND SQL_DD_BASENAME_COLLISION_SOURCES)
 
   TARGET_LINK_LIBRARIES(sql_dd_basename_collisions
     INTERFACE sql_gis sql_main
-    PRIVATE ${SQL_SERVER_HEADER_LIBRARIES} absl::span)
+    PRIVATE ${SQL_SERVER_HEADER_LIBRARIES})
   TARGET_LINK_LIBRARIES(sql_dd INTERFACE sql_dd_basename_collisions)
 
   ADD_DEPENDENCIES(sql_dd_basename_collisions
@@ -1606,3 +1605,12 @@ ADD_CUSTOM_TARGET(distclean
 ADD_CUSTOM_TARGET(show-dist-name
   COMMAND ${CMAKE_COMMAND} -E echo "${CPACK_PACKAGE_FILE_NAME}"
 )
+
+
+# The distance kernels promise identical reduction results across CPU tiers.
+# Contraction would give FMA-capable CPUs different rounding. MSVC uses the
+# translation unit's fp_contract pragma instead of this GCC/Clang option.
+IF(MY_COMPILER_IS_GNU_OR_CLANG AND NOT WIN32_CLANG)
+  ADD_COMPILE_FLAGS(
+    ../vector-common/vector_distance.cc COMPILE_FLAGS -ffp-contract=off)
+ENDIF()

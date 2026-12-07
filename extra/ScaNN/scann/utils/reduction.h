@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -29,7 +30,10 @@ namespace research_scann {
 
 template <typename T, typename U, typename Reduce>
 
-__attribute__((no_sanitize("alignment"))) auto DensePairAccumulate(
+#if !defined(_MSC_VER) || defined(__clang__)
+__attribute__((no_sanitize("alignment")))
+#endif
+ auto DensePairAccumulate(
     T* a, U* b, size_t size, Reduce reduce) -> AccumulatorTypeFor<T, U> {
   using AT = AccumulatorTypeFor<T, U>;
   AT result0 = 0;

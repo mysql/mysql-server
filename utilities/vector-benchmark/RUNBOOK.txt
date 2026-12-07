@@ -1,0 +1,282 @@
+Copyright (c) 2026, Oracle and/or its affiliates.
+
+Google / IVF_AUX_TABLE benchmark: complete developer setup
+==================================================
+
+This document starts with an empty Linux VM and a developer workstation.
+Run the benchmark only on a machine you may use for this purpose. Coordinate
+with its other users: builds, MTR, fuzzers and other benchmarks must not overlap
+these measurements. All cooperating jobs should use the same operation lock.
+
+The controller (bench.py) supports Windows, Linux and macOS. It needs Python
+3.9 or newer and an SSH client. It does not compile MySQL locally. There is no
+separate build.py: worker.py does the builds on Linux. The remote worker needs
+Linux facilities including flock, /proc and Unix-domain sockets.
+
+0. Obtain the harness on the workstation
+----------------------------------------
+Obtain this entire utilities/vector-benchmark directory, not just bench.py. Keep
+bench.py, worker.py, seeds.py, common.py and report.py together. The examples
+below assume your current directory is the MySQL checkout containing it.
+
+Replace USER@HOST and /path/to/vector-bench with your SSH destination and the
+absolute workspace path on that host. Use the same path in your site file.
+
+Verify the controller installation locally:
+
+  python --version
+  python utilities/vector-benchmark/bench.py --help
+
+Use python3 instead of python if that is your Python 3 command. Only the Python
+standard library is needed on the workstation. PyMySQL is needed on the VM.
+
+1. Establish SSH access manually
+-------------------------------
+Use your normal SSH account/key setup. Verify the host fingerprint through
+your normal trusted channel and establish an interactive connection once:
+
+  ssh USER@HOST
+
+Then check that noninteractive login works:
+
+  ssh -oBatchMode=yes USER@HOST true
+
+The runner does not create accounts, configure keys, accept new host keys or
+answer password prompts. It uses the existing SSH configuration/agent.
+
+On Windows, OpenSSH works with the same commands. Alternatively establish a
+PuTTY connection once and load the key into Pageant, then verify with PowerShell:
+
+  & 'C:/Program Files/PuTTY/plink.exe' -batch -T USER@HOST true
+
+Pass --ssh 'C:/Program Files/PuTTY/plink.exe' to EVERY bench.py command when
+using PuTTY. The runner does not require WSL, Git Bash or Windows-specific
+Python packages. Unix backslash line continuations shown below are for bash;
+in PowerShell put the command on one line or use PowerShell's backtick.
+
+In Git Bash on Windows, prefix each command with MSYS_NO_PATHCONV=1 so that
+remote Linux paths are not converted into local Windows paths. For example:
+
+  MSYS_NO_PATHCONV=1 python utilities/vector-benchmark/bench.py status \
+    --ssh 'C:/Program Files/PuTTY/plink.exe' --host USER@HOST \
+    --path /path/to/vector-bench \
+    --bootstrap-python /usr/bin/python3.11 --run RUN_ID
+
+2. Prepare the remote workspace and build dependencies manually
+--------------------------------------------------------------
+The commands in this section run INSIDE the Linux SSH session:
+
+  mkdir -p /path/to/vector-bench
+  cd /path/to/vector-bench
+  df -h .
+  free -h
+  nproc
+
+Do not put these large unpacked working files in a quota-limited NFS home.
+Prefer a local filesystem. Writable datadir clones use full physical copies
+(cp --reflink=never), followed by sync before server startup. They never use
+reflinks or hardlinks: deferred copy-on-write work can disturb measurements.
+Our fresh VM had about 168 GiB free and 64 GiB RAM. That is an observed starting
+point, not a measured minimum. The supplied recipe requires 40 GiB free before
+each new build, but the combined builds, seeds and clones need more space.
+The default buffer pool is 12 GiB and the worker also requires 4 GiB available
+memory above that. Choose build parallelism appropriate for the machine.
+
+Install the normal MySQL build dependencies for BOTH selected revisions, plus:
+
+  - Git, C/C++ compiler, CMake and Ninja
+  - Python >=3.9 with PyMySQL
+  - Linux util-linux/coreutils tools, including flock, lscpu and cp
+  - MySQL's required development headers/tools, including OpenSSL, ncurses,
+    libaio, libtirpc, rpcgen and bison on the Oracle Linux 8 setup used here
+
+Package names and repositories depend on the OS. Have the VM administrator
+install missing packages; the benchmark does not run sudo or install them.
+If PyMySQL is absent, a virtual environment is an option:
+
+  python3.11 -m venv /path/to/vector-bench/python-env
+  /path/to/vector-bench/python-env/bin/python -m pip install PyMySQL
+
+Set site.json's python to that interpreter. Otherwise use the installed Python
+which can import PyMySQL. Configure --bootstrap-python separately if the
+remote default python3 is older than 3.9.
+
+Check the actual paths you intend to configure, for example:
+
+  /opt/rh/gcc-toolset-14/root/usr/bin/g++ --version
+  /usr/bin/cmake --version
+  /usr/bin/ninja-build --version
+  /usr/bin/python3.11 -c 'import sys,pymysql; print(sys.version)'
+
+Our new VM already had those tools; we installed no packages. The fresh-build
+trial is what checks whether the selected revisions need any additional ones.
+
+3. Make both source revisions available on the VM manually
+---------------------------------------------------------
+bench.py does NOT fetch your developer repository or upload Git history.
+worker.py DOES create isolated detached checkouts from a configured remote
+repository and build the requested revisions. Provision that repository once.
+
+If both revisions are published to an accessible Git remote, on the VM run:
+
+  cd /path/to/vector-bench
+  git clone --mirror YOUR_REPOSITORY_URL repository.git
+
+For later revisions refresh the mirror before launching a benchmark:
+
+  git -C /path/to/vector-bench/repository.git fetch --prune origin
+
+The repository URL must contain the actual Google and two-IVFs commits you
+intend to compare, not just upstream MySQL. If they are in different remotes,
+fetch the required second ref into this repository explicitly.
+
+If the commits exist only on your workstation, an alternative is a Git bundle.
+On the workstation, in the source repository:
+
+  git bundle create benchmark.bundle mysql-trunk-google mysql-trunk-two-ivfs
+  git bundle verify benchmark.bundle
+  scp benchmark.bundle USER@HOST:/path/to/vector-bench/
+
+Then on the VM, instead of cloning the URL:
+
+  cd /path/to/vector-bench
+  git clone --bare benchmark.bundle repository.git
+
+A bundle may be large because it includes reachable history. Budget space
+before creating it. For subsequent bundles, fetch the desired refs from the
+bundle into the existing repository instead of cloning over it. Windows users
+may use pscp instead of scp. Do not push unpublished commits merely to run this
+benchmark unless your normal workflow calls for it.
+
+Verify BOTH requested revisions on the VM (replace placeholders with full SHAs):
+
+  git -C /path/to/vector-bench/repository.git cat-file -t GOOGLE_SHA
+  git -C /path/to/vector-bench/repository.git cat-file -t TWO_IVFS_SHA
+  git -C /path/to/vector-bench/repository.git fsck --full
+
+Both cat-file commands must print commit. The runner resolves refs to immutable
+SHAs, but specifying full SHAs makes the intended experiment easier to review.
+Keep this repository intact: isolated builds may share its Git object store.
+
+4. Register the site configuration once
+--------------------------------------
+On the workstation, copy utilities/vector-benchmark/site.example.json to my-site.json
+and edit it. Use remote paths, not workstation paths. At minimum check:
+
+  repository: /path/to/vector-bench/repository.git
+  python: interpreter which imports PyMySQL
+  cmake: remote CMake executable
+  environment.CC and environment.CXX: same compiler for both revisions
+  cmake_args: Ninja executable and platform-specific MySQL requirements
+  backend_cmake_args: features needed by each branch
+  build_jobs: initially 4 in our example
+  lock: /path/to/shared/benchmark.lock
+
+No passwords or keys belong in this JSON. The runner forces Release, -O3
+-DNDEBUG and LTO off; it records the effective compiler/configuration hashes.
+It does not apply source patches to make an incompatible revision compile.
+
+From the workstation:
+
+  python utilities/vector-benchmark/bench.py configure \
+    --host USER@HOST --path /path/to/vector-bench \
+    --bootstrap-python /usr/bin/python3.11 --site my-site.json
+
+configure creates the workspace if necessary and writes site.json, but it does
+not create/fetch the repository or install dependencies. It refuses to overwrite
+an existing site.json. Review/edit that remote file explicitly for later changes;
+each run snapshots its configuration.
+
+Build directories are separate caches, not one checkout switched between refs.
+Each backend has builds/BACKEND-CACHEKEY/source and /build. The cache key uses
+the commit and the recorded compiler/CMake configuration. Completed builds are
+reused after hash verification; new commits/configurations create new builds.
+There is no incremental compilation across different revisions. Incomplete
+builds remain for inspection and are not automatically reused.
+
+5. Start the experiment from the workstation
+-------------------------------------------
+For the complete default query comparison:
+
+  python utilities/vector-benchmark/bench.py run \
+    --host USER@HOST --path /path/to/vector-bench \
+    --bootstrap-python /usr/bin/python3.11 \
+    --google GOOGLE_SHA --two-ivfs TWO_IVFS_SHA --detach
+
+Record the returned run ID and PID. --detach survives workstation shutdown or
+SSH disconnection. Without --detach the controller waits, fetches the results
+and prints the table automatically; the work still runs remotely.
+
+There is no manual checkout/build/CSV/load/seed step after this command. The
+worker builds both revisions, generates the input, aligns and verifies matched
+physical seeds, then measures Google/traditional and IVF_AUX_TABLE with both
+optimizers. Builds and measurements are serialized under the machine lock.
+
+Defaults: 1M rows, 768 dimensions, 5000 lists, SQ8, EUCLIDEAN, 12 GiB buffer pool,
+78 scenarios, 16 query vectors, three repetitions and three rotated blocks:
+33,696 timed SELECTs in total. This version measures queries, not index creation
+or DML performance. See README.txt for the exact workload and interpretation.
+
+For the expanded 105-scenario comparison (45,360 SELECTs), including the
+matched-heap controls, with an 8 MiB sort budget on both implementations, add:
+
+  --heap-matched --session sort_buffer_size=8388608
+
+For a quick settings/heap-policy smoke run against existing seeds and builds:
+
+  --heap-matched --cases 21,93 --session sort_buffer_size=8388608 \
+  --query-count 1 --repeats 1 --blocks 1
+
+Do not change --rows/--dimensions/--lists/--random-seed if reusing an existing
+seed. Use its original parameters and the seed policy below. This six-query
+smoke checks execution, not comparative performance.
+
+Other session settings use repeatable --session NAME=VALUE. Per-backend
+--google-session and --two-ivfs-session override shared values. Values are
+literals, not SQL; byte sizes must be integers. Settings are checked before
+warmup and captured in the evidence. See README.txt for restrictions/examples.
+New reports include per-query spill counts and heap-policy labels, so matched
+controls and standard cases can be distinguished without inspecting scripts.
+
+Seed policy needs no switch on the first run. For later revisions:
+
+  --reuse-seed       explicitly reuse a verified compatible workload/model
+                    generated by other commits; record both sets of commits
+  --regenerate-seed  generate a new pair; retain the earlier pair
+
+An exact commit/workload/recipe match is reused automatically. An unmatched
+existing seed without an explicit policy stops before builds. Reuse cannot
+override incompatible dimensions/layouts or failed integrity checks.
+
+6. Monitor and collect
+----------------------
+From the workstation, using the returned RUN_ID:
+
+  python utilities/vector-benchmark/bench.py status \
+    --host USER@HOST --path /path/to/vector-bench \
+    --bootstrap-python /usr/bin/python3.11 --run RUN_ID
+
+  python utilities/vector-benchmark/bench.py fetch \
+    --host USER@HOST --path /path/to/vector-bench \
+    --bootstrap-python /usr/bin/python3.11 --run RUN_ID --output benchmark-results
+
+fetch requires a completed run. It verifies evidence and recomputes the summary
+locally. Open benchmark-results/RUN_ID/summary.html, or share summary.csv/txt
+with the provenance. Use a new output directory if that run was fetched before.
+
+On failure, status includes the error. Inspect remote runs/RUN_ID/runner.log,
+failure.txt and builds/BACKEND-CACHEKEY/{clone,checkout,configure,build}.log.
+The first error is evidence, not permission to change the compared revisions.
+Resolve dependency/configuration problems explicitly. Incomplete build caches
+are not silently resumed, and incomplete timing blocks are not reported as
+successful. Do not launch duplicate runs while the first worker is alive.
+
+7. Subsequent runs and cleanup
+-----------------------------
+Fetch new revisions into the source repository, choose the seed policy, and
+repeat step 5. Matching verified builds are cached. Successful disposable
+datadirs are removed automatically; seeds/builds and concise reports remain.
+Failed datadirs remain for investigation. After investigating failures, remove
+obsolete artifacts according to your team's policy, checking active processes
+and dependent runs first. Do not delete the repository object store underneath
+shared clones. The tool does not delete old build/seed caches automatically.

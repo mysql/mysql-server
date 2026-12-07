@@ -1,0 +1,16 @@
+# An unregistered algorithm must fail rather than silently selecting IVF_AUX_TABLE.
+CREATE TABLE backend_selection(id INT PRIMARY KEY,v VECTOR(3));
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX vi ON backend_selection(v) USING IVF(lists=1);
+--error ER_PARSE_ERROR
+ALTER TABLE backend_selection ADD VECTOR INDEX vi(v) USING nonexistent(lists=1);
+--error ER_PARSE_ERROR
+CREATE TABLE unsupported_backend(id INT PRIMARY KEY,v VECTOR(3),
+  VECTOR INDEX vi(v) USING nonexistent(lists=1));
+--let $assert_text=Rejected algorithms do not publish indexes or tables
+--let $assert_cond=`SELECT (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='backend_selection' AND index_type='VECTOR')=0 AND (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='unsupported_backend')=0`
+--source include/assert.inc
+DROP TABLE backend_selection;
+--enable_result_log
+--enable_query_log
+--echo Unregistered vector algorithms are rejected before storage creation.

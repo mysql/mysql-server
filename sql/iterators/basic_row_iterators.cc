@@ -134,22 +134,18 @@ int IndexScanIterator<true>::DoRead() {  // Backward read.
 template class IndexScanIterator<true>;
 template class IndexScanIterator<false>;
 
-IndexDistanceScanIterator::IndexDistanceScanIterator(THD *thd, TABLE *table,
-                                                     int idx,
-                                                     QUICK_RANGE *query_mbr,
-                                                     double expected_rows,
-                                                     ha_rows *examined_rows)
+IndexDistanceScanIterator::IndexDistanceScanIterator(
+    THD *thd, TABLE *table, int idx, QUICK_RANGE *query_range,
+    double expected_rows, ha_rows *examined_rows, ha_rows vector_limit,
+    bool vector_post_filtering)
     : TableRowIterator(thd, table),
       m_record(table->record[0]),
       m_idx(idx),
-      m_query_mbr(query_mbr),
+      m_query_range(query_range),
+      m_vector_limit(vector_limit),
+      m_vector_post_filtering(vector_post_filtering),
       m_expected_rows(expected_rows),
       m_examined_rows(examined_rows) {}
-
-// WL9440: purecov should be removed from below functions
-// i.e. IndexDistanceScanIterator destructor,
-// IndexDistanceScanIterator::DoInit(), IndexDistanceScanIterator::DoRead()
-// when innodb implements index distance scan.
 
 bool IndexDistanceScanIterator::DoInit() {
   if (!table()->file->inited) {
@@ -165,30 +161,27 @@ bool IndexDistanceScanIterator::DoInit() {
       return true;
     }
   }
+  if (table()->key_info[m_idx].flags & HA_VECTOR)
+    table()->file->configure_vector_scan(m_vector_limit,
+                                         m_vector_post_filtering);
   m_first = true;
   return false;
 }
 
-int IndexDistanceScanIterator::DoRead() {  // Forward read.
+int IndexDistanceScanIterator::DoRead() {
+  handler *const file = table()->file;
   int error;
   if (m_first) {
-    error = table()->file->ha_index_read_map(m_record, m_query_mbr->min_key,
-                                             m_query_mbr->min_keypart_map,
-                                             m_query_mbr->rkey_func_flag);
+    error = file->ha_index_read_map(m_record, m_query_range->min_key,
+                                    m_query_range->min_keypart_map,
+                                    m_query_range->rkey_func_flag);
     m_first = false;
   } else {
-    /* purecov: begin deadcode */
-    error = table()->file->ha_index_next_same(m_record, m_query_mbr->min_key,
-                                              m_query_mbr->min_length);
-    /* purecov: end */
+    error = file->ha_index_next_same(m_record, m_query_range->min_key,
+                                     m_query_range->min_length);
   }
-
   if (error) return HandleError(error);
-  /* purecov: begin deadcode */
-  if (m_examined_rows != nullptr) {
-    ++*m_examined_rows;
-  }
-  /* purecov: end */
+  if (m_examined_rows != nullptr) ++*m_examined_rows;
   return 0;
 }
 

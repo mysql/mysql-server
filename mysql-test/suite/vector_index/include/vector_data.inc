@@ -7,7 +7,7 @@ if ($primary_col_name == '') {
 if ($vector_col_name == '') {
    --let $vector_col_name=j
 }
---eval CREATE TABLE $table_name($primary_col_name INT PRIMARY KEY AUTO_INCREMENT, $vector_col_name VECTOR(3) USING VARBINARY);
+--eval CREATE TABLE $table_name($primary_col_name INT PRIMARY KEY AUTO_INCREMENT, $vector_col_name VECTOR(3));
 --eval INSERT INTO $table_name ($vector_col_name) VALUES (string_to_vector('[           0.7916395,            0.0248619,            0.6369655]'));
 --eval INSERT INTO $table_name ($vector_col_name) VALUES (string_to_vector('[           0.8622810,            0.7077932,            0.4079444]'));
 --eval INSERT INTO $table_name ($vector_col_name) VALUES (string_to_vector('[           0.3135886,            0.2384276,            0.9558270]'));

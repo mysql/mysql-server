@@ -7068,20 +7068,19 @@ type_conversion_status Field_vector::store_decimal(const my_decimal *) {
 
 type_conversion_status Field_vector::store(const char *from, size_t length,
                                            const CHARSET_INFO *cs) {
-  uint32 dimensions = get_dimensions(length, Field_vector::precision);
-  if (dimensions == UINT32_MAX || cs != &my_charset_bin) {
+  uint32_t dims = dimensions(length, Field_vector::precision);
+  if (dims == 0 || cs != &my_charset_bin) {
     my_error(ER_DATA_INCOMPATIBLE_WITH_VECTOR, MYF(0), "string", length);
     return TYPE_ERR_BAD_VALUE;
   }
 
-  if (dimensions != get_max_dimensions()) {
-    my_error(ER_VECTOR_DATA_DIMENSION_MISMATCH, MYF(0), dimensions,
-             get_max_dimensions());
-    return TYPE_ERR_BAD_VALUE;
+  if (dims > get_max_dimensions()) {
+    set_warning(Sql_condition::SL_WARNING, ER_DATA_TOO_LONG, 1);
+    return TYPE_WARN_TRUNCATED;
   }
 
   /* Check for NAN or INF value in the vector. */
-  for (uint32 i = 0; i < dimensions; i++) {
+  for (uint32_t i = 0; i < dims; i++) {
     float to_store = 0;
     memcpy(&to_store, from + sizeof(float) * i, sizeof(float));
     if (std::isnan(to_store) || std::isinf(to_store)) {
@@ -7095,7 +7094,7 @@ type_conversion_status Field_vector::store(const char *from, size_t length,
     reset();
     return TYPE_ERR_OOM;
   }
-  for (uint32 i = 0; i < dimensions; i++) {
+  for (uint32_t i = 0; i < dims; i++) {
     float to_store = 0;
     memcpy(&to_store, from + sizeof(float) * i, sizeof(float));
     float4store(value.ptr() + i * sizeof(float), to_store);
@@ -7116,9 +7115,10 @@ String *Field_vector::val_str(String *, String *val_ptr) const {
     uint32 length = get_length(ptr);
 #ifdef WORDS_BIGENDIAN
     val_ptr->alloc(length);
-    uint32 dimensions = get_dimensions(length, Field_vector::precision);
+    uint32_t dims = dimensions(length, Field_vector::precision);
+    assert(dims != 0);
     float *to_store = pointer_cast<float *>(val_ptr->ptr());
-    for (uint32 i = 0; i < dimensions; i++) {
+    for (uint32_t i = 0; i < dims; i++) {
       to_store[i] =
           float4get(pointer_cast<const uchar *>(blob + i * sizeof(float)));
     }
@@ -9242,9 +9242,10 @@ uint32 calc_key_length(enum_field_types sql_type, uint32 length,
     case MYSQL_TYPE_BLOB:
     case MYSQL_TYPE_GEOMETRY:
     case MYSQL_TYPE_JSON:
-    case MYSQL_TYPE_VECTOR:
       return 0;
     case MYSQL_TYPE_VARCHAR:
+      return length;
+    case MYSQL_TYPE_VECTOR:
       return length;
     case MYSQL_TYPE_ENUM:
       return get_enum_pack_length(elements);

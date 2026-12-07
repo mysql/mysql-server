@@ -36,9 +36,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <climits>
 #include <cmath>    // std::isfinite
 #include <cstddef>  // size_t
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1085,6 +1087,7 @@ String *Item_func_concat::val_str(String *str) {
 
 bool Item_func_concat::resolve_type(THD *thd) {
   if (param_type_is_default(thd, 0, -1)) return true;
+  if (reject_vector_args()) return true;
 
   ulonglong char_length = 0;
 
@@ -1649,6 +1652,7 @@ String *Item_func_substr::val_str(String *str) {
 bool Item_func_substr::resolve_type(THD *thd) {
   if (param_type_is_default(thd, 0, 1)) return true;
   if (param_type_is_default(thd, 1, 3, MYSQL_TYPE_LONGLONG)) return true;
+  if (reject_vector_args()) return true;
 
   uint32 max_char_length = args[0]->max_char_length();
 
@@ -4228,13 +4232,13 @@ String *Item_func_from_vector::val_str_ascii(String *str) {
     return error_str();
   }
 
-  uint32 input_dims = get_dimensions(res->length(), Field_vector::precision);
-  if (input_dims == UINT32_MAX) {
+  uint32 input_dims = dimensions(res->length(), Field_vector::precision);
+  if (input_dims == 0) {
     my_error(ER_TO_VECTOR_CONVERSION, MYF(0), res->length(), res->ptr());
     return error_str();
   }
   uint32 out_length = input_dims * Item_func_from_vector::per_value_chars;
-  if (input_dims == 0 || out_length > Item_func_from_vector::max_output_bytes) {
+  if (out_length > Item_func_from_vector::max_output_bytes) {
     res->replace(32, 5, "... \0", 5);
     my_error(ER_DATA_OUT_OF_RANGE, MYF(0), res->ptr(), func_name());
     return error_str();
@@ -4250,6 +4254,141 @@ String *Item_func_from_vector::val_str_ascii(String *str) {
 
   buffer.length(out_length);
   return &buffer;
+}
+
+bool Item_func_vector_trim::resolve_type(THD *thd) {
+  if (param_type_is_default(thd, 0, 1, MYSQL_TYPE_VECTOR)) return true;
+  if (Item_vector_func::resolve_type(thd)) {
+    return true;
+  }
+  if (reject_geometry_args()) return true;
+
+  if (args[0]->data_type() != MYSQL_TYPE_VECTOR &&
+      args[0]->data_type() != MYSQL_TYPE_NULL) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+
+  // TRIM arguments must be const and must not be of type VECTOR
+  if (args[1]->data_type() == MYSQL_TYPE_VECTOR || !args[1]->const_item()) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+  longlong trim = args[1]->val_int();
+  if (thd->is_error()) {
+    return true;
+  }
+  if (args[1]->null_value) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+  const Integer_value trim_val(trim, args[1]->unsigned_flag);
+  if (trim_val.is_negative() || Integer_value(INT_MAX32, false) < trim_val ||
+      trim < 1) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+  longlong offset = 0;
+  if (arg_count > 2) {
+    if (args[2]->data_type() == MYSQL_TYPE_VECTOR || !args[2]->const_item()) {
+      my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+      return true;
+    }
+    offset = args[2]->val_int();
+    if (thd->is_error()) {
+      return true;
+    }
+    if (args[2]->null_value) {
+      my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+      return true;
+    }
+    const Integer_value offs_val(offset, args[2]->unsigned_flag);
+    if (offs_val.is_negative() || Integer_value(INT_MAX32, false) < offs_val) {
+      my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+      return true;
+    }
+  }
+  const uint32_t source_dims = args[0]->data_type() == MYSQL_TYPE_VECTOR
+                                   ? args[0]->vector_dims()
+                                   : Field_vector::max_dimensions;
+  assert(source_dims != 0);
+  if (trim + offset > source_dims) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+  m_offset = static_cast<uint32_t>(offset);
+  m_trim = static_cast<uint32_t>(trim);
+  set_data_type_vector(Field_vector::dimension_bytes(m_trim));
+  return false;
+}
+
+String *Item_func_vector_trim::val_str(String *str) {
+  assert(fixed);
+  null_value = false;
+  String *res = args[0]->val_str(str);
+  if (res == nullptr) {
+    null_value = args[0]->null_value;
+    return nullptr;
+  }
+  uint32_t input_dims = dimensions(res->length(), Field_vector::precision);
+
+  if (m_offset >= input_dims) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return nullptr;
+  }
+  uint32_t length = min(input_dims - m_offset, m_trim);
+  tmp_value.set(*res, Field_vector::precision * m_offset,
+                Field_vector::precision * length);
+  return &tmp_value;
+}
+
+bool Item_func_vector_concat::resolve_type(THD *thd) {
+  if (param_type_is_default(thd, 0, -1, MYSQL_TYPE_VECTOR)) return true;
+  uint32_t length = 0;
+  for (uint i = 0; i < arg_count; i++) {
+    if (args[i]->data_type() != MYSQL_TYPE_VECTOR &&
+        args[i]->data_type() != MYSQL_TYPE_NULL) {
+      my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+      return true;
+    }
+    if (args[i]->data_type() == MYSQL_TYPE_VECTOR) {
+      uint32_t source_dims = args[i]->vector_dims();
+      assert(source_dims != 0);
+
+      length += source_dims;
+      if (length > Field_vector::max_dimensions) {
+        length = Field_vector::max_dimensions;
+      }
+    }
+  }
+  // Vectors cannot have zero length
+  if (length == 0) {
+    length = 1;
+  }
+  set_data_type_vector(Field_vector::dimension_bytes(length));
+
+  return false;
+}
+
+String *Item_func_vector_concat::val_str(String *str) {
+  null_value = false;
+  tmp_value.length(0);
+  for (uint i = 0; i < arg_count; i++) {
+    String *string = args[i]->val_str(str);
+    if (string == nullptr) {
+      null_value = args[i]->null_value;
+      return nullptr;
+    }
+    size_t length = tmp_value.length() + string->length();
+    if (length > Field_vector::dimension_bytes(vector_dims())) {
+      my_error(ER_EXCEEDS_VECTOR_MAX_DIMENSIONS, MYF(0),
+               Field_vector::dimension_bytes(length), length,
+               Field_vector::dimension_bytes(vector_dims()), vector_dims(), "");
+      return nullptr;
+    }
+    tmp_value.append(*string);
+  }
+  return &tmp_value;
 }
 
 String *Item_func_uncompress::val_str(String *str) {

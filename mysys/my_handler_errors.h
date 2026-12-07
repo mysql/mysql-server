@@ -125,9 +125,7 @@ static const char *handler_error_messages[] = {
     "Invalid table name",
     "Path is too long for the OS",
     "Histogram sampling initialization failed",
-    "Too many nested sub-expressions in a full-text search",
-    "Vector ANN search failed",
-    "Vector ANN search exhausted all datapoints"};
+    "Too many nested sub-expressions in a full-text search"};
 
 // clang-format on
 

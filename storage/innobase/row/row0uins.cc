@@ -51,6 +51,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0roll.h"
 #include "trx0trx.h"
 #include "trx0undo.h"
+#include "vector0common.h"
 
 /*************************************************************************
 IMPORTANT NOTE: Any operation that generates redo MUST check that there
@@ -405,7 +406,8 @@ static dberr_t row_undo_ins_remove_multi_sec(dict_index_t *index,
   while (index != nullptr) {
     dtuple_t *entry;
 
-    if (index->type & DICT_FTS || dict_index_is_vector(index)) {
+    /* The row-undo hook below repairs vector postings through their backend. */
+    if ((index->type & DICT_FTS) || index->is_vector()) {
       dict_table_next_uncorrupted_index(index);
       continue;
     }
@@ -490,6 +492,11 @@ dberr_t row_undo_ins(undo_node_t *node, /*!< in: row undo node */
   dict_table_skip_corrupt_index(node->index);
 
   err = row_undo_ins_remove_sec_rec(node, thr);
+
+  if (err == DB_SUCCESS) {
+    err = innobase_vector_on_undo_insert(node->table, node->row,
+                                         {node->trx.id, node->roll_ptr});
+  }
 
   if (err == DB_SUCCESS) {
     log_free_check();

@@ -11755,12 +11755,12 @@
                 "comment": "",
                 "generation_expression": "",
                 "generation_expression_utf8": "",
-                "options": "interval_count=5;",
+                "options": "interval_count=6;",
                 "se_private_data": "table_id=X",
                 "engine_attribute": "",
                 "secondary_engine_attribute": "",
                 "column_key": 1,
-                "column_type_utf8": "enum('PRIMARY','UNIQUE','MULTIPLE','FULLTEXT','SPATIAL')",
+                "column_type_utf8": "enum('PRIMARY','UNIQUE','MULTIPLE','FULLTEXT','SPATIAL','VECTOR')",
                 "elements": [
                     {
                         "name": "UFJJTUFSWQ==", "decoded-name": "PRIMARY",
@@ -11781,6 +11781,10 @@
                     {
                         "name": "U1BBVElBTA==", "decoded-name": "SPATIAL",
                         "index": 5
+                    },
+                    {
+                        "name": "VkVDVE9S", "decoded-name": "VECTOR",
+                        "index": 6
                     }
                 ],
                 "collation_id": X,
@@ -11796,7 +11800,7 @@
                 "is_virtual": false,
                 "hidden": 1,
                 "ordinal_position": 5,
-                "char_length": 33,
+                "char_length": 39,
                 "numeric_precision": 0,
                 "numeric_scale": 0,
                 "numeric_scale_null": true,
@@ -11814,12 +11818,12 @@
                 "comment": "",
                 "generation_expression": "",
                 "generation_expression_utf8": "",
-                "options": "interval_count=5;",
+                "options": "interval_count=6;",
                 "se_private_data": "table_id=X",
                 "engine_attribute": "",
                 "secondary_engine_attribute": "",
                 "column_key": 1,
-                "column_type_utf8": "enum('SE_SPECIFIC','BTREE','RTREE','HASH','FULLTEXT')",
+                "column_type_utf8": "enum('SE_SPECIFIC','BTREE','RTREE','HASH','FULLTEXT','IVF_AUX_TABLE')",
                 "elements": [
                     {
                         "name": "U0VfU1BFQ0lGSUM=", "decoded-name": "SE_SPECIFIC",
@@ -11840,6 +11844,10 @@
                     {
                         "name": "RlVMTFRFWFQ=", "decoded-name": "FULLTEXT",
                         "index": 5
+                    },
+                    {
+                        "name": "SVZGX0FVWF9UQUJMRQ==", "decoded-name": "IVF_AUX_TABLE",
+                        "index": 6
                     }
                 ],
                 "collation_id": X,

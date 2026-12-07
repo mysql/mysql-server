@@ -294,14 +294,14 @@ inline void ResolveQueryBlock(
                     query_block->fields, /*reset_with_sum_func=*/false,
                     /*save_sum_fields=*/false);
 
-  if (query_block->select_limit != nullptr) {
+  if (query_block->result_limit() != nullptr) {
     query_block->master_query_expression()->select_limit_cnt =
-        query_block->select_limit->val_int();
+        query_block->result_limit()->val_uint();
   }
 
-  if (query_block->offset_limit != nullptr) {
+  if (query_block->result_offset() != nullptr) {
     query_block->master_query_expression()->offset_limit_cnt =
-        query_block->offset_limit->val_int();
+        query_block->result_offset()->val_uint();
   }
 
   thd->lex->set_current_query_block(saved_current_query_block);

@@ -2053,8 +2053,8 @@ bool check_key_in_view(THD *thd, Table_ref *view, const Table_ref *table_ref) {
   */
   if ((!view->is_view() && !view->belong_to_view) ||
       thd->lex->sql_command == SQLCOM_INSERT ||
-      thd->lex->query_block->select_limit == nullptr)
-    return false; /* it is normal table or query without LIMIT */
+      !thd->lex->query_block->has_limits())
+    return false; /* it is normal table or query without OFFSET/LIMIT */
 
   TABLE *const table = table_ref->table;
   view = view->top_table();

@@ -60,11 +60,11 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "row0row.h"
 #include "row0sel.h"
 #include "row0upd.h"
-#include "vector0dd.h"
-#include "vector0index.h"
 #include "trx0rec.h"
 #include "trx0undo.h"
 #include "usr0sess.h"
+#include "vector0common.h"
+#include "vector0interface.h"
 
 #include <debug_sync.h>
 #include "my_dbug.h"
@@ -2399,10 +2399,10 @@ static void row_ins_temp_prebuilt_tree_modified(dict_table_t *table) {
   }
 }
 
-dberr_t row_ins_clust_index_entry_low(uint32_t flags, ulint mode,
-                                      dict_index_t *index, ulint n_uniq,
-                                      dtuple_t *entry, que_thr_t *thr,
-                                      bool dup_chk_only) {
+dberr_t row_ins_clust_index_entry_low(
+    uint32_t flags, ulint mode, dict_index_t *index, ulint n_uniq,
+    dtuple_t *entry, que_thr_t *thr, bool dup_chk_only,
+    innobase_vector_mutation_context *vector_context) {
   btr_pcur_t pcur;
   btr_cur_t *cursor;
   dberr_t err = DB_SUCCESS;
@@ -2564,6 +2564,16 @@ dberr_t row_ins_clust_index_entry_low(uint32_t flags, ulint mode,
                                               &offsets_heap, entry_heap, entry,
                                               thr, &mtr);
 
+    if (err == DB_SUCCESS && vector_context != nullptr &&
+        !(flags & BTR_NO_UNDO_LOG_FLAG)) {
+      /* Reusing a delete-marked clustered record creates update undo, not
+      insert undo. Read the actual record token rather than the input tuple's
+      old system fields. */
+      *vector_context = {
+          thr_get_trx(thr)->id,
+          row_get_rec_roll_ptr(btr_cur_get_rec(cursor), index, offsets)};
+    }
+
     if (err == DB_SUCCESS && dict_index_is_online_ddl(index)) {
       row_log_table_insert(btr_cur_get_rec(cursor), entry, index, offsets);
     }
@@ -2597,6 +2607,12 @@ dberr_t row_ins_clust_index_entry_low(uint32_t flags, ulint mode,
           row_ins_temp_prebuilt_tree_modified(index->table);
         }
       }
+    }
+
+    if (err == DB_SUCCESS && vector_context != nullptr &&
+        !(flags & BTR_NO_UNDO_LOG_FLAG)) {
+      *vector_context = {thr_get_trx(thr)->id,
+                         row_get_rec_roll_ptr(insert_rec, index, offsets)};
     }
 
     if (big_rec != nullptr) {
@@ -3115,9 +3131,9 @@ dberr_t row_ins_clust_index_entry(
     dict_index_t *index, /*!< in: clustered index */
     dtuple_t *entry,     /*!< in/out: index entry to insert */
     que_thr_t *thr,      /*!< in: query thread */
-    bool dup_chk_only)
-/*!< in: if true, just do duplicate check
-and return. don't execute actual insert. */
+    bool dup_chk_only, /*!< in: only check for duplicates, without inserting */
+    innobase_vector_mutation_context *vector_context)
+/*!< out: optional exact mutation identity for vector secondary indexes */
 {
   dberr_t err;
   ulint n_uniq;
@@ -3152,6 +3168,13 @@ and return. don't execute actual insert. */
     flags = BTR_NO_LOCKING_FLAG | BTR_NO_UNDO_LOG_FLAG;
   }
 
+  /* No-undo bulk-copy paths have baseline postings. Normal DML obtains its
+  exact token from the clustered record below; never derive it from the
+  transaction's most recent undo record after secondary-index callbacks. */
+  if (vector_context != nullptr) {
+    *vector_context = {0, 0, (flags & BTR_NO_UNDO_LOG_FLAG) != 0};
+  }
+
   if (index->table->is_intrinsic() && dict_index_is_auto_gen_clust(index)) {
     /* Check if the memory allocated for intrinsic cache*/
     if (!index->last_ins_cur) {
@@ -3159,8 +3182,9 @@ and return. don't execute actual insert. */
     }
     err = row_ins_sorted_clust_index_entry(BTR_MODIFY_LEAF, index, entry, thr);
   } else {
-    err = row_ins_clust_index_entry_low(flags, BTR_MODIFY_LEAF, index, n_uniq,
-                                        entry, thr, dup_chk_only);
+    err =
+        row_ins_clust_index_entry_low(flags, BTR_MODIFY_LEAF, index, n_uniq,
+                                      entry, thr, dup_chk_only, vector_context);
   }
 
   DEBUG_SYNC(thr_get_trx(thr)->mysql_thd,
@@ -3184,8 +3208,9 @@ and return. don't execute actual insert. */
   if (index->table->is_intrinsic() && dict_index_is_auto_gen_clust(index)) {
     err = row_ins_sorted_clust_index_entry(BTR_MODIFY_TREE, index, entry, thr);
   } else {
-    err = row_ins_clust_index_entry_low(flags, BTR_MODIFY_TREE, index, n_uniq,
-                                        entry, thr, dup_chk_only);
+    err =
+        row_ins_clust_index_entry_low(flags, BTR_MODIFY_TREE, index, n_uniq,
+                                      entry, thr, dup_chk_only, vector_context);
   }
 
   return err;
@@ -3200,9 +3225,9 @@ dberr_t row_ins_sec_index_entry(
     dict_index_t *index, /*!< in: secondary index */
     dtuple_t *entry,     /*!< in/out: index entry to insert */
     que_thr_t *thr,      /*!< in: query thread */
-    bool dup_chk_only)
-/*!< in: if true, just do duplicate check
-and return. don't execute actual insert. */
+    bool dup_chk_only, /*!< in: only check for duplicates, without inserting */
+    const innobase_vector_mutation_context *vector_context)
+/*!< in: clustered mutation identity; required for transactional vector DML */
 {
   dberr_t err;
   mem_heap_t *offsets_heap;
@@ -3213,6 +3238,37 @@ and return. don't execute actual insert. */
     DBUG_SET("-d,row_ins_sec_index_entry_timeout");
     return (DB_LOCK_WAIT);
   });
+
+  /* Route the typed vector entry to its vector backend. Locked DDL backfill
+  populates indexes that are not yet committed. */
+  if (index->is_vector()) {
+    if (dup_chk_only || !index->is_committed() ||
+        dict_index_is_online_ddl(index)) {
+      return DB_SUCCESS;
+    }
+    if (index->is_corrupted()) {
+      return index->vector_index && index->vector_index->skip_dml_when_corrupt()
+                 ? DB_SUCCESS
+                 : DB_CORRUPTION;
+    }
+    /* Normal transactional inserts must supply the clustered mutation's
+    identity. Do not silently manufacture one from a later undo counter. */
+    if (vector_context == nullptr) {
+      return DB_VECTOR_INDEX_ERROR;
+    }
+    if (!index->vector_index) {
+      return DB_VECTOR_INDEX_ERROR;
+    }
+    if (vector_context->is_ddl_index_build) {
+      return index->vector_index->append_copy_build_entry(entry)
+                 ? DB_SUCCESS
+                 : DB_VECTOR_INDEX_ERROR;
+    }
+    return innobase_vector_foreground_error(
+        index->vector_index->insert_entry(entry, *vector_context,
+                                          innobase_vector_write_context{thr}),
+        thr);
+  }
 
   DBUG_EXECUTE_IF("row_ins_sec_index_entry_lock_wait", {
     static uint16_t count = 0;
@@ -3342,9 +3398,12 @@ record.
                                 a bit ambiguous, however the return error
                                 can help to see which case it is
 @param[in]      thr             query thread
+@param[in,out]  vector_context  clustered mutation identity retained for
+                               subsequent vector secondary indexes
 @return DB_SUCCESS, DB_LOCK_WAIT, DB_DUPLICATE_KEY, or some other error code */
-static dberr_t row_ins_index_entry(dict_index_t *index, dtuple_t *entry,
-                                   uint32_t &multi_val_pos, que_thr_t *thr) {
+static dberr_t row_ins_index_entry(
+    dict_index_t *index, dtuple_t *entry, uint32_t &multi_val_pos,
+    que_thr_t *thr, innobase_vector_mutation_context &vector_context) {
   ut_ad(thr_get_trx(thr)->id != 0);
 
   DBUG_EXECUTE_IF("row_ins_index_entry_timeout", {
@@ -3353,12 +3412,14 @@ static dberr_t row_ins_index_entry(dict_index_t *index, dtuple_t *entry,
   });
 
   if (index->is_clustered()) {
-    return (row_ins_clust_index_entry(index, entry, thr, false));
+    return (row_ins_clust_index_entry(
+        index, entry, thr, false,
+        index->table->has_vector_index() ? &vector_context : nullptr));
   } else if (index->is_multi_value()) {
     return (
         row_ins_sec_index_multi_value_entry(index, entry, multi_val_pos, thr));
   } else {
-    return (row_ins_sec_index_entry(index, entry, thr, false));
+    return (row_ins_sec_index_entry(index, entry, thr, false, &vector_context));
   }
 }
 
@@ -3493,7 +3554,7 @@ dberr_t row_ins_index_entry_set_vals(const dict_index_t *index, dtuple_t *entry,
   ut_ad(dtuple_check_typed(node->entry));
 
   err = row_ins_index_entry(node->index, node->entry, node->ins_multi_val_pos,
-                            thr);
+                            thr, node->vector_context);
 
   DEBUG_SYNC(thr_get_trx(thr)->mysql_thd, "after_row_ins_index_entry_step");
 
@@ -3609,7 +3670,7 @@ static inline void row_ins_get_row_from_query_block(
   ut_ad(node->state == INS_NODE_INSERT_ENTRIES);
 
   while (node->index != nullptr) {
-    if (node->index->type != DICT_FTS && !dict_index_is_vector(node->index)) {
+    if (node->index->type != DICT_FTS) {
       err = row_ins_index_entry_step(node, thr);
 
       switch (err) {
@@ -3630,8 +3691,10 @@ static inline void row_ins_get_row_from_query_block(
     DBUG_EXECUTE_IF("row_ins_skip_sec", node->index = nullptr;
                     node->entry = nullptr; break;);
 
-    /* Skip corrupted secondary index and its entry */
-    while (node->index && node->index->is_corrupted()) {
+    /* Ordinary corrupted secondaries can be skipped. Vector maintenance must
+    report failure rather than complete a row with missing posting work. */
+    while (node->index && node->index->is_corrupted() &&
+           !node->index->is_vector()) {
       node->index = node->index->next();
       node->entry = UT_LIST_GET_NEXT(tuple_list, node->entry);
     }
@@ -3655,8 +3718,6 @@ que_thr_t *row_ins_step(que_thr_t *thr) /*!< in: query thread */
   sel_node_t *sel_node;
   trx_t *trx;
   dberr_t err;
-
-  std::shared_ptr<ib_vector::VectorPersist> persister = nullptr;
 
   ut_ad(thr);
 
@@ -3747,29 +3808,6 @@ error_handling:
   }
 
   /* DO THE TRIGGER ACTIONS HERE */
-  auto table = static_cast<ins_node_t*>(thr->run_node)->table;
-  if (ib_vector::dict_table_vector_index_is_available(table)) {
-    /* We have just successfully inserted a row into the base table. If a vector
-    index is present, we need to sync the mutation to the vector index. */
-    auto index = ib_vector::dict_table_get_vector_index_ptr(table);
-    std::tie(persister, trx->error_state) = index->sync_mutation(thr);
-
-    /* This call must succeed. */
-    ut_ad(persister);
-    if (!persister || trx->error_state != DB_SUCCESS) {
-      return nullptr;
-    }
-
-    err = persister->persist();
-    /** If vector index load failed, we mark the index as unusable but the DML
-    on base table can still proceed.  In case of failure to load we'd have
-    already marked the index as unusable. */
-    if (err != DB_SUCCESS && err != DB_VEC_INDEX_LOAD_FAILED) {
-      /* Pass on rest of SQL errors to the calling code. */
-      trx->error_state = err;
-      return nullptr;
-    }
-  }
 
   if (node->ins_type == INS_SEARCHED) {
     /* Fetch a row to insert */

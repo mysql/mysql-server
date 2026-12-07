@@ -1,0 +1,38 @@
+SELECT @@local.innodb_vector_tab_mem_regulation;
+ERROR HY000: Variable 'innodb_vector_tab_mem_regulation' is a GLOBAL variable
+SET local innodb_vector_tab_mem_regulation=1;
+ERROR HY000: Variable 'innodb_vector_tab_mem_regulation' is a GLOBAL variable and should be set with SET GLOBAL
+SELECT @@session.innodb_vector_tab_mem_regulation;
+ERROR HY000: Variable 'innodb_vector_tab_mem_regulation' is a GLOBAL variable
+SET session innodb_vector_tab_mem_regulation=1;
+ERROR HY000: Variable 'innodb_vector_tab_mem_regulation' is a GLOBAL variable and should be set with SET GLOBAL
+SET GLOBAL innodb_vector_tab_mem_regulation=2;
+ERROR 42000: Variable 'innodb_vector_tab_mem_regulation' can't be set to the value of '2'
+SET GLOBAL innodb_vector_tab_mem_regulation="abc";
+ERROR 42000: Variable 'innodb_vector_tab_mem_regulation' can't be set to the value of 'abc'
+SET GLOBAL innodb_vector_tab_mem_regulation=OFF;
+SET GLOBAL innodb_vector_tab_mem_regulation=OFF;
+include/assert.inc [Disabling is idempotent]
+SET GLOBAL innodb_vector_tab_mem_regulation=ON;
+Warnings:
+Warning	1210	IVF_AUX_TABLE memory regulation cannot be enabled again without restarting the server
+GET DIAGNOSTICS CONDITION 1 @warning=MYSQL_ERRNO;
+include/assert.inc [Re-enabling requires restart and warns]
+# Performance schema agrees after disabling
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_mem_regulation';
+include/assert.inc [Performance schema agrees after disabling]
+# restart
+include/assert.inc [Regulation can be disabled at startup]
+SET GLOBAL innodb_vector_tab_mem_regulation=ON;
+Warnings:
+Warning	1210	IVF_AUX_TABLE memory regulation cannot be enabled again without restarting the server
+GET DIAGNOSTICS CONDITION 1 @warning=MYSQL_ERRNO;
+include/assert.inc [Startup OFF also forbids dynamic re-enable]
+# restart
+include/assert.inc [Restart permits regulation to become enabled]
+SET GLOBAL innodb_vector_tab_mem_regulation=ON;
+SET GLOBAL innodb_vector_tab_mem_regulation=1;;
+innodb_vector_tab_mem_regulation_basic checks passed.

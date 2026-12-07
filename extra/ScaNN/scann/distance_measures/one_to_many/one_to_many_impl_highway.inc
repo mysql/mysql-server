@@ -14,6 +14,9 @@
 #endif
 
 #include "hwy/highway.h"
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <xmmintrin.h>
+#endif
 
 #if HWY_HAVE_CONSTEXPR_LANES
 HWY_BEFORE_NAMESPACE();
@@ -392,7 +395,11 @@ struct ComputeOneToManyInt8Int8 {
   static_assert(IsDivisibleBy(kDimensionality, kCacheLineBytes));
 
   SCANN_HIGHWAY_INLINE static void Prefetch(const int8_t* HWY_RESTRICT p) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T1);
+#else
     __builtin_prefetch(p, 0, 2);
+#endif
   }
 
   template <bool kPrefetch = true>

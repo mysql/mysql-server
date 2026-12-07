@@ -866,15 +866,15 @@ bool Sql_cmd_delete::prepare_inner(THD *thd) {
                                    &select->context))
     return true;
 
-  // Enable the following code if allowing LIMIT with multi-table DELETE
-  assert(lex->sql_command == SQLCOM_DELETE || !select->has_limit());
+  // Enable the following code if allowing OFFSET/LIMIT with multi-table DELETE
+  assert(lex->sql_command == SQLCOM_DELETE || !select->has_limits());
 
   lex->allow_sum_func = 0;
 
   if (select->setup_conds(thd)) return true;
 
-  assert(select->having_cond() == nullptr && select->group_list.elements == 0 &&
-         select->offset_limit == nullptr);
+  assert(select->having_cond() == nullptr && !select->is_grouped() &&
+         select->result_offset() == nullptr);
 
   if (select->resolve_limits(thd)) return true; /* purecov: inspected */
 
@@ -1027,7 +1027,7 @@ bool CheckSqlSafeUpdate(THD *thd, const JOIN *join) {
     return false;
   }
 
-  if (join->query_block->has_limit()) {
+  if (join->query_block->has_limits()) {
     return false;
   }
 

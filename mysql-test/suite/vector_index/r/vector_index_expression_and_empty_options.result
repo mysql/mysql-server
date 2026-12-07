@@ -1,0 +1,8 @@
+CREATE TABLE t (id INT PRIMARY KEY, raw VARCHAR(64), v VECTOR(3));
+CREATE VECTOR INDEX vi ON t ((STRING_TO_VECTOR(raw))) USING IVF_AUX_TABLE(lists=1);
+ERROR HY000: 'Vector index on virtual generated column' is not supported for generated columns.
+CREATE VECTOR INDEX vi ON t (v) USING IVF_AUX_TABLE();
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ')' at line 1
+CREATE VECTOR INDEX vi ON t (v) USING IVF_AUX_TABLE;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+DROP TABLE t;

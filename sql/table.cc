@@ -503,28 +503,10 @@ void init_tmp_table_share(THD *thd, TABLE_SHARE *share, const char *key,
   share->m_flush_tickets.clear();
 }
 
-/**
-  Remove vector indexes found in a TABLE_SHARE from a given Key_map
-
-  @param share   Share used to find vector indexes
-  @param indexes Key_map to remove vector indexes from
-*/
-void remove_vector_indexes(const TABLE_SHARE *share, Key_map *indexes) {
-  Key_map m;
-  for (uint i = 0; i < share->keys; i++) {
-    if (share->key_info[i].flags & HA_VECTOR) {
-      m.set_bit(i);
-    }
-  }
-  indexes->subtract(m);
-}
-
 Key_map TABLE_SHARE::usable_indexes(const THD *thd) const {
   Key_map usable_indexes(keys_in_use);
   if (!thd->optimizer_switch_flag(OPTIMIZER_SWITCH_USE_INVISIBLE_INDEXES))
     usable_indexes.intersect(visible_indexes);
-  remove_vector_indexes(this, &usable_indexes);
-
   return usable_indexes;
 }
 
@@ -702,8 +684,7 @@ inline bool is_system_table_name(const char *name, size_t length) {
 
 void KEY_PART_INFO::init_flags() {
   assert(field);
-  if (field->type() == MYSQL_TYPE_BLOB || field->type() == MYSQL_TYPE_GEOMETRY
-      || field->type() == MYSQL_TYPE_VECTOR)
+  if (field->type() == MYSQL_TYPE_BLOB || field->type() == MYSQL_TYPE_GEOMETRY)
     key_part_flag |= HA_BLOB_PART;
   else if (field->real_type() == MYSQL_TYPE_VARCHAR)
     key_part_flag |= HA_VAR_LENGTH_PART;
@@ -730,8 +711,7 @@ void KEY_PART_INFO::init_from_field(Field *fld) {
   if (field->is_nullable()) store_length += HA_KEY_NULL_LENGTH;
   if (field->type() == MYSQL_TYPE_BLOB ||
       field->real_type() == MYSQL_TYPE_VARCHAR ||
-      field->type() == MYSQL_TYPE_GEOMETRY ||
-      field->type() == MYSQL_TYPE_VECTOR) {
+      field->type() == MYSQL_TYPE_GEOMETRY) {
     store_length += HA_KEY_BLOB_LENGTH;
   }
   init_flags();
@@ -2162,8 +2142,7 @@ static int open_binary_frm(THD *thd, TABLE_SHARE *share,
         }
         if (field->type() == MYSQL_TYPE_BLOB ||
             field->real_type() == MYSQL_TYPE_VARCHAR ||
-            field->type() == MYSQL_TYPE_GEOMETRY
-            || field->type() == MYSQL_TYPE_VECTOR) {
+            field->type() == MYSQL_TYPE_GEOMETRY) {
           key_part->store_length += HA_KEY_BLOB_LENGTH;
           if (i + 1 <= keyinfo->user_defined_key_parts)
             keyinfo->key_length += HA_KEY_BLOB_LENGTH;
@@ -3416,15 +3395,17 @@ int closefrm(TABLE *table, bool free_share) {
   table->alias = nullptr;
 
   /*
-    Iterate through the Table's Key_info and free its key_part->field if the
-    field is of BLOB type.
+    Destroy separately allocated BLOB key-prefix Fields. A prefixed key can
+    obtain its own Field from create_key_part_field_with_prefix_length(). Its
+    arena storage is reclaimed later, but that alone does not run the destructor
+    needed to release Field_blob::value's heap allocation.
 
-    When a prefixed key is present, a new Field object is created in
-    create_key_part_field_with_prefix_length(). These field objects get
-    destroyed when the Table's mem_root is cleared here later. In case of
-    Field_blob objects, Field_blob::value is allocated on the heap. Thus
-    Field_blob objects are freed here in order to destruct the Field_blob::value
-    object.
+    A key part can instead point directly to the table's base Field. In
+    particular, a vector index uses the whole Field_vector, which inherits
+    Field_blob and carries BLOB_FLAG without being a separate prefix clone.
+    The table->field loop below owns destruction of those base Fields. Test
+    object identity here, not just BLOB_FLAG, or the same Field and its buffers
+    would be destroyed twice.
   */
   KEY *key_info = table->key_info;
   if (key_info) {
@@ -3433,7 +3414,11 @@ int closefrm(TABLE *table, bool free_share) {
          key_info++) {
       for (KEY_PART_INFO *key_part_end = key_part + key_info->actual_key_parts;
            key_part < key_part_end; key_part++) {
-        if (key_part->field && key_part->field->is_flag_set(BLOB_FLAG) &&
+        Field *base_field = (key_part->fieldnr > 0)
+                                ? table->field[key_part->fieldnr - 1]
+                                : nullptr;
+        if (key_part->field && key_part->field != base_field &&
+            key_part->field->is_flag_set(BLOB_FLAG) &&
             key_part->field->type() != MYSQL_TYPE_GEOMETRY) {
           ::destroy_at(key_part->field);
           key_part->field = nullptr;

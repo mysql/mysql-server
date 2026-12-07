@@ -1,0 +1,4 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $training_padding= 1000
+--let $vector_backend= IVF_AUX_TABLE
+--source suite/innodb_vector/include/vector_tablespace.inc

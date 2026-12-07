@@ -1,77 +1,100 @@
 # Copyright 2026 Google LLC
-
-USE test;
+# Cartesian POINT-to-vector interoperability. These are not geodesic distances.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=10;
 
 DELIMITER |;
-
---echo # return a POINT object string with random latitude/longitude on earch
-CREATE FUNCTION rand_location(i int)
-RETURNS
-  VARCHAR(100)
-    BEGIN
-      RETURN(CONCAT(
-        'POINT(',
-        -32.3 + i/10.0, ' ',
-        -124.24 + i/10.0,
-        ')'
-    )
-);
-END  |
-
---echo # Convert a POINT type to a vector string
-CREATE FUNCTION vector_from_point(location POINT)
-RETURNS
-  VARCHAR(100)
-    BEGIN
-      RETURN(CONCAT(
-        '[',
-        ST_X(location), ', ',
-        ST_Y(location),
-        ']'
-    )
-);
-END  |
-
---echo # Fill t1 with random longitude/laditude pairs in California
+CREATE FUNCTION rand_location(i INT) RETURNS VARCHAR(100) DETERMINISTIC
+BEGIN
+  RETURN CONCAT('POINT(',-32.3+i/10.0,' ',-124.24+i/10.0,')');
+END|
+CREATE FUNCTION vector_from_point(location POINT) RETURNS VARCHAR(100) DETERMINISTIC
+BEGIN
+  RETURN CONCAT('[',ST_X(location),',',ST_Y(location),']');
+END|
 CREATE PROCEDURE fill_location_table(n_rows INT)
 BEGIN
   DECLARE i INT DEFAULT 1;
-  WHILE i <= n_rows DO
-    INSERT INTO t1 (location) VALUES (ST_PointFromText(rand_location(i)));
-    SET i = i + 1;
-  END while;
-END |
-
+  WHILE i<=n_rows DO
+    INSERT INTO t1(location) VALUES(ST_PointFromText(rand_location(i)));
+    SET i=i+1;
+  END WHILE;
+END|
 DELIMITER ;|
 
-CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, location POINT);
-
+CREATE TABLE t1(id INT PRIMARY KEY AUTO_INCREMENT,location POINT);
 CALL fill_location_table(1000);
+CREATE TABLE t2(id INT PRIMARY KEY AUTO_INCREMENT,location VECTOR(2) NOT NULL);
+INSERT INTO t2 SELECT id,STRING_TO_VECTOR(vector_from_point(location)) FROM t1;
+--let $assert_text=All points convert into two float coordinates without losing rows or keys
+SELECT COUNT(*),SUM(HEX(v.location)=HEX(STRING_TO_VECTOR(vector_from_point(p.location)))),SUM(OCTET_LENGTH(v.location)=8) INTO @row_count,@matching_vectors,@eight_byte_vectors FROM t1 p JOIN t2 v USING(id);
+let $assert_cond= [SELECT @row_count] = 1000 AND [SELECT @matching_vectors] = 1000 AND [SELECT @eight_byte_vectors] = 1000;
+--source include/assert.inc
 
-CREATE TABLE t2 (id INT PRIMARY KEY AUTO_INCREMENT, location VECTOR(2) USING VARBINARY);
+CREATE VECTOR INDEX vec_index ON t2(location) USING IVF_AUX_TABLE(distance=COSINE,lists=10);
+SET @sunnyvale_coordinates=vector_from_point(ST_PointFromText('POINT(37.36 -122.06)'));
+SET @q=STRING_TO_VECTOR(@sunnyvale_coordinates);
+--let $shape_label=Converted POINT query uses matching COSINE index
+--let $shape_query=SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,STRING_TO_VECTOR(@sunnyvale_coordinates),COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=ANN returns five distinct existing point IDs
+SELECT COUNT(*),COUNT(DISTINCT id),MIN(id),MAX(id) INTO @hit_count,@unique_count,@min_id,@max_id FROM (SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+let $assert_cond= [SELECT @hit_count] = 5 AND [SELECT @unique_count] = 5 AND [SELECT @min_id] >= 1 AND [SELECT @max_id] <= 1000;
+--source include/assert.inc
+--let $shape_label=Distance-only projection also uses ANN with a converted query
+--let $shape_query=SELECT VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Projected cosine distances stay in their mathematical range
+SELECT COUNT(*),COUNT(d),MIN(d),MAX(d) INTO @hit_count,@distance_count,@min_distance,@max_distance FROM (SELECT VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+let $assert_cond= [SELECT @hit_count] = 5 AND [SELECT @distance_count] = 5 AND [SELECT @min_distance] >= 0 AND [SELECT @max_distance] <= 2;
+--source include/assert.inc
 
---echo # Convert the point column in t1 to a vector type column in t2
-INSERT INTO t2 SELECT id, string_to_vector(vector_from_point(location)) FROM t1;
+# The original fixture requested cosine search on a DOT index. Keep
+# that case, but assert the common optimizer's exact fallback explicitly.
+DROP INDEX vec_index ON t2;
+CREATE VECTOR INDEX vec_index ON t2(location) USING IVF_AUX_TABLE(distance=DOT,lists=10);
+--let $shape_label=Converted POINT with a mismatched metric uses exact fallback
+--let $shape_query=SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,COSINE),id FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+SELECT GROUP_CONCAT(id ORDER BY d,id) INTO @fallback FROM
+ (SELECT id,VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 FORCE INDEX(vec_index) ORDER BY d,id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+SELECT GROUP_CONCAT(id ORDER BY d,id) INTO @exact FROM
+ (SELECT id,VECTOR_DISTANCE(location,@q,COSINE) AS d FROM t2 IGNORE INDEX(vec_index) ORDER BY d,id FETCH APPROXIMATE FIRST 5 ROWS ONLY) hits;
+--let $assert_text=Metric mismatch produces the same exact five rows in the same order
+let $assert_cond= [SELECT @fallback IS NOT NULL] = 1 AND "[SELECT @fallback]" = "[SELECT @exact]";
+--source include/assert.inc
+# The original five IDs also follow from the fixture's Cartesian coordinates;
+# retain that independent oracle, rather than comparing two equally wrong paths.
+--let $assert_text=Exact cosine ordering preserves the original POINT fixture identities
+let $assert_cond= "[SELECT @exact]" = "538,539,537,540,536";
+--source include/assert.inc
+--let $shape_label=Matching DOT query uses the replacement index
+--let $shape_query=SELECT id FROM t2 FORCE INDEX(vec_index) ORDER BY VECTOR_DISTANCE(location,@q,DOT),id FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
 
-CREATE VECTOR INDEX vec_index ON test.t2(location) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product;
-
-SET @sunnyvale_coordinates = vector_from_point(ST_PointFromText('POINT(37.36 -122.06)'));
-
---echo # Use ANN/KNN functions with a POINT converted to vector type search param
-SELECT id FROM t2 ORDER BY APPROX_DISTANCE(location, string_to_vector(@sunnyvale_coordinates), 'distance_measure=cosine'), id LIMIT 5;
-SELECT APPROX_DISTANCE(location, string_to_vector(@sunnyvale_coordinates), 'distance_measure=cosine') FROM t2 ORDER BY 1 LIMIT 5;
-
-SELECT id, cosine_distance(location, string_to_vector(@sunnyvale_coordinates)) from t2 order by 2 limit 5;
-
-SELECT vector_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-SELECT cosine_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-SELECT dot_product(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-SELECT l2_squared_distance(string_to_vector('[30, -100.22]'), string_to_vector(@sunnyvale_coordinates));
-
-DROP INDEX vec_index ON test.t2;
-SELECT COUNT(*) FROM t1;
-DROP TABLE t1;
-DROP TABLE t2;
+# Exactly representable POINT coordinates give independent numeric expectations.
+SET @a=STRING_TO_VECTOR(vector_from_point(ST_PointFromText('POINT(-3 4)')));
+SET @b=STRING_TO_VECTOR(vector_from_point(ST_PointFromText('POINT(0 2)')));
+--let $assert_text=Default and EUCLIDEAN distances are Euclidean rather than squared
+let $assert_cond= [SELECT ABS(VECTOR_DISTANCE(@a,@b)-SQRT(13))<1e-12 AND VECTOR_DISTANCE(@a,@b)=VECTOR_DISTANCE(@a,@b,EUCLIDEAN)] = 1;
+--source include/assert.inc
+--let $assert_text=Cosine distance on converted points is one minus normalized dot product
+let $assert_cond= [SELECT ABS(VECTOR_DISTANCE(@a,@b,COSINE)-0.2)<1e-12] = 1;
+--source include/assert.inc
+--let $assert_text=Dot-product distance on converted points uses the smaller-is-closer convention
+let $assert_cond= [SELECT VECTOR_DISTANCE(@a,@b,DOT)=-8] = 1;
+--source include/assert.inc
+DROP INDEX vec_index ON t2;
+--let $assert_text=Index creation and removal preserve both populations
+let $assert_cond= [SELECT COUNT(*) FROM t1] = 1000 AND [SELECT COUNT(*) FROM t2] = 1000;
+--source include/assert.inc
+DROP TABLE t1,t2;
 DROP FUNCTION rand_location;
 DROP PROCEDURE fill_location_table;
 DROP FUNCTION vector_from_point;
+--enable_query_log
+--enable_result_log
+--echo POINT conversion, metric-aware ANN and exact fallback checks passed.

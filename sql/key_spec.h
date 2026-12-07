@@ -26,16 +26,25 @@
 
 #include <sys/types.h>
 
+#include <cstdint>
+#include <optional>
+#include <type_traits>
+
 #include "lex_string.h"
 #include "my_base.h"
 #include "nulls.h"
 #include "sql/mem_root_array.h"
 #include "sql/sql_list.h"
+#include "vector-common/vector_index_types.h"
 
 class Create_field;
 class Item;
+class String;
 class THD;
 struct MEM_ROOT;
+namespace dd {
+class Properties;
+}
 
 enum keytype {
   KEYTYPE_PRIMARY,
@@ -63,17 +72,42 @@ enum fk_match_opt {
   FK_MATCH_SIMPLE
 };
 
-/* Distance measure for vector index. If you change this,
- * change distance_measure_name function as well
- */
-enum distance_measure {
-  DISTANCE_MEASURE_UNSPECIFIED,
-  DISTANCE_MEASURE_L2_SQUARED,
-  DISTANCE_MEASURE_COSINE,
-  DISTANCE_MEASURE_DOT_PRODUCT
+enum enum_order : int { ORDER_NOT_RELEVANT = 1, ORDER_ASC, ORDER_DESC };
+
+/** Typed logical options, shared by DDL preparation and cached KEY metadata.
+
+An empty optional means an option was not supplied. Common SQL analysis checks
+names, types, aliases and duplicates; the selected backend checks supported
+values and fills defaults. Persisted definitions contain effective values,
+including the list count selected by training.
+
+All members own their values. Copying a definition into a TABLE_SHARE, a TABLE,
+or an ALTER statement does not borrow storage from the source's memory arena.
+Add a named, typed field here when introducing another common option. */
+struct Vector_index_options {
+  std::optional<enum_vector_index_distance> distance;
+  std::optional<Vector_index_encoding> encoding;
+  std::optional<uint64_t> lists;
+
+  /** Decode one SQL option without changing the definition on error.
+  A populated number denotes an integer token; otherwise text is an identifier
+  or a string literal. Return true after reporting an invalid option. */
+  bool set_option(LEX_CSTRING name, std::optional<uint64_t> number,
+                  LEX_CSTRING text);
+  bool operator==(const Vector_index_options &) const = default;
+
+  /** Encode/decode the common logical DD schema. Return true on invalid data
+  and leave the decoded value unchanged on error. Absent fields stay absent:
+  only the backend knows which options are required or supported. These methods
+  do not apply defaults or interpret physical storage metadata. */
+  bool store(dd::Properties *properties) const;
+  bool load(const dd::Properties &properties);
+
+  /** Append the mandatory USING clause. Return true on allocation failure. */
+  bool append_sql(String *output, ha_key_alg algorithm) const;
 };
 
-enum enum_order : int { ORDER_NOT_RELEVANT = 1, ORDER_ASC, ORDER_DESC };
+static_assert(std::is_trivially_copyable_v<Vector_index_options>);
 
 class KEY_CREATE_INFO {
  public:
@@ -87,6 +121,7 @@ class KEY_CREATE_INFO {
   LEX_CSTRING parser_name = {NullS, 0};
   LEX_CSTRING comment = {NullS, 0};
   bool is_visible = true;
+  Vector_index_options vector_options;
 
   KEY_CREATE_INFO() = default;
 
@@ -94,9 +129,6 @@ class KEY_CREATE_INFO {
 
   LEX_CSTRING m_engine_attribute = EMPTY_CSTR;
   LEX_CSTRING m_secondary_engine_attribute = EMPTY_CSTR;
-  enum distance_measure m_distance_measure = DISTANCE_MEASURE_UNSPECIFIED;
-  ulong m_num_partitions = 0;
-  enum ha_key_sub_alg m_quantizer_option = HA_KEY_SUB_ALG_UNSPECIFIED;
 };
 
 extern KEY_CREATE_INFO default_key_create_info;

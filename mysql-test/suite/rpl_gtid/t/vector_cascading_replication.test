@@ -1,35 +1,201 @@
---let $rpl_topology= 1->2->3
---let $masters= 1
-
+# Multiple IVF_AUX_TABLE indexes across a three-server chain, including MINIMAL row images.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $rpl_topology=1->2->3
+--let $masters=1
 --source include/rpl/init.inc
 --source include/rpl/sync.inc
-
+# Parallel applier workers can deadlock while maintaining indexes and then
+# succeed on retry. Ignore only this retryable UPDATE warning on the replicas;
+# synchronization, base-row equality, ANN and cleanup checks must still pass.
+--connection server_2
+CALL mtr.add_suppression("MY-010584.*Worker [0-9]+.*Could not execute Update_rows event on table test[.]t1; Deadlock found.*Error_code: 1213; handler error HA_ERR_LOCK_DEADLOCK;");
+--connection server_3
+CALL mtr.add_suppression("MY-010584.*Worker [0-9]+.*Could not execute Update_rows event on table test[.]t1; Deadlock found.*Error_code: 1213; handler error HA_ERR_LOCK_DEADLOCK;");
 --connection server_1
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
-
---echo # create vector index
-CREATE VECTOR INDEX vec_index_1 ON test.t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-
-UPDATE t1 SET j = string_to_vector("[2.0, 2.0, 2.0]") WHERE i = 1;
-
---echo # check vector index on server_2
---let $sync_slave_connection= server_2
---source include/rpl/sync_to_replica.inc
---connection server_2
-SELECT * FROM information_schema.innodb_vector_indexes;
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-
---echo # check vector index on server_3
---let $sync_slave_connection= server_3
---source include/rpl/sync_to_replica.inc
---connection server_3
-SELECT * FROM information_schema.innodb_vector_indexes;
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1.0,2.0,3.0]'), 'DISTANCE_MEASURE=L2_SQUARED') LIMIT 5;
-
---echo # cleanup
+CREATE VECTOR INDEX vec_index_1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+SET SESSION binlog_row_image='MINIMAL';
+UPDATE t1 SET j=STRING_TO_VECTOR('[2,2,2]') WHERE i=1;
+UPDATE t1 SET j=NULL WHERE i=2;
+UPDATE t1 SET i=1003 WHERE i=3;
+DELETE FROM t1 WHERE i=4;
+INSERT INTO t1 VALUES(1001,STRING_TO_VECTOR('[-1,-2,-3]'));
+CREATE VIEW t1_bytes AS SELECT i,HEX(j) AS bytes FROM t1;
+--source include/rpl/sync.inc
 --connection server_1
+--echo # Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Both vector definitions are present
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+       SUM(i IN (3,4)),
+       SUM(i=1003),
+       SUM(i=2 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+       SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+--let $assert_text=Replicated base rows retain vector NULL and PK changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1 AND
+  [SELECT @rpl_id_1001_vector_matches] = 1;
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=1,8,35,201,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--connection server_2
+--echo # Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Both vector definitions are present
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+       SUM(i IN (3,4)),
+       SUM(i=1003),
+       SUM(i=2 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+       SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+--let $assert_text=Replicated base rows retain vector NULL and PK changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1 AND
+  [SELECT @rpl_id_1001_vector_matches] = 1;
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=1,8,35,201,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--connection server_3
+--echo # Both vector definitions are present
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Both vector definitions are present
+--let $rpl_assert_value= `SELECT COUNT(*)=2 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated base rows retain vector NULL and PK changes
+SELECT COUNT(*),
+       SUM(i IN (3,4)),
+       SUM(i=1003),
+       SUM(i=2 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]'))),
+       SUM(i=1001 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches,@rpl_id_1001_vector_matches
+FROM t1;
+--let $assert_text=Replicated base rows retain vector NULL and PK changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1 AND
+  [SELECT @rpl_id_1001_vector_matches] = 1;
+--source include/assert.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index_1
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=1,8,35,201,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $diff_tables=server_1:t1_bytes,server_2:t1_bytes
+--source include/diff_tables.inc
+--let $diff_tables=server_1:t1_bytes,server_3:t1_bytes
+--source include/diff_tables.inc
+--connection server_1
+DROP INDEX vec_index_1 ON t1;
+DROP INDEX second_index ON t1;
+--source include/rpl/sync.inc
+--connection server_1
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Cascaded index drops remove both definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Cascaded index drops remove both definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--connection server_2
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Cascaded index drops remove both definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Cascaded index drops remove both definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--connection server_3
+--echo # No auxiliary storage remains
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=No auxiliary storage remains
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--echo # Cascaded index drops remove both definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index');
+--let $assert_text=Cascaded index drops remove both definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_name IN ('vec_index_1','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--connection server_1
+DROP VIEW t1_bytes;
 DROP TABLE t1;
-
 --source include/rpl/deinit.inc
+--echo Cascading replication and cleanup checks passed.

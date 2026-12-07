@@ -115,8 +115,6 @@ enum dd_table_keys {
   DD_TABLE_DISCARD,
   /** Columns before first instant ADD COLUMN, used only for V1 */
   DD_TABLE_INSTANT_COLS,
-  /** In case of vector sub table, we store parent table id here */
-  DD_TABLE_VECTOR_SUB_TABLE_PARENT_ID,
   /** Sentinel */
   DD_TABLE__LAST
 };
@@ -237,8 +235,7 @@ const char *const dd_space_state_values[DD_SPACE_STATE__LAST + 1] = {
 
 /** InnoDB private key strings for dd::Table. @see dd_table_keys */
 const char *const dd_table_key_strings[DD_TABLE__LAST] = {
-    "autoinc", "data_directory", "version", "discard", "instant_col",
-    "gcp_vector_sub_table_parent_id"};
+    "autoinc", "data_directory", "version", "discard", "instant_col"};
 
 /** InnoDB private key strings for dd::Column, @see dd_column_keys */
 const char *const dd_column_key_strings[DD_COLUMN__LAST] = {
@@ -261,14 +258,8 @@ enum dd_index_keys {
   DD_INDEX_ROOT,
   /** Creating transaction ID */
   DD_INDEX_TRX_ID,
-  /** GCP vector index version */
-  DD_VECTOR_INDEX_VERSION,
-  /** GCP vector index sub_table id */
-  DD_VECTOR_SUB_TABLE_ID,
-  /** GCP vector index tree size */
-  DD_VECTOR_TREE_SIZE,
-  /** GCP vector index config */
-  DD_VECTOR_INDEX_CONFIG,
+  /** Version of the vector index physical metadata format */
+  DD_INDEX_VECTOR_METADATA_VERSION,
   /** Sentinel */
   DD_INDEX__LAST
 };
@@ -276,9 +267,7 @@ enum dd_index_keys {
 /** InnoDB private key strings for dd::Index or dd::Partition_index.
 @see dd_index_keys */
 const char *const dd_index_key_strings[DD_INDEX__LAST] = {
-    "id", "space_id", "table_id", "root", "trx_id",
-    "gcp_vector_index_version", "gcp_vector_sub_table_id",
-    "gcp_vector_tree_size", "gcp_vector_index_config"};
+    "id", "space_id", "table_id", "root", "trx_id", "vector_metadata_version"};
 
 /** InnoDB private key strings for dd::Index or dd::Partition_index.
 @see dd_index_keys */
@@ -757,13 +746,28 @@ with rebuild.
 @param[in]      old_table       Old table definition */
 void dd_copy_instant_n_cols(dd::Table &new_table, const dd::Table &old_table);
 
-/** Copy the engine-private parts of a table or partition definition
-when the change does not affect InnoDB. This mainly copies the common
-private data between dd::Table and dd::Partition
-@tparam         Table           dd::Table or dd::Partition
-@param[in,out]  new_table       Copy of old table or partition
-definition
-@param[in]      old_table       Old table or partition definition */
+/** Preserve engine-private metadata when an ALTER reuses existing indexes.
+
+The old definition is authoritative because the physical indexes are reused.
+Copy each index's complete persisted private properties and DD tablespace ID,
+matching indexes by name rather than their DD collection order.
+
+The destination index properties must be empty except for provisional vector
+descriptors seeded by SQL while constructing the new definition. These are
+cleared before copying: the DD property setter requires an empty destination
+and does not replace existing values for duplicate keys. Clearing modifies only
+the new definition, not the source or the physical index.
+
+Destination-only index properties are discarded, not merged. Callers needing
+intentional index-private changes must preserve them explicitly or apply them
+after this copy; instant ADD/DROP applies its trx_id update afterward. Existing
+table AUTO_INCREMENT overrides are saved and restored within this function.
+
+@tparam         Table      dd::Table or dd::Partition.
+@param[in, out] new_table  Distinct destination with the same existing indexes;
+                          vector descriptors may already be populated.
+@param[in]      old_table  Source of authoritative persisted private metadata.
+*/
 template <typename Table>
 void dd_copy_private(Table &new_table, const Table &old_table);
 
@@ -862,10 +866,24 @@ void dd_import_instant_add_columns(const dict_table_t *table,
 @tparam         Table           dd::Table or dd::Partition
 @param[in]      dd_space_id     Tablespace id, which server allocates
 @param[in,out]  dd_table        dd::Table or dd::Partition
-@param[in]      table           InnoDB table object */
+@param[in]      table           InnoDB table object
+@param[in]      vector_build_complete  False while preparing a COPY destination;
+                               store physical ownership but defer effective
+options */
 template <typename Table>
 void dd_write_table(dd::Object_id dd_space_id, Table *dd_table,
-                    const dict_table_t *table);
+                    const dict_table_t *table,
+                    bool vector_build_complete = true);
+
+/** Refresh vector metadata after successful COPY completion. Updates only
+in-memory DD properties, including effective options and completed storage
+metadata. The caller owns the completed dict_table_t and mutable DD definition.
+@tparam Table dd::Table or dd::Partition
+@param[in,out] dd_table Destination DD definition, borrowed for this call
+@param[in] table Completed InnoDB destination */
+template <typename Table>
+void dd_complete_vector_index_metadata(Table *dd_table,
+                                       const dict_table_t *table);
 
 /** Set options of dd::Table according to InnoDB table object
 @tparam         Table           dd::Table or dd::Partition

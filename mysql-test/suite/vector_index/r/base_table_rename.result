@@ -1,23 +1,27 @@
 use test;
 RENAME TABLE t1 to t2;
+# table_id_unchanged=1
 include/assert.inc [Verify table_id is not changed]
+# space_id_unchanged=1
 include/assert.inc [Verify space_id is not changed]
-CREATE VECTOR INDEX vec_index ON t2(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product NUM_LEAVES=10;
+CREATE VECTOR INDEX vec_index ON t2(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8,lists=10);
 SELECT table_name FROM information_schema.innodb_vector_indexes where table_name = 'test.t2';
 table_name
 test.t2
 INSERT INTO t2 VALUES (10000, string_to_vector('[0.5,0.5,0.5]'));
-SELECT i FROM t2 ORDER BY APPROX_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), 'distance_measure=dot_product') LIMIT 1;
+SELECT i FROM t2 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 i
 35
 RENAME TABLE t2 to t1;
+# table_id_unchanged=1
 include/assert.inc [Verify table_id is not changed]
+# space_id_unchanged=1
 include/assert.inc [Verify space_id is not changed]
 SELECT table_name FROM information_schema.innodb_vector_indexes where table_name = 'test.t1';
 table_name
 test.t1
 UPDATE t1 SET i = 11000 WHERE i = 10000;
-SELECT i FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), 'distance_measure=dot_product') LIMIT 1;
+SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 i
 35
 SELECT index_name FROM information_schema.innodb_vector_indexes WHERE table_name = 'test.t1';
@@ -27,6 +31,10 @@ ALTER TABLE t1 RENAME INDEX vec_index TO vec_index_changed;
 SELECT index_name FROM information_schema.innodb_vector_indexes WHERE table_name = 'test.t1';
 index_name
 vec_index_changed
+SELECT i FROM t1 FORCE INDEX(vec_index_changed) WHERE j IS NOT NULL
+ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.5,0.5,0.5]'), DOT) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+i
+35
 DROP INDEX vec_index_changed ON t1;
 # cleanup
 drop table t1;

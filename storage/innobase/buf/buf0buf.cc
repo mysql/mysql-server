@@ -42,6 +42,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include "btr0btr.h"
 #include "buf0buf.h"
+#include "buf0debug.h"
 #include "fil0fil.h"
 #include "fil0pages_persistence_interface.h"
 #include "fsp0sysspace.h"
@@ -91,6 +92,11 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #ifdef UNIV_DEBUG
 #include "ut0stateful_latching_rules.h"
+#ifndef UNIV_HOTBACKUP
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#endif
 #endif /* UNIV_DEBUG */
 
 #ifdef HAVE_LIBNUMA
@@ -5756,6 +5762,76 @@ void buf_page_t::set_io_fix(buf_io_fix io_fix) {
 #endif
 }
 
+#ifdef UNIV_DEBUG
+namespace {
+struct debug_read_gate {
+  static constexpr uint64_t NONE = UINT64_MAX;
+  std::atomic<uint64_t> target{NONE};
+  std::mutex mutex;
+  std::condition_variable changed;
+  buf_page_t *held{nullptr};
+  bool released{false};
+};
+debug_read_gate read_gate;
+uint64_t debug_read_id(const page_id_t &id) {
+  return (uint64_t{id.space()} << 32) | id.page_no();
+}
+void debug_hold_read_completion(buf_page_t *page) {
+  if (read_gate.target.load() != debug_read_id(page->id)) {
+    return;
+  }
+  std::unique_lock lock(read_gate.mutex);
+  if (read_gate.target.load() != debug_read_id(page->id)) {
+    return;
+  }
+  ut_a(read_gate.held == nullptr && !read_gate.released &&
+       page->was_io_fix_read() && page->current_thread_has_io_responsibility());
+  read_gate.held = page;
+  read_gate.changed.notify_all();
+  ut_a(read_gate.changed.wait_for(lock, std::chrono::seconds(60),
+                                  [] { return read_gate.released; }));
+  ut_a(page->was_io_fix_read());
+  read_gate.held = nullptr;
+  read_gate.target = debug_read_gate::NONE;
+  read_gate.changed.notify_all();
+}
+}  // namespace
+
+void buf_debug_read_gate_arm(const page_id_t &id) {
+  std::lock_guard lock(read_gate.mutex);
+  ut_a(read_gate.target == debug_read_gate::NONE && read_gate.held == nullptr &&
+       debug_read_id(id) != debug_read_gate::NONE);
+  read_gate.released = false;
+  read_gate.target = debug_read_id(id);
+}
+page_id_t buf_debug_read_gate_wait() {
+  std::unique_lock lock(read_gate.mutex);
+  ut_a(read_gate.changed.wait_for(lock, std::chrono::seconds(60),
+                                  [] { return read_gate.held != nullptr; }));
+  return read_gate.held->id;
+}
+void buf_debug_read_gate_assert(bool unfixed) {
+  std::lock_guard lock(read_gate.mutex);
+  auto *page = read_gate.held;
+  ut_a(page != nullptr && !read_gate.released && page->was_io_fix_read() &&
+       page->get_space() != nullptr &&
+       page->get_space()->id == page->id.space() &&
+       buf_pool_from_bpage(page)->n_pend_reads > 0);
+  if (unfixed) {
+    ut_a(page->buf_fix_count == 0);
+  }
+}
+void buf_debug_read_gate_release() {
+  std::unique_lock lock(read_gate.mutex);
+  ut_a(read_gate.held != nullptr && !read_gate.released);
+  read_gate.released = true;
+  read_gate.changed.notify_all();
+  ut_a(read_gate.changed.wait_for(lock, std::chrono::seconds(60), [] {
+    return read_gate.target == debug_read_gate::NONE;
+  }));
+}
+#endif /* UNIV_DEBUG */
+
 dberr_t buf_page_io_complete(buf_page_t *bpage, bool evict) {
   auto buf_pool = buf_pool_from_bpage(bpage);
   const bool uncompressed = (buf_page_get_state(bpage) == BUF_BLOCK_FILE_PAGE);
@@ -5777,6 +5853,7 @@ dberr_t buf_page_io_complete(buf_page_t *bpage, bool evict) {
   const auto flush_type = buf_page_get_flush_type(bpage);
 
   if (io_type == BUF_IO_READ) {
+    ut_d(debug_hold_read_completion(bpage));
     bool compressed_page;
     byte *frame{};
     page_no_t read_page_no;

@@ -866,6 +866,7 @@ ulint btr_create(ulint type, space_id_t space, space_index_t index_id,
   page_zip_des_t *page_zip;
 
   ut_ad(index_id != BTR_FREED_INDEX_ID);
+  ut_ad(index == nullptr || !index->is_vector());
 
   ut_ad(buf_stat_per_index->get(index_id_t(space, index_id)) == 0);
   buf_stat_per_index->reset(index_id_t(space, index_id));
@@ -4597,10 +4598,9 @@ bool btr_validate_index(
   Index_details index_details;
 #endif /* UNIV_DEBUG */
 
-  /* Full Text and Vector index are implemented by auxiliary tables,
-  not the B-tree */
+  /* FTS and vector indexes require storage-specific validation. */
   if (dict_index_is_online_ddl(index) || (index->type & DICT_FTS) ||
-      dict_index_is_vector(index)) {
+      index->is_vector()) {
     return (true);
   }
 

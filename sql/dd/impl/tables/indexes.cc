@@ -62,7 +62,8 @@ Indexes::Indexes() {
                          "  'UNIQUE',\n"
                          "  'MULTIPLE',\n"
                          "  'FULLTEXT',\n"
-                         "  'SPATIAL'\n"
+                         "  'SPATIAL',\n"
+                         "  'VECTOR'\n"
                          ") NOT NULL");
   m_target_def.add_field(FIELD_ALGORITHM, "FIELD_ALGORITHM",
                          "algorithm ENUM(\n"
@@ -70,7 +71,8 @@ Indexes::Indexes() {
                          "  'BTREE',\n"
                          "  'RTREE',\n"
                          "  'HASH',\n"
-                         "  'FULLTEXT'\n"
+                         "  'FULLTEXT',\n"
+                         "  'IVF_AUX_TABLE'\n"
                          ") NOT NULL");
   m_target_def.add_field(FIELD_IS_ALGORITHM_EXPLICIT,
                          "FIELD_IS_ALGORITHM_EXPLICIT",

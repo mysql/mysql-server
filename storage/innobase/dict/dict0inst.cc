@@ -259,6 +259,9 @@ bool Instant_ddl_impl<Table>::commit_instant_ddl() {
 
       ut_ad(dd_table_has_instant_cols(m_new_dd_tab->table()));
 
+      /* dd_copy_private() preserved the reused indexes' persisted metadata.
+      Apply this ALTER's intentional trx_id change after that copy so it is
+      not replaced by the old definition's value. */
       for (auto dd_index : *m_new_dd_tab->indexes()) {
         dd::Properties &p = dd_index->se_private_data();
         p.set(dd_index_key_strings[DD_INDEX_TRX_ID], m_trx->id);

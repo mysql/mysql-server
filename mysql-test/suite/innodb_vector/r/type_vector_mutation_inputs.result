@@ -1,0 +1,65 @@
+SET SESSION cte_max_recursion_depth=1100;
+SET @p=TO_VECTOR(CONCAT('[',REPEAT('0.25,',1023),'0.25]'));
+SET @n=TO_VECTOR(CONCAT('[',REPEAT('-0.25,',1023),'-0.25]'));
+SET @anchor=TO_VECTOR(CONCAT('[',REPEAT('-0.75,',1023),'-0.75]'));
+CREATE TABLE inputs(id INT PRIMARY KEY, x INT, v VECTOR(1024), pad1 VARBINARY(3000),
+pad2 VARBINARY(3000), KEY(x))
+ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO inputs
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1024)
+SELECT i,i,IF(MOD(i,10)=0,@anchor,@p),REPEAT('a',3000),REPEAT('b',3000)
+FROM seq;
+CREATE VECTOR INDEX tab_vi ON inputs(v) USING IVF_AUX_TABLE(lists=1,encoding=sq8);
+SET vector_search_probes=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM inputs FORCE INDEX(tab_vi)
+WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@n,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [External-vector checks use the IVF_AUX_TABLE distance scan]
+SET @saved_debug=@@SESSION.debug;
+SET SESSION debug='+d,vector_forbid_maintenance_lob_read,vector_no_ordering_undo';
+START TRANSACTION;
+SET SESSION debug='+d,vector_forbid_full_row_capture';
+UPDATE inputs SET v=@n WHERE id=1;
+SAVEPOINT s;
+UPDATE inputs SET v=NULL WHERE id=1;
+UPDATE inputs SET v=@n WHERE id=1;
+SET SESSION debug='-d,vector_forbid_full_row_capture';
+DELETE FROM inputs WHERE id=1;
+ROLLBACK TO s;
+SET @found=NULL;
+SELECT id INTO @found FROM inputs FORCE INDEX(tab_vi) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,@n,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [Auxiliary rollback restores the old posting]
+ROLLBACK;
+SET SESSION debug='+d,vector_forbid_full_row_capture';
+START TRANSACTION;
+UPDATE inputs SET v=NULL WHERE id BETWEEN 3 AND 6;
+UPDATE inputs SET v=@n WHERE id BETWEEN 3 AND 6;
+ROLLBACK;
+SET SESSION debug='+d,vector_row_update_lock_wait';
+START TRANSACTION;
+UPDATE inputs SET v=@n WHERE id=7;
+include/assert.inc [Vector callback retry consumed the injected lock wait]
+ROLLBACK;
+SET SESSION debug='-d,vector_forbid_full_row_capture';
+START TRANSACTION;
+UPDATE inputs SET x=x+1 WHERE id=2;
+ROLLBACK;
+include/assert.inc [Ordinary secondary-index undo remains intact]
+SET SESSION debug=@saved_debug;
+SET SESSION debug='+d,vector_forbid_maintenance_lob_read,vector_no_ordering_undo';
+SET SESSION debug='+d,vector_forbid_full_row_capture';
+UPDATE inputs SET v=NULL WHERE id=1;
+SET SESSION debug='+d,vector_row_update_lock_wait';
+UPDATE inputs SET v=@n WHERE id=1;
+include/assert.inc [IVF_AUX_TABLE retries from the original NULL before-image]
+SET SESSION debug='-d,vector_forbid_full_row_capture';
+START TRANSACTION;
+UPDATE inputs SET id=2000 WHERE id=1;
+SELECT id INTO @found FROM inputs FORCE INDEX(tab_vi) WHERE v IS NOT NULL
+ORDER BY VECTOR_DISTANCE(v,@n,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+include/assert.inc [IVF_AUX_TABLE moves the key without fetching the external vector]
+ROLLBACK;
+SET SESSION debug=@saved_debug;
+# restart
+include/assert.inc [Reopening retains maintenance without vector ordering undo]
+# Old references, conditional new values, undo and reopen are consistent

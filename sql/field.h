@@ -831,9 +831,6 @@ class Field {
   virtual bool is_unsigned() const { return false; }
   bool is_gcol() const { return gcol_info; }
   bool is_virtual_gcol() const { return gcol_info && !stored_in_db; }
-  bool is_vector_col() const {
-    return type() == MYSQL_TYPE_VECTOR;
-  }
 
   /// Holds the expression to be used to generate default values.
   Value_generator *m_default_val_expr{nullptr};
@@ -3807,13 +3804,13 @@ class Field_blob : public Field_longstr {
 
 class Field_vector : public Field_blob {
  public:
-  static const uint32 max_dimensions = vector_constants::max_dimensions;
-  static const uint32 precision = sizeof(float);
-  static uint32 dimension_bytes(uint32 dimensions) {
+  static const uint32_t max_dimensions = vector_constants::max_dimensions;
+  static const uint32_t precision = sizeof(float);
+  static uint32_t dimension_bytes(uint32_t dimensions) {
     return precision * dimensions;
   }
-  uint32 get_max_dimensions() const {
-    return get_dimensions(field_length, precision);
+  uint32_t get_max_dimensions() const {
+    return dimensions(field_length, precision);
   }
 
   Field_vector(uchar *ptr_arg, uint32 len_arg, uchar *null_ptr_arg,
@@ -3852,6 +3849,7 @@ class Field_vector : public Field_blob {
   uint32 char_length() const override { return field_length; }
   enum_field_types type() const final { return MYSQL_TYPE_VECTOR; }
   enum_field_types real_type() const final { return MYSQL_TYPE_VECTOR; }
+  uint32 key_length() const override { return field_length; }
   void make_send_field(Send_field *field) const override;
   using Field_blob::store;
   type_conversion_status store(double nr) final;

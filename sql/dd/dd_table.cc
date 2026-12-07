@@ -45,6 +45,7 @@
 #include "mysql/udf_registration_types.h"
 #include "mysql_com.h"
 #include "mysqld_error.h"
+#include "scope_guard.h"
 #include "sql/dd/cache/dictionary_client.h"  // dd::cache::Dictionary_client
 #include "sql/dd/collection.h"               // dd::Collection
 #include "sql/dd/dd.h"                       // dd::get_dictionary
@@ -110,7 +111,6 @@
 #include "sql/table.h"
 #include "sql/thd_raii.h"
 #include "sql_string.h"
-#include "sql/vector_opts.h"
 #include "string_with_len.h"
 #include "strmake.h"
 #include "typelib.h"
@@ -802,8 +802,8 @@ bool fill_dd_columns_from_create_fields(THD *thd, dd::Abstract_table *tab_obj,
 }
 
 static dd::Index::enum_index_algorithm dd_get_new_index_algorithm_type(
-    enum ha_key_alg type) {
-  switch (type) {
+    enum ha_key_alg algorithm) {
+  switch (algorithm) {
     case HA_KEY_ALG_SE_SPECIFIC:
       return dd::Index::IA_SE_SPECIFIC;
 
@@ -819,8 +819,8 @@ static dd::Index::enum_index_algorithm dd_get_new_index_algorithm_type(
     case HA_KEY_ALG_FULLTEXT:
       return dd::Index::IA_FULLTEXT;
 
-    case HA_KEY_ALG_KMEANS:
-      return dd::Index::IA_KMEANS;
+    case HA_KEY_ALG_IVF_AUX_TABLE:
+      return dd::Index::IA_IVF_AUX_TABLE;
   }
 
   /* purecov: begin deadcode */
@@ -832,11 +832,11 @@ static dd::Index::enum_index_algorithm dd_get_new_index_algorithm_type(
 }
 
 static dd::Index::enum_index_type dd_get_new_index_type(const KEY *key) {
+  if (key->flags & HA_VECTOR) return dd::Index::IT_VECTOR;
+
   if (key->flags & HA_FULLTEXT) return dd::Index::IT_FULLTEXT;
 
   if (key->flags & HA_SPATIAL) return dd::Index::IT_SPATIAL;
-
-  if (key->flags & HA_VECTOR) return dd::Index::IT_VECTOR;
 
   if (key->flags & HA_NOSAME) {
     /*
@@ -918,12 +918,9 @@ static void fill_dd_index_elements_from_key_parts(
         case dd::Index::IT_MULTIPLE:
         case dd::Index::IT_FULLTEXT:
         case dd::Index::IT_SPATIAL:
+        case dd::Index::IT_VECTOR:
           if (key_part == key_parts)
             const_cast<dd::Column *>(key_col_obj)
-                ->set_column_key(dd::Column::CK_MULTIPLE);
-          break;
-        case dd::Index::IT_VECTOR:
-          const_cast<dd::Column *>(key_col_obj)
                 ->set_column_key(dd::Column::CK_MULTIPLE);
           break;
         default:
@@ -1001,8 +998,11 @@ static bool is_candidate_primary_key(THD *thd, const KEY *key,
   return true;
 }
 
-/** Add index objects to dd::Table according to array of KEY structures. */
-static void fill_dd_indexes_from_keyinfo(
+/** Add index objects to dd::Table according to array of KEY structures.
+Return true if an index definition cannot be stored. The caller must abandon
+the provisional DD object on error, rather than publish a vector index whose
+logical options are missing or only partially written. */
+static bool fill_dd_indexes_from_keyinfo(
     THD *thd, dd::Table *tab_obj, uint key_count, const KEY *keyinfo,
     const List<Create_field> &create_fields, handler *file) {
   /**
@@ -1068,9 +1068,20 @@ static void fill_dd_indexes_from_keyinfo(
     table_share->key_info = const_cast<KEY *>(keyinfo);
   }
 
-  //
-  // Iterate through all the indexes
-  //
+  // Backend option storage below can fail before we reach the end of the
+  // index list. Restore the borrowed key/primary-key metadata on every exit;
+  // otherwise the handler can retain this provisional definition, or even
+  // a pointer to the stack-allocated dummy share after this function returns.
+  const auto restore_share = create_scope_guard([&] {
+    if (table_share == nullptr)
+      file->change_table_ptr(nullptr, nullptr);
+    else {
+      table_share->key_info = key_info_bkp;
+      table_share->primary_key = pk_key_nr_bkp;
+    }
+  });
+
+  // Iterate through all the indexes.
 
   const KEY *key = keyinfo;
   const KEY *end = keyinfo + key_count;
@@ -1134,16 +1145,16 @@ static void fill_dd_indexes_from_keyinfo(
     if (key->parser_name.str)
       idx_options->set("parser_name", key->parser_name.str);
 
-    if (dd_get_new_index_type(key) == dd::Index::IT_VECTOR) {
-      idx_options->set("gcp_quantizer",
-                       get_quantizer_name(key->quantizer).c_str());
-      idx_options->set("gcp_num_partitions", key->m_num_partitions);
-      idx_options->set("gcp_distance_measure",
-                       get_distance_measure_name(key->distance_measure).c_str());
-      idx_options->set("gcp_version", VECTOR_INDEX_DD_VERSION);
-      idx_options->set("gcp_idx_algorithm",
-                       get_index_algorithm_name(key->algorithm).c_str());
+    if (key->flags & HA_VECTOR) {
+      // Preparation has validated backend semantics. Persist the common typed
+      // options; training may subsequently replace an automatic list count.
+      DBUG_EXECUTE_IF("vector_metadata_store_error", {
+        my_error(ER_OUT_OF_RESOURCES, MYF(0));
+        return true;
+      });
+      if (key->vector_options.store(idx_options)) return true;
     }
+
     /*
       If we have no primary key, then we pick the first candidate primary
       key and promote it. When we promote, the field's of key_part needs to
@@ -1161,12 +1172,7 @@ static void fill_dd_indexes_from_keyinfo(
         key == primary_key_info);
   }
 
-  if (table_share == nullptr)
-    file->change_table_ptr(nullptr, nullptr);
-  else {
-    table_share->key_info = key_info_bkp;
-    table_share->primary_key = pk_key_nr_bkp;
-  }
+  return false;
 }
 
 /**
@@ -2405,8 +2411,9 @@ static bool fill_dd_table_from_create_info(
   if (engine_supports_provided_srs_id(thd, *tab_obj, file)) return true;
 
   // Add index definitions
-  fill_dd_indexes_from_keyinfo(thd, tab_obj, keys, keyinfo, create_fields,
-                               file);
+  if (fill_dd_indexes_from_keyinfo(thd, tab_obj, keys, keyinfo, create_fields,
+                                   file))
+    return true;
 
   // Add check constraints.
   if (fill_dd_check_constraints(thd, tab_obj, check_cons_spec)) return true;

@@ -31,7 +31,7 @@ CREATE PROCEDURE infinite_recreate_index_cosine()
 BEGIN
 loop_label: LOOP
 DROP INDEX vec_index ON t1;
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE=cosine;
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=COSINE);
 SELECT count(*) FROM kill_procedures INTO @temp;
 IF (@temp > 0) THEN
 LEAVE loop_label;  -- Exit the loop when stop_loop becomes 1
@@ -47,12 +47,12 @@ LEAVE loop_label;  -- Exit the loop when stop_loop becomes 1
 END IF;
 END LOOP loop_label;
 END |
-CREATE table t1 (id INT primary key, emb vector(3) USING VARBINARY);
+CREATE table t1 (id INT primary key, emb vector(3));
 CREATE table kill_procedures (id INT);
 # Setup infinite inserts to table with vector column
 # In a new connection, once there are 1000 rows, create a vector index while the inserts are running
 CALL wait_for_n_rows(1000);
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 CALL infinite_recreate_index_cosine();;
 # Wait for 1100 rows to make sure the inserts continued, then set the kill signal for all loops
 CALL wait_for_n_rows(1100);

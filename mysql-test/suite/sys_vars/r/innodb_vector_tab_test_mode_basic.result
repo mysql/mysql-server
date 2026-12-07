@@ -1,0 +1,22 @@
+# Test mode is a global boolean
+include/assert.inc [Test mode is a global boolean]
+SET local innodb_vector_tab_test_mode=ON;
+ERROR HY000: Variable 'innodb_vector_tab_test_mode' is a read only variable
+SET session innodb_vector_tab_test_mode=ON;
+ERROR HY000: Variable 'innodb_vector_tab_test_mode' is a read only variable
+SET global innodb_vector_tab_test_mode=ON;
+ERROR HY000: Variable 'innodb_vector_tab_test_mode' is a read only variable
+SELECT @@local.innodb_vector_tab_test_mode;
+ERROR HY000: Variable 'innodb_vector_tab_test_mode' is a GLOBAL variable
+SELECT @@session.innodb_vector_tab_test_mode;
+ERROR HY000: Variable 'innodb_vector_tab_test_mode' is a GLOBAL variable
+SELECT innodb_vector_tab_test_mode;
+ERROR 42S22: Unknown column 'innodb_vector_tab_test_mode' in 'field list'
+# Performance schema exposes the read-only test switch
+SELECT COUNT(*), MIN(VARIABLE_VALUE),
+IF(@@global.innodb_vector_tab_test_mode,'ON','OFF')
+INTO @sysvar_assert_count, @sysvar_assert_value, @sysvar_assert_expected
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_test_mode';
+include/assert.inc [Performance schema exposes the read-only test switch]
+innodb_vector_tab_test_mode_basic checks passed.

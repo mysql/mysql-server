@@ -1,0 +1,20 @@
+CREATE TABLE stats_width (id INT PRIMARY KEY, v VECTOR(3));
+INSERT INTO stats_width WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i, STRING_TO_VECTOR('[1,2,3]') FROM n;
+CREATE VECTOR INDEX stats_vi ON stats_width(v) USING IVF_AUX_TABLE(lists=1);
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,ivf_aux_table_i_s_large_stats';
+SELECT QUERIES, MUTATIONS, TREE_MEMORY FROM information_schema.innodb_vector_indexes
+WHERE TABLE_NAME='test.stats_width' AND INDEX_NAME='stats_vi';
+QUERIES	MUTATIONS	TREE_MEMORY
+4294967296	4294967297	4294967298
+SET SESSION debug=@saved_debug;
+SELECT COUNT(*) AS present, MIN(QUERIES<4294967296) AS real_queries,
+MIN(MUTATIONS<4294967296) AS real_mutations,
+MIN(TREE_MEMORY<4294967296) AS real_memory
+FROM information_schema.innodb_vector_indexes
+WHERE TABLE_NAME='test.stats_width' AND INDEX_NAME='stats_vi';
+present	real_queries	real_mutations	real_memory
+1	1	1	1
+DROP TABLE stats_width;

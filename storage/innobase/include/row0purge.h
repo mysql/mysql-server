@@ -190,6 +190,9 @@ struct purge_node_t {
   void free_lob_pages();
 
 #ifdef UNIV_DEBUG
+  /** Whether the completed worker still owns detached LOB first pages. */
+  bool debug_has_lob_pages() const { return !m_lob_pages.empty(); }
+
   /** Check if there are more than one undo record with same (trx_id, undo_no)
   combination.
   @return true when no duplicates are found, false otherwise. */

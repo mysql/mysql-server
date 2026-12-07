@@ -1,15 +1,12 @@
 // Copyright (c) 2026, Oracle and/or its affiliates.
 // Copyright 2026 Google LLC
 
-#ifndef _INCLUDE_VECTOR0SUBTABLE_H_
-#define _INCLUDE_VECTOR0SUBTABLE_H_
+#pragma once
 
-#include <error.h>
 #include <sys/stat.h>
 
-#include "dict0types.h"
 #include <string>
-
+#include "dict0types.h"
 
 namespace ib_vector {
 
@@ -25,19 +22,14 @@ vector_index_<table_id>_<index_id>
 @return       std::string  generated sub table name
 */
 std::string vector_generate_sub_table_name(const char *table_name,
-                                  table_id_t table_id, space_index_t index_id);
+                                           table_id_t table_id,
+                                           space_index_t index_id);
 /**
  This is wrapper around above function that generates sub table name for
   a given table and index object details
 */
 std::string vector_generate_sub_table_name(dict_table_t *table,
-                                  dict_index_t *index);
-/**
-This is wrapper around above function that generates sub table name for
-a given table object details
-*/
-std::string vector_generate_sub_table_name(dict_table_t *table);
-
+                                           dict_index_t *index);
 /**
   Creates in memory sub table , which is needed for supporting a
   vector index on the given table. row_mysql_lock_data_dictionary must have
@@ -54,13 +46,13 @@ std::string vector_generate_sub_table_name(dict_table_t *table);
 @param[in]    index   vector index that is getting created
 @return       dict_table_t*  sub table id
 */
-dict_table_t* create_vector_index_sub_table(trx_t *trx, dict_index_t *index);
+dict_table_t *create_vector_index_sub_table(trx_t *trx, dict_index_t *index);
 /**
-Creates dd::Table object for vector index sub table.
-@param[in]    parent_table   base table object
+Creates dd::Table object for the selected vector index's sub table.
+@param[in]    index   logical vector index
 @return       dberr_t return error in case of failure
 */
-dberr_t create_vector_index_dd_sub_table(dict_table_t *parent_table);
+dberr_t create_vector_index_dd_sub_table(dict_index_t *index);
 /**
 Drops vector index sub table.
 @param[in]    parent_table   base table object
@@ -79,19 +71,9 @@ Drops dd::Table object for vector index sub table.
 */
 dberr_t drop_vector_index_dd_sub_table(dict_table_t *parent_table,
                                        dict_index_t *index, trx_t *trx);
-/**
-To pin vector index's sub table. Given table object, it will find out the
-sub table name and pin it in memory.
-@param[in]    table   base table object
-*/
-void pin_vector_index_sub_table(dict_table_t *table);
-/**
-To unpin vector index's sub table. Given table object, it will find out the
-sub table name and pin it in memory. We will unpin only if there is an error
-in the work flow. Otherwise, it will always be pinned.
-@param[in]    table   base table object
-*/
-void unpin_vector_index_sub_table(dict_table_t *table, bool dict_locked);
+/** Pin the exact vector index's auxiliary table in the dictionary cache.
+@param[in] index selected logical vector index */
+void pin_vector_index_sub_table(dict_index_t *index);
 /**
 To lock vector index's sub table. Given table object, it will find out the
 sub table name and lock (MDL exclusive) lock.
@@ -100,5 +82,3 @@ sub table name and lock (MDL exclusive) lock.
 */
 dberr_t lock_vector_index_sub_table(THD *thd, dict_table_t *table);
 } /* namespace ib_vector */
-
-#endif /* _INCLUDE_VECTOR0SUBTABLE_H_ */

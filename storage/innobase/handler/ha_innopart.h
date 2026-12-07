@@ -227,6 +227,13 @@ class ha_innopart : public ha_innobase,
 
   ~ha_innopart() override = default;
 
+  /** Partition_helper merges ordinary index keys, not vector distances, and
+  does not preserve an IVF cursor for each partition. Keep clustered fallback
+  until partition-aware candidate merging and a shared ANN budget exist. This
+  also applies to pruning: the inherited cursor's clustered lookup is not wired
+  to the selected partition's identity. */
+  bool vector_index_scan_is_supported(uint) override { return false; }
+
   /** Clone this handler, used when needing more than one cursor
   to the same table.
   @param[in]    name            Table name.
@@ -406,6 +413,8 @@ class ha_innopart : public ha_innobase,
   static int key_and_rowid_cmp(KEY **key_info, uchar *a, uchar *b);
 
   int extra(enum ha_extra_function operation) override;
+
+  int finish_copy_build(dd::Table *table_def) override;
 
   void print_error(int error, myf errflag) override;
 

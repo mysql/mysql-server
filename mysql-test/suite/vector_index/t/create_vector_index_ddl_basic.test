@@ -1,243 +1,386 @@
 # Copyright 2026 Google LLC
-
-# This test just verifies syntax of Vector Index DDL and DD entires created in the flow.
-# This test does not verify the functionality of Vector Index
-
-# DD entries are only visible in debug build
+# Common SQL/DD port of Google's DDL matrix. Algorithms are not tested here.
 --source include/have_debug.inc
-
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,skip_dd_table_access_check';
 call mtr.add_suppression("vector_index operation unsuccessful: base table size 0 is smaller than 1000");
 call mtr.add_suppression("Failed to train vector index: not enough data points");
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3));
+INSERT INTO t1(j) WITH RECURSIVE n(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+  SELECT STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
 
-# Initial data
---let $table_name=t1
---let $dimensions=3
---let $rows=1000
---let $deterministic=1
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
-
-SET SESSION debug='+d,skip_dd_table_access_check';
-
-#Create vector index with all options
-CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-
-# Show we can select from t1 without breaking things
-SELECT i, vector_to_string(j) from t1 LIMIT 4;
-
-SELECT i, vector_to_string(j) from t1 FORCE INDEX(t1_j) LIMIT 4;
-
-SELECT name, type, algorithm, options FROM mysql.indexes WHERE NAME LIKE '%t1%';
-SELECT name, type FROM information_schema.innodb_indexes WHERE NAME LIKE '%t1%';
-
-# Drop index
+# CREATE: explicit options, defaults, order, case and quoted values.
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10,encoding=SQ8,distance=EUCLIDEAN);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=DOT);
+--let $ddl_distance=3
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8);
+--let $ddl_distance=3
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=COSINE);
+--let $ddl_distance=2
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=dot,encoding=sq8);
+--let $ddl_distance=3
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance="euclidean",encoding="sq8",lists=0);
+--let $ddl_distance=1
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
 DROP INDEX t1_j ON t1;
 
-#Create vector index with all options USING TREE clause in the front
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-
-# Drop index
+# Invalid backend options must fail, without publishing an index.
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=AH);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=ah);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=BRUTE_FORCE);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(encoding=dummy,distance=EUCLIDEAN,lists=10);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=dummy,lists=10);
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=-1);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=2147483648);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists="10");
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=123);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10,LISTS=11);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(algorithm=ivf);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(unknown_option=1);
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX t1_j ON t1(j) USING unknown_backend(lists=10);
+--error ER_WRONG_KEY_COLUMN
+CREATE VECTOR INDEX t1_j ON t1(i) USING IVF_AUX_TABLE(lists=10);
+--error ER_TOO_MANY_KEY_PARTS
+CREATE VECTOR INDEX t1_j ON t1(j,i) USING IVF_AUX_TABLE(lists=10);
+--error ER_WRONG_SUB_KEY
+CREATE VECTOR INDEX t1_j ON t1(j(2)) USING IVF_AUX_TABLE(lists=10);
+--error ER_WRONG_USAGE
+CREATE VECTOR INDEX t1_j ON t1(j DESC) USING IVF_AUX_TABLE(lists=10);
+--let $assert_text=Rejected definitions leave no logical vector index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM mysql.indexes WHERE name='t1_j'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--error ER_DUP_KEYNAME
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
 DROP INDEX t1_j ON t1;
 
-# Create vector index without any options except mandatory option DISTANCE_MEASURE,
-#it should take TREE as default and other values as UNSPECIFIED
-# (Innodb layer will take care of assigning right default values)
-CREATE VECTOR INDEX t1_j ON t1(j) DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-DROP INDEX t1_j ON t1;
+# ALTER: explicit options, defaults, order, case and quoted values.
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,encoding=SQ8,lists=10);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10,encoding=SQ8,distance=EUCLIDEAN);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=DOT);
+--let $ddl_distance=3
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=DOT,encoding=SQ8);
+--let $ddl_distance=3
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=COSINE);
+--let $ddl_distance=2
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=dot,encoding=sq8);
+--let $ddl_distance=3
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance="euclidean",encoding="sq8",lists=0);
+--let $ddl_distance=1
+--let $ddl_lists=0
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary table access with a vector index retains all rows
+let $assert_cond=
+  [SELECT COUNT(*) FROM t1] = 1000;
+--source include/assert.inc
+--let $assert_text=FORCE INDEX without ANN remains a valid ordinary query
+--let $first_rows= `SELECT GROUP_CONCAT(i ORDER BY i) FROM (SELECT i FROM t1 FORCE INDEX(t1_j) ORDER BY i LIMIT 4) AS first_rows`
+let $assert_cond= "$first_rows" = "1,2,3,4";
+--source include/assert.inc
+ALTER TABLE t1 DROP INDEX t1_j;
 
-CREATE VECTOR INDEX t1_j ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-DROP INDEX t1_j ON t1;
+# Invalid backend options must fail, without publishing an index.
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=AH);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=ah);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=BRUTE_FORCE);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=dummy,distance=EUCLIDEAN,lists=10);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=dummy,lists=10);
+--error ER_PARSE_ERROR
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=-1);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=2147483648);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists="10");
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=123);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10,LISTS=11);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(algorithm=ivf);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(unknown_option=1);
+--error ER_PARSE_ERROR
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING unknown_backend(lists=10);
+--error ER_WRONG_KEY_COLUMN
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(i) USING IVF_AUX_TABLE(lists=10);
+--error ER_TOO_MANY_KEY_PARTS
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j,i) USING IVF_AUX_TABLE(lists=10);
+--error ER_WRONG_SUB_KEY
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j(2)) USING IVF_AUX_TABLE(lists=10);
+--error ER_WRONG_USAGE
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j DESC) USING IVF_AUX_TABLE(lists=10);
+--let $assert_text=Rejected definitions leave no logical vector index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM mysql.indexes WHERE name='t1_j'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--error ER_DUP_KEYNAME
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+--let $ddl_distance=1
+--let $ddl_lists=10
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+ALTER TABLE t1 DROP INDEX t1_j;
 
-CREATE VECTOR INDEX t1_j ON t1(j) DISTANCE_MEASURE=COSINE;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-DROP INDEX t1_j ON t1;
-
-CREATE VECTOR INDEX t1_j ON t1(j) DISTANCE_MEASURE=DOT_PRODUCT;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-DROP INDEX t1_j ON t1;
-
-# Create vector index without DISTANCE_MEASURE option, it should throw error
---error ER_VECTOR_INDEX_OPERATION_ERROR
+# The preferred syntax puts the backend after ON; removed front-TREE syntax
+# and vendor options are not retained as compatibility aliases.
+--error ER_PARSE_ERROR
+CREATE VECTOR INDEX t1_j USING IVF_AUX_TABLE(lists=10) ON t1(j);
+--error ER_WRONG_USAGE
 CREATE VECTOR INDEX t1_j ON t1(j);
-
-# Check that small letters in options are also valid
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) DISTANCE_MEASURE=dot_product quantizer=sq8;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-DROP INDEX t1_j ON t1;
-
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=AH DISTANCE_MEASURE=dot_product;
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=ah DISTANCE_MEASURE=dot_product;
-
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=BRUTE_FORCE DISTANCE_MEASURE=dot_product;
-
-# create vector index with wrong vector options should throw error
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-CREATE VECTOR INDEX t1_j ON t1(j) USING TREE QUANTIZER=dummy DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=dummy NUM_LEAVES=10;
-
-# Create vector index should fail if the num_partitions specified is wrong value
---error 1064
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) NUM_LEAVES=-1 DISTANCE_MEASURE=dot_product;
---error ER_VECTOR_INDEX_BAD_PARTITION_NUMBER
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) NUM_LEAVES=0 DISTANCE_MEASURE=dot_product;
-
-# Create vector index with any other USING clause should throw error
---error ER_VECTOR_FEATURE_UNSUPPORTED
-CREATE VECTOR INDEX t1_j USING BTREE ON t1(j) DISTANCE_MEASURE=dot_product;
-
-#Create already existing vector index should throw error.
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
---error ER_DUP_KEYNAME
-CREATE VECTOR INDEX t1_j USING TREE ON t1(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-DROP INDEX t1_j ON t1;
-
-
-# Create vector index on normal non-vector column should throw error
---error ER_BAD_VECTOR_INDEX_COLUMN
-CREATE VECTOR INDEX t1_i ON t1(i) USING TREE DISTANCE_MEASURE=dot_product;
---error ER_BAD_VECTOR_INDEX_COLUMN
-CREATE VECTOR INDEX t1_i ON t1(i) DISTANCE_MEASURE=dot_product;
-
-# Create normal index cannot use USING TREE
---error ER_VECTOR_FEATURE_UNSUPPORTED
-CREATE INDEX t1_j USING TREE ON t1(j);
-
-# Create normal index cannot specify any vector index options in options clause
---error 1064
-CREATE INDEX t1_j ON t1(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
---error 1064
+--error ER_PARSE_ERROR
 CREATE INDEX t1_j ON t1(j) QUANTIZER=SQ8;
---error 1064
-CREATE INDEX t1_j ON t1(j) DISTANCE_MEASURE=l2_squared;
---error 1064
-CREATE INDEX t1_j ON t1(j) NUM_LEAVES=10;
-
-
-#Repeat all the above commands with ALTER TABLE ADD INDEX syntax
-
-#Create vector index using ALTER TABLE ADD INDEX , index with all options
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-
-# Drop index using ALTER TABLE DROP INDEX
-ALTER TABLE t1 DROP INDEX t1_j;
-
-# Create vector index with out any options, it should take TREE as default and other values as UNSPECIFIED
-# (Innodb layer will take care of assigning right default values)
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-ALTER TABLE t1 DROP INDEX t1_j;
-
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) QUANTIZER=SQ8 DISTANCE_MEASURE=dot_product;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-ALTER TABLE t1 DROP INDEX t1_j;
-
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) DISTANCE_MEASURE=COSINE;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-ALTER TABLE t1 DROP INDEX t1_j;
-
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) DISTANCE_MEASURE=DOT_PRODUCT;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-ALTER TABLE t1 DROP INDEX t1_j;
-
-# Create vector index without DISTANCE_MEASURE option, it should throw error
---error ER_VECTOR_INDEX_OPERATION_ERROR
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j);
-
-# Check that small letters in options are also valid
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE DISTANCE_MEASURE=dot_product quantizer=sq8;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-ALTER TABLE t1 DROP INDEX t1_j;
-
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=AH DISTANCE_MEASURE=dot_product;
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=ah DISTANCE_MEASURE=dot_product;
-
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=BRUTE_FORCE DISTANCE_MEASURE=dot_product;
-
-# create vector index with wrong vector options should throw error
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=dummy DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE DISTANCE_MEASURE=dummy NUM_LEAVES=10;
---error ER_UNKNOWN_VECTOR_INDEX_OPTION
-
-# Create vector index should fail if the num_partitions specified is wrong value
---error 1064
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE NUM_LEAVES=-1 DISTANCE_MEASURE=dot_product;
---error ER_VECTOR_INDEX_BAD_PARTITION_NUMBER
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE NUM_LEAVES=0 DISTANCE_MEASURE=dot_product;
-
-# Create vector index with any other USING clause should throw error
---error ER_VECTOR_FEATURE_UNSUPPORTED
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING BTREE DISTANCE_MEASURE=dot_product;
-
-#Create already existing vector index should throw error.
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
---error ER_DUP_KEYNAME
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
-SELECT OPTIONS FROM mysql.indexes WHERE NAME LIKE '%t1%';
-# Drop index
-ALTER TABLE t1 DROP INDEX t1_j;
-
-# Create vector index on normal non-vector column should throw error
---error ER_BAD_VECTOR_INDEX_COLUMN
-ALTER TABLE t1 ADD VECTOR INDEX t1_i(i) USING TREE DISTANCE_MEASURE=dot_product;
---error ER_BAD_VECTOR_INDEX_COLUMN
-ALTER TABLE t1 ADD VECTOR INDEX t1_i(i) DISTANCE_MEASURE=dot_product;
-
-# Create normal index cannot use USING TREE
---error ER_VECTOR_FEATURE_UNSUPPORTED
-ALTER TABLE t1 ADD INDEX t1_j(j) USING TREE;
-
-# Create normal index cannot specify any vector index options in options clause
---error 1064
-ALTER TABLE t1 ADD INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared NUM_LEAVES=10;
---error 1064
-ALTER TABLE t1 ADD INDEX t1_j(j) QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
---error 1064
+--error ER_PARSE_ERROR
 ALTER TABLE t1 ADD INDEX t1_j(j) DISTANCE_MEASURE=l2_squared;
---error 1064
-ALTER TABLE t1 ADD INDEX t1_j(j) NUM_LEAVES=10 DISTANCE_MEASURE=l2_squared;
-
-
-# Cleanup
+--error ER_NON_SCALAR_USED_AS_KEY
+CREATE INDEX t1_j ON t1(j);
+--error ER_NON_SCALAR_USED_AS_KEY
+ALTER TABLE t1 ADD INDEX t1_j(j);
 DROP TABLE t1;
 
-#Check that creating index during CREATE TABLE is not supported
---error ER_VECTOR_INDEX_DURING_CREATE_TABLE
-CREATE TABLE t1 (i INT NOT NULL AUTO_INCREMENT PRIMARY KEY, j VECTOR(3) USING VARBINARY, VECTOR KEY t1_j (j));
-
-# Check that creating index on empty table (not enough rows) does not make Server crash
-CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3) USING VARBINARY);
+# IVF_AUX_TABLE still requires a populated base table for training. Inline creation
+# and an index build on an empty table must fail cleanly.
+--error ER_NOT_SUPPORTED_YET
+CREATE TABLE t1(i INT PRIMARY KEY, j VECTOR(3),
+               VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10));
+CREATE TABLE t1(i INT PRIMARY KEY AUTO_INCREMENT, j VECTOR(3));
 --error ER_VECTOR_INDEX_CREATE_SE_ERROR
-ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING TREE QUANTIZER=SQ8 DISTANCE_MEASURE=l2_squared;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
 DROP TABLE t1;
-
-
-
-
+--let $assert_text=Final cleanup leaves no named index or runtime registration
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT (SELECT COUNT(*) FROM mysql.indexes WHERE name='t1_j')=0 AND (SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j')=0] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CREATE TABLE t1(i INT PRIMARY KEY, raw VARCHAR(64),
+               j VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL);
+INSERT INTO t1 VALUES(1,'[1,2,3]',DEFAULT);
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=1);
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=1);
+--error ER_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN
+CREATE TABLE t_virtual_inline(i INT PRIMARY KEY, raw VARCHAR(64),
+  j VECTOR(3) GENERATED ALWAYS AS (STRING_TO_VECTOR(raw)) VIRTUAL,
+  VECTOR INDEX vi(j) USING IVF_AUX_TABLE(lists=1));
+--let $assert_text=Rejected auxiliary vector keys preserve generated values
+SET @recreated_distance=(SELECT VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FROM t1 WHERE i=1);
+let $assert_cond=
+  [SELECT @recreated_distance IS NOT NULL] = 1 AND
+  [SELECT COALESCE(@recreated_distance,0)] = 0;
+--source include/assert.inc
+--let $assert_text=Rejected virtual keys publish neither index nor runtime registration
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT (SELECT COUNT(*) FROM mysql.indexes WHERE name='t1_j')=0 AND (SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE index_name='t1_j')=0] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+DROP TABLE t1;
+SET SESSION debug=@saved_debug;
+--enable_result_log
+--enable_query_log
+--echo # Common IVF_AUX_TABLE CREATE/ALTER grammar, normalized DD, rejection and cleanup verified

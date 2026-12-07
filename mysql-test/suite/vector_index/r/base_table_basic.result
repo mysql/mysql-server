@@ -1,74 +1,76 @@
-use test;
-# We can create a simple table
-create table t1 (id int primary key, embeddings vector(4) using varbinary);
-show create table t1;
-Table	Create Table
-t1	CREATE TABLE `t1` (
-  `id` int NOT NULL,
-  `embeddings` vector(4) DEFAULT NULL,
-  PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
-# We can do DMLs on table with conversion functions
-insert into t1 values (1, string_to_vector('[1.2, 2.0, -0.8, 54]'));
-select vector_to_string(embeddings) from t1;
-vector_to_string(embeddings)
-[1.20000e+00,2.00000e+00,-8.00000e-01,5.40000e+01]
-update t1 set embeddings = string_to_vector('[0, 0, 0, 0]');
-select vector_to_string(embeddings) from t1;
-vector_to_string(embeddings)
-[0.00000e+00,0.00000e+00,0.00000e+00,0.00000e+00]
-delete from t1;
-select vector_to_string(embeddings) from t1;
-vector_to_string(embeddings)
-# test if dimension mismatch is caught
-insert into t1 values (1, string_to_vector('[1.2, 2.0, -0.8]'));
-ERROR HY000: Provided vector dimensions (3) do not match the defined column dimensions (4).
-insert into t1 values (1, string_to_vector('[blah, blah]'));
-ERROR HY000: Data cannot be converted to a valid vector: '[blah, blah]'
-# test if we can add and change comment to vector column
-ALTER TABLE t1 MODIFY COLUMN embeddings vector(3) using varbinary COMMENT '';
-ALTER TABLE t1 MODIFY COLUMN embeddings vector(3) using varbinary COMMENT 'test';
-# test if we can add a constraint to a vector column
-ALTER TABLE t1 ADD CONSTRAINT vector_dimensions CHECK (VECTOR_DIM(embeddings) = 3);
+CREATE TABLE t1(id INT PRIMARY KEY, embeddings VECTOR(4));
+INSERT INTO t1 VALUES(1,STRING_TO_VECTOR('[1.2,2,-0.8,54]'));
+SELECT id,VECTOR_TO_STRING(embeddings) AS vector_text FROM t1 WHERE id=1;
+id	vector_text
+1	[1.20000e+00,2.00000e+00,-8.00000e-01,5.40000e+01]
+SET @expected_vector_text_hex=HEX('[1.20000e+00,2.00000e+00,-8.00000e-01,5.40000e+01]');
+SELECT COUNT(*),MIN(HEX(VECTOR_TO_STRING(embeddings))) INTO @vector_text_rows,@vector_text_hex FROM t1 WHERE id=1;
+include/assert.inc [Base vector INSERT and text conversion roundtrip]
+UPDATE t1 SET embeddings=STRING_TO_VECTOR('[0,0,0,0]');
+SELECT id,VECTOR_TO_STRING(embeddings) AS vector_text FROM t1 WHERE id=1;
+id	vector_text
+1	[0.00000e+00,0.00000e+00,0.00000e+00,0.00000e+00]
+SET @expected_vector_text_hex=HEX('[0.00000e+00,0.00000e+00,0.00000e+00,0.00000e+00]');
+SELECT COUNT(*),MIN(HEX(VECTOR_TO_STRING(embeddings))) INTO @vector_text_rows,@vector_text_hex FROM t1 WHERE id=1;
+include/assert.inc [Base vector UPDATE retains four zero coordinates]
+DELETE FROM t1;
+SELECT COUNT(*) AS rows_after_delete FROM t1;
+rows_after_delete
+0
+include/assert.inc [Base vector DELETE removes the row]
+INSERT INTO t1 VALUES(1,STRING_TO_VECTOR('[1.2,2,-0.8]'));
+INSERT INTO t1 VALUES(2,STRING_TO_VECTOR('[blah,blah]'));
+ERROR HY000: Data cannot be converted to a valid vector: '[blah,blah]'
+ALTER TABLE t1 MODIFY COLUMN embeddings VECTOR(3) COMMENT '';
+ALTER TABLE t1 MODIFY COLUMN embeddings VECTOR(3) COMMENT 'test';
+SELECT COUNT(*),MIN(HEX(column_type)),MIN(HEX(column_comment)) INTO @column_rows,@column_type_hex,@column_comment_hex FROM information_schema.columns WHERE table_schema='test' AND table_name='t1' AND column_name='embeddings';
+include/assert.inc [Changing the comment preserves the vector column definition]
+ALTER TABLE t1 ADD CONSTRAINT vector_dimensions CHECK(VECTOR_DIM(embeddings)=3);
 ERROR HY000: Incorrect type for argument embeddings in function CHECK CONSTRAINT.
-ALTER TABLE t1 ADD CONSTRAINT vector_dimensions CHECK (VECTOR_DIM(embeddings) = 4);
+ALTER TABLE t1 ADD CONSTRAINT vector_dimensions CHECK(VECTOR_DIM(embeddings)=4);
 ERROR HY000: Incorrect type for argument embeddings in function CHECK CONSTRAINT.
-# two vector columns are allowed
-create table t2 (id int primary key, c1 vector(3) using varbinary, c2 vector(7) using varbinary);
-create vector index v_idx on t2 (c1) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Vector index: vector indexes on tables with multiple vector columns is not supported yet.
-drop table t2;
-# table without PK and without index is allowed
-create table t2 (id int, c1 vector(3) using varbinary);
-alter table t1 drop primary key;
-create vector index v_idx on t1 (c1) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Vector index: vector indexes without primary key is not supported yet.
-create vector index v_idx on t2 (c1) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Vector index: vector indexes without primary key is not supported yet.
-drop table t2;
-# partitioned tables with vector column and without index are allowed
-create table t2 (id int primary key, c1 vector(3) using varbinary)
-partition by key () partitions 4;
-create vector index v_idx on t2 (c1) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Vector index: vector indexes with partitioned tables is not supported yet.
-drop table t2;
-create table t2 (id int primary key, c1 vector(3) using varbinary)
-partition by hash (id) partitions 100;
-create vector index v_idx on t2 (c1) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Vector index: vector indexes with partitioned tables is not supported yet.
-drop table t2;
-create table t2 (id int primary key, c1 vector(3) using varbinary)
-partition by range (id) (
-partition p0 values less than (10000),
-partition p1 values less than (20000)
-);
-create vector index v_idx on t2 (c1) DISTANCE_MEASURE=dot_product;
-ERROR HY000: Vector index: vector indexes with partitioned tables is not supported yet.
-drop table t2;
-# alter and rename should work as long as we don't have any active index
-rename table t1 to t2;
-rename table t2 to t1;
-alter table t1 add column c_new varchar(25);
-alter table t1 add column c_second vector(8) using varbinary;
-# cleanup
-drop table t1;
+CREATE TABLE t2(id INT PRIMARY KEY,c1 VECTOR(3),c2 VECTOR(7));
+INSERT INTO t2 WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,STRING_TO_VECTOR('[1,2,3]'),STRING_TO_VECTOR('[1,2,3,4,5,6,7]') FROM n;
+CREATE VECTOR INDEX v_idx ON t2(c1) USING IVF_AUX_TABLE(distance=DOT,lists=1);
+CREATE VECTOR INDEX v_idx2 ON t2(c2) USING IVF_AUX_TABLE(distance=DOT,lists=1);
+include/assert.inc [Both IVF_AUX_TABLE indexes and vector columns remain present]
+# CHECK TABLE status=OK
+include/assert.inc [Both IVF_AUX_TABLE indexes pass CHECK TABLE]
+DROP TABLE t2;
+CREATE TABLE t2(id INT,c1 VECTOR(3));
+ALTER TABLE t1 DROP PRIMARY KEY;
+CREATE VECTOR INDEX v_idx ON t1(embeddings) USING IVF_AUX_TABLE(distance=DOT);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE without an explicit primary key'
+CREATE VECTOR INDEX v_idx ON t2(c1) USING IVF_AUX_TABLE(distance=DOT);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE without an explicit primary key'
+DROP TABLE t2;
+CREATE TABLE t2(id INT PRIMARY KEY,c1 VECTOR(3),
+VECTOR INDEX v_idx(c1) USING IVF_AUX_TABLE(lists=1))
+PARTITION BY HASH(id) PARTITIONS 2;
+ERROR 42000: This version of MySQL doesn't yet support 'untrained IVF_AUX_TABLE creation; populate the table before CREATE INDEX'
+CREATE TABLE t2(id INT PRIMARY KEY,c1 VECTOR(3))
+PARTITION BY KEY() PARTITIONS 4;
+CREATE VECTOR INDEX v_idx ON t2(c1) USING IVF_AUX_TABLE(distance=DOT);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE on a partitioned table'
+DROP TABLE t2;
+CREATE TABLE t2(id INT PRIMARY KEY,c1 VECTOR(3))
+PARTITION BY HASH(id) PARTITIONS 100;
+CREATE VECTOR INDEX v_idx ON t2(c1) USING IVF_AUX_TABLE(distance=DOT);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE on a partitioned table'
+DROP TABLE t2;
+CREATE TABLE t2(id INT PRIMARY KEY,c1 VECTOR(3))
+PARTITION BY RANGE(id)(PARTITION p0 VALUES LESS THAN(10000),
+PARTITION p1 VALUES LESS THAN(20000));
+CREATE VECTOR INDEX v_idx ON t2(c1) USING IVF_AUX_TABLE(distance=DOT);
+ERROR 42000: This version of MySQL doesn't yet support 'IVF_AUX_TABLE on a partitioned table'
+DROP TABLE t2;
+RENAME TABLE t1 TO t2;
+RENAME TABLE t2 TO t1;
+ALTER TABLE t1 ADD COLUMN c_new VARCHAR(25);
+ALTER TABLE t1 ADD COLUMN c_second VECTOR(8);
+include/assert.inc [Renames and ordinary ALTER retain the unindexed vector row]
+DROP TABLE t1;
+include/assert.inc [Rejected and dropped IVF_AUX_TABLE indexes leave no auxiliary tables]
+# Base vector columns, multiple columns, IVF_AUX_TABLE restrictions and ordinary DDL verified

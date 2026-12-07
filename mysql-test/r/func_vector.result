@@ -1,0 +1,251 @@
+#
+# Built-in vector functions
+#
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]')) AS distance;
+distance
+5
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), EUCLIDEAN)
+AS distance;
+distance
+5
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), euclidean)
+AS distance;
+distance
+5
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2]'), TO_VECTOR('[4,6]')) AS distance;
+distance
+5
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2]'), TO_VECTOR('[4,6]')) =
+VECTOR_DISTANCE(TO_VECTOR('[1,2]'), TO_VECTOR('[4,6]')) AS difference;
+difference
+1
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), EUCLIDEAN)
+AS distance;
+distance
+5
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), COSINE)
+AS distance;
+distance
+0.14451761146355635
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), DOT)
+AS distance;
+distance
+-25
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), MANHATTAN)
+AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'),
+EUCLIDEAN_SQUARED) AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), HAMMING)
+AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), INVALID)
+AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'INVALID)
+AS distance' at line 1
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), 'EUCLIDEAN')
+AS distance;
+distance
+5
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), 'COSINE')
+AS distance;
+distance
+0.14451761146355635
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), 'DOT')
+AS distance;
+distance
+-25
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), 'MANHATTAN')
+AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'),
+'EUCLIDEAN_SQUARED') AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), 'HAMMING')
+AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,6,3]'), 'INVALID')
+AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''INVALID')
+AS distance' at line 1
+SET @v1 = TO_VECTOR('[1,2]');
+SET @v2 = TO_VECTOR('[4,6]');
+SELECT VECTOR_DISTANCE(@v1, @v2) AS distance;
+distance
+5
+SELECT ABS(VECTOR_DISTANCE(@v1, @v2, COSINE) - (1 - 16 / SQRT(260))) < 1e-12
+AS cosine_ok;
+cosine_ok
+1
+SELECT VECTOR_DISTANCE(@v1, @v2, DOT) AS negative_dot;
+negative_dot
+-16
+SELECT VECTOR_DISTANCE(@v1, @v2, COSINE) = VECTOR_DISTANCE(@v1, @v2, COSINE) AS aliases_agree;
+aliases_agree
+1
+SELECT VECTOR_DISTANCE(TO_VECTOR('[0,0]'), @v2, 'COSINE') IS NULL AS zero_cos;
+zero_cos
+1
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2]'), TO_VECTOR('[1,2,3]'));
+ERROR HY000: Unsupported number of coordinate dimensions in function vector_distance: Found 2, expected 3
+SELECT VECTOR_DISTANCE(_binary'abc', TO_VECTOR('[1,2]'));
+ERROR HY000: Data cannot be converted to a valid vector: 'abc'
+SELECT VECTOR_DISTANCE('abc', TO_VECTOR('[1,2]'));
+ERROR HY000: Incorrect arguments to vector_distance
+SELECT VECTOR_DISTANCE(NULL, TO_VECTOR('[1,2]')) AS is_null;
+is_null
+NULL
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2]'), NULL) AS is_null;
+is_null
+NULL
+SELECT VECTOR_DISTANCE(NULL, NULL) AS is_null;
+is_null
+NULL
+SELECT VECTOR_DISTANCE(TO_VECTOR('[1,2]'), TO_VECTOR('[4,6]'), NULL);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'NULL)' at line 1
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), EUCLIDEAN) AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'VECTOR_NORM'
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), COSINE) AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'COSINE) AS distance' at line 1
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), DOT) AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'DOT) AS distance' at line 1
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), MANHATTAN) AS distance;
+ERROR 42000: This version of MySQL doesn't yet support 'the specified distance metric'
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), EUCLIDEAN_SQUARED) AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'EUCLIDEAN_SQUARED) AS distance' at line 1
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), HAMMING) AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'HAMMING) AS distance' at line 1
+SELECT VECTOR_NORM(TO_VECTOR('[1,2,3]'), INVALID) AS distance;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'INVALID) AS distance' at line 1
+SELECT VECTOR_NORM(NULL, EUCLIDEAN) AS is_null;
+ERROR 42000: This version of MySQL doesn't yet support 'VECTOR_NORM'
+CREATE TABLE vectors(v VECTOR(3));
+INSERT INTO vectors VALUES(TO_VECTOR('[1,2,3]'));
+SELECT FROM_VECTOR(VECTOR_CONCAT(TO_VECTOR('[1,2,3]'))) AS single;
+single
+[1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_CONCAT(v)) AS single FROM vectors;
+single
+[1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_CONCAT(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,5,6]')))
+AS dbl;
+dbl
+[1.00000e+00,2.00000e+00,3.00000e+00,4.00000e+00,5.00000e+00,6.00000e+00]
+SELECT FROM_VECTOR(VECTOR_CONCAT(v, v)) AS dbl FROM vectors;
+dbl
+[1.00000e+00,2.00000e+00,3.00000e+00,1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_CONCAT(TO_VECTOR('[1,2,3]'), TO_VECTOR('[4,5,6]'),
+TO_VECTOR('[7,8,9]'))) AS triple;
+triple
+[1.00000e+00,2.00000e+00,3.00000e+00,4.00000e+00,5.00000e+00,6.00000e+00,7.00000e+00,8.00000e+00,9.00000e+00]
+SELECT FROM_VECTOR(VECTOR_CONCAT(v, v, v)) AS triple FROM vectors;
+triple
+[1.00000e+00,2.00000e+00,3.00000e+00,1.00000e+00,2.00000e+00,3.00000e+00,1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_CONCAT(NULL)) AS is_null;
+is_null
+NULL
+SELECT FROM_VECTOR(VECTOR_CONCAT(TO_VECTOR('[1,2,3]'), NULL)) AS is_null;
+is_null
+NULL
+SELECT FROM_VECTOR(VECTOR_CONCAT(NULL, TO_VECTOR('[1,2,3]'))) AS is_null;
+is_null
+NULL
+SELECT FROM_VECTOR(VECTOR_CONCAT(NULL)) AS is_null FROM vectors;
+is_null
+NULL
+SELECT FROM_VECTOR(VECTOR_CONCAT(v, NULL)) AS is_null FROM vectors;
+is_null
+NULL
+SELECT FROM_VECTOR(VECTOR_CONCAT(NULL, v)) AS is_null FROM vectors;
+is_null
+NULL
+SELECT FROM_VECTOR(VECTOR_CONCAT(1)) AS invalid;
+ERROR HY000: Incorrect arguments to vector_concat
+SELECT FROM_VECTOR(VECTOR_CONCAT(1)) AS invalid FROM vectors;
+ERROR HY000: Incorrect arguments to vector_concat
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 2)) AS trimmed;
+trimmed
+[1.00000e+00,2.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 2, 0)) AS trimmed;
+trimmed
+[1.00000e+00,2.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 2, 1)) AS trimmed;
+trimmed
+[2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 2, 2)) AS trimmed;
+trimmed
+[3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 2, 3)) AS trimmed;
+ERROR HY000: Incorrect arguments to vector_trim
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 3)) AS trimmed;
+trimmed
+[1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(TO_VECTOR('[1,2,3]'), 4)) AS trimmed;
+trimmed
+[1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT VECTOR_TRIM(NULL, 2, 3) AS trimmed;
+trimmed
+NULL
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 2)) AS trimmed FROM vectors;
+trimmed
+[1.00000e+00,2.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 2, 0)) AS trimmed FROM vectors;
+trimmed
+[1.00000e+00,2.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 2, 1)) AS trimmed FROM vectors;
+trimmed
+[2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 2, 2)) AS trimmed FROM vectors;
+ERROR HY000: Incorrect arguments to vector_trim
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 2, 3)) AS trimmed FROM vectors;
+ERROR HY000: Incorrect arguments to vector_trim
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 3)) AS trimmed FROM vectors;
+trimmed
+[1.00000e+00,2.00000e+00,3.00000e+00]
+SELECT FROM_VECTOR(VECTOR_TRIM(v, 4)) AS trimmed FROM vectors;
+ERROR HY000: Incorrect arguments to vector_trim
+SELECT VECTOR_TRIM(NULL, 2, 3) AS trimmed FROM vectors;
+trimmed
+NULL
+SELECT VECTOR_TRIM(v, v) AS trimmed FROM vectors;
+ERROR HY000: Incorrect arguments to vector_trim
+SELECT VECTOR_TRIM(v, 1, v) AS trimmed FROM vectors;
+ERROR HY000: Incorrect arguments to vector_trim
+DROP TABLE vectors;
+#
+# Table scan with VECTOR column and nearest-match queries
+#
+CREATE TABLE tv_scan (
+id INT PRIMARY KEY,
+emb VECTOR(3) NOT NULL
+);
+INSERT INTO tv_scan VALUES
+(1, TO_VECTOR('[1,2,3]')),
+(2, TO_VECTOR('[1,2,4]')),
+(3, TO_VECTOR('[4,6,3]')),
+(4, TO_VECTOR('[1,5,3]'));
+SELECT id, VECTOR_DISTANCE(emb, TO_VECTOR('[1,2,3]')) AS d
+FROM tv_scan
+ORDER BY d, id;
+id	d
+1	0
+2	1
+4	3
+3	5
+SELECT id
+FROM tv_scan
+ORDER BY VECTOR_DISTANCE(emb, TO_VECTOR('[1,2,3]')), id
+LIMIT 2;
+id
+1
+2
+SELECT id, VECTOR_DISTANCE(emb, TO_VECTOR('[1,2,3]')) AS d
+FROM tv_scan
+WHERE VECTOR_DISTANCE(emb, TO_VECTOR('[1,2,3]')) <= 3
+ORDER BY id;
+id	d
+1	0
+2	1
+4	3
+DROP TABLE tv_scan;

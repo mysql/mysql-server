@@ -1573,13 +1573,8 @@ dberr_t Parallel_reader::run(size_t n_threads) {
 dberr_t Parallel_reader::add_scan(trx_t *trx,
                                   const Parallel_reader::Config &config,
                                   Parallel_reader::F &&f) {
-  // clang-format off
-
-  auto scan_ctx = std::shared_ptr<Scan_ctx>(
-      ut::new_withkey<Scan_ctx>(UT_NEW_THIS_FILE_PSI_KEY, this, m_scan_ctx_id, trx, config, std::move(f)),
-      [](Scan_ctx *scan_ctx) { ut::delete_(scan_ctx); });
-
-  // clang-format on
+  auto scan_ctx = ut::make_shared<Scan_ctx>(
+      UT_NEW_THIS_FILE_PSI_KEY, this, m_scan_ctx_id, trx, config, std::move(f));
 
   if (scan_ctx.get() == nullptr) {
     ib::error(ER_IB_ERR_PARALLEL_READ_OOM) << "Out of memory";

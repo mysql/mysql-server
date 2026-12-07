@@ -1,0 +1,61 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+# Copyright 2026 Google LLC
+# Adapted to the common vector API controls.
+--let $saved_regulation=`SELECT @@global.innodb_vector_tab_mem_regulation`
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SELECT @@local.innodb_vector_tab_mem_regulation;
+--error ER_GLOBAL_VARIABLE
+SET local innodb_vector_tab_mem_regulation=1;
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+SELECT @@session.innodb_vector_tab_mem_regulation;
+--error ER_GLOBAL_VARIABLE
+SET session innodb_vector_tab_mem_regulation=1;
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL innodb_vector_tab_mem_regulation=2;
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL innodb_vector_tab_mem_regulation="abc";
+SET GLOBAL innodb_vector_tab_mem_regulation=OFF;
+SET GLOBAL innodb_vector_tab_mem_regulation=OFF;
+--let $assert_text=Disabling is idempotent
+let $assert_cond=
+  [SELECT @@global.innodb_vector_tab_mem_regulation] = 0 AND
+  [SELECT @@innodb_vector_tab_mem_regulation] = 0;
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_mem_regulation=ON;
+GET DIAGNOSTICS CONDITION 1 @warning=MYSQL_ERRNO;
+--let $assert_text=Re-enabling requires restart and warns
+let $assert_cond=
+  [SELECT @warning] = 1210 AND
+  [SELECT @@global.innodb_vector_tab_mem_regulation] = 0;
+--source include/assert.inc
+--echo # Performance schema agrees after disabling
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='innodb_vector_tab_mem_regulation';
+--let $assert_text=Performance schema agrees after disabling
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "OFF";
+--source include/assert.inc
+--let $do_not_echo_parameters=1
+--let $restart_parameters=restart: --innodb-vector-tab-mem-regulation=OFF
+--source include/restart_mysqld.inc
+--let $assert_text=Regulation can be disabled at startup
+--let $assert_cond= [SELECT @@global.innodb_vector_tab_mem_regulation] = 0
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_mem_regulation=ON;
+GET DIAGNOSTICS CONDITION 1 @warning=MYSQL_ERRNO;
+--let $assert_text=Startup OFF also forbids dynamic re-enable
+let $assert_cond=
+  [SELECT @warning] = 1210 AND
+  [SELECT @@global.innodb_vector_tab_mem_regulation] = 0;
+--source include/assert.inc
+--let $restart_parameters=restart: --innodb-vector-tab-mem-regulation=ON
+--source include/restart_mysqld.inc
+--let $assert_text=Restart permits regulation to become enabled
+--let $assert_cond= [SELECT @@global.innodb_vector_tab_mem_regulation] = 1
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_mem_regulation=ON;
+--eval SET GLOBAL innodb_vector_tab_mem_regulation=$saved_regulation;
+--echo innodb_vector_tab_mem_regulation_basic checks passed.

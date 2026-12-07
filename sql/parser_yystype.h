@@ -198,10 +198,15 @@ struct Cast_type {
 struct Limit_options {
   Item *limit;
   Item *opt_offset;
-  /*
-    true for "LIMIT offset,limit" and false for "LIMIT limit OFFSET offset"
+  /**
+    Syntax for LIMIT and OFFSET:
+     = 1: LIMIT limit or LIMIT limit OFFSET offset
+     = 2: LIMIT offset, limit
+     = 3: OFFSET ... or OFFSET ... FETCH ... or FETCH ...
   */
-  bool is_offset_first;
+  int m_limit_syntax;
+  /// true for FETCH APPROXIMATE FIRST n ROWS ONLY
+  bool m_approximate;
 };
 
 struct Query_options {
@@ -386,8 +391,6 @@ union MY_SQL_PARSER_STYPE {
   enum_var_type var_type;
   keytype key_type;
   ha_key_alg key_alg;
-  ha_key_sub_alg key_sub_alg;
-  enum distance_measure distance_measure;
   enum row_type row_type;
   ha_rkey_function ha_rkey_mode;
   enum_ha_read_modes ha_read_mode;
@@ -750,6 +753,7 @@ union MY_SQL_PARSER_STYPE {
   PT_external_file_format *external_file_format;
   PT_external_file_list *external_file_list;
   PT_file_attributes *file_attributes;
+  Vector_distance_metric vector_distance_metric;
 };
 
 static_assert(sizeof(MY_SQL_PARSER_STYPE) <= 32, "YYSTYPE is too big");

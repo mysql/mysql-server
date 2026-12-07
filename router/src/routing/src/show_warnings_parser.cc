@@ -40,7 +40,7 @@ ShowWarningsParser::parse() {
     if (accept(WARNINGS)) {
       stdx::expected<Limit, std::string> limit_res;
 
-      if (accept(LIMIT)) {  // optional limit
+      if (accept(LIMIT_SYM)) {  // optional limit
         limit_res = limit();
       }
 
@@ -61,7 +61,7 @@ ShowWarningsParser::parse() {
     } else if (accept(ERRORS)) {
       stdx::expected<Limit, std::string> limit_res;
 
-      if (accept(LIMIT)) {
+      if (accept(LIMIT_SYM)) {
         limit_res = limit();
       }
 

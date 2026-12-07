@@ -1,0 +1,36 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+
+
+# A logical-option serialization failure must reach SQL before engine creation. The DD
+# builder temporarily changes the handler's TABLE_SHARE; it must restore that
+# state on the error path as well as on success.
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,vector_metadata_store_error';
+--error ER_OUT_OF_RESOURCES
+CREATE TABLE metadata_error (id INT PRIMARY KEY, v VECTOR(3),
+  VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+SET SESSION debug=@saved_debug;
+SELECT COUNT(*) AS tables_after_failed_create FROM information_schema.tables
+WHERE table_schema=DATABASE() AND table_name='metadata_error';
+
+CREATE TABLE metadata_error (id INT PRIMARY KEY, v VECTOR(3));
+INSERT INTO metadata_error(id,v) WITH RECURSIVE seq(n) AS
+ (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+ SELECT n,TO_VECTOR('[10,10,10]') FROM seq;
+CREATE VECTOR INDEX vi ON metadata_error(v) USING IVF_AUX_TABLE(lists=1);
+DELETE FROM metadata_error;
+INSERT INTO metadata_error VALUES (1, TO_VECTOR('[1,2,3]'));
+SET SESSION debug='+d,vector_metadata_store_error';
+--error ER_OUT_OF_RESOURCES
+ALTER TABLE metadata_error ADD COLUMN extra INT DEFAULT 7, ALGORITHM=INSTANT;
+SET SESSION debug=@saved_debug;
+SELECT COUNT(*) AS columns_after_failed_alter FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='metadata_error';
+
+# Retrying on the same table succeeds, and persisted metadata can be reopened.
+ALTER TABLE metadata_error ADD COLUMN extra INT DEFAULT 7, ALGORITHM=INSTANT;
+FLUSH TABLES metadata_error;
+SELECT id, extra FROM metadata_error;
+DROP TABLE metadata_error;
+--enable_query_log

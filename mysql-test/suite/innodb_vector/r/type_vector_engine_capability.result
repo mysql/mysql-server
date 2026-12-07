@@ -1,0 +1,7 @@
+CREATE TABLE vector_capability (id INT PRIMARY KEY, v VECTOR(3), w VECTOR(3))
+ENGINE=MyISAM;
+CREATE VECTOR INDEX vi ON vector_capability(v) USING IVF_AUX_TABLE(lists=1);
+CREATE VECTOR INDEX vi ON vector_capability(v,w) USING IVF_AUX_TABLE(lists=1);
+ALTER TABLE vector_capability ADD INDEX ordinary_id(id);
+DROP TABLE vector_capability;
+Unsupported engines reject vector definitions through the capability boundary.

@@ -1,0 +1,61 @@
+SET @saved_global=@@global.vector_search_parallel,@saved_session=@@session.vector_search_parallel;
+SET GLOBAL vector_search_parallel=DEFAULT;
+SET SESSION vector_search_parallel=DEFAULT;
+include/assert.inc [Boolean default is OFF]
+SET vector_search_parallel=1;
+include/assert.inc [Valid boolean assignment and scope aliases agree]
+SET vector_search_parallel=0;
+include/assert.inc [Valid boolean assignment and scope aliases agree]
+SET vector_search_parallel=ON;
+include/assert.inc [Valid boolean assignment and scope aliases agree]
+SET vector_search_parallel=OFF;
+include/assert.inc [Valid boolean assignment and scope aliases agree]
+SET vector_search_parallel=TRUE;
+include/assert.inc [Valid boolean assignment and scope aliases agree]
+SET vector_search_parallel=FALSE;
+include/assert.inc [Valid boolean assignment and scope aliases agree]
+SET SESSION vector_search_parallel=-1;
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of '-1'
+SET SESSION vector_search_parallel=2;
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of '2'
+SET SESSION vector_search_parallel="T";
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of 'T'
+SET SESSION vector_search_parallel="Y";
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of 'Y'
+SET SESSION vector_search_parallel=TRÜE;
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of 'TRÜE'
+SET SESSION vector_search_parallel=ÕN;
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of 'ÕN'
+SET SESSION vector_search_parallel=ÓFF;
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of 'ÓFF'
+SET SESSION vector_search_parallel='¹';
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of '¹'
+SET SESSION vector_search_parallel=NO;
+ERROR 42000: Variable 'vector_search_parallel' can't be set to the value of 'NO'
+SET SESSION vector_search_parallel=OF;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'OF' at line 1
+SELECT session.vector_search_parallel;
+ERROR 42S02: Unknown table 'session' in field list
+SELECT local.vector_search_parallel;
+ERROR 42S02: Unknown table 'local' in field list
+SET SESSION vector_search_parallel=OFF;
+SET GLOBAL vector_search_parallel=ON;
+include/assert.inc [Changing global does not overwrite current session]
+include/assert.inc [New connection inherits global value]
+SELECT /*+ SET_VAR(vector_search_parallel=ON) */ @@session.vector_search_parallel INTO @hint_value;
+include/assert.inc [Statement hint is restored afterward]
+# Performance schema reports global boolean
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_parallel';
+include/assert.inc [Performance schema reports global boolean]
+# Performance schema reports session boolean
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='vector_search_parallel';
+include/assert.inc [Performance schema reports session boolean]
+SET GLOBAL vector_search_parallel=@saved_global;
+SET SESSION vector_search_parallel=@saved_session;
+vector_search_parallel_basic checks passed.

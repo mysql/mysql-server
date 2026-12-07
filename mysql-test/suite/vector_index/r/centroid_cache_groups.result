@@ -1,0 +1,89 @@
+SET cte_max_recursion_depth=2100;
+SET vector_search_probes=2,vector_search_max_expansion_postings=1000000,
+vector_search_max_neighbors=3000;
+CREATE TABLE cached_groups(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO cached_groups
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2050)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON cached_groups(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=5,encoding=SQ8);
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+include/assert.inc [The cache-boundary fixture must use ANN]
+SET vector_search_max_expansion_postings=0,vector_search_probes=2;
+SELECT COUNT(*),SUM(MOD(id,2)=0) INTO @first_two,@even_first_two FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+SET vector_search_probes=4;
+SELECT COUNT(*),SUM(MOD(id,2)=0) INTO @first_four,@even_first_four FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [The fixture must require two groups for the reference population and three for all rows]
+SET vector_search_parallel=(2=1);
+SET innodb_parallel_read_threads=IF(2=1,4,1);
+SET vector_search_probes=2,vector_search_max_expansion_postings=1000000;
+SET SESSION debug='+d,vector_tab_fail_continuation_reload';
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST <two_groups_population> ROWS ONLY) hits;
+include/assert.inc [Two groups supply the reference population without requesting the full order]
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi) WHERE MOD(id,2)=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST <filtered_two_groups_population> ROWS ONLY) hits;
+include/assert.inc [Filtered survivors from the cached second group need no reload]
+SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET vector_search_max_expansion_postings=1;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Cached IDs do not bypass the expansion-work threshold]
+SET vector_search_probes=3,vector_search_max_expansion_postings=1000000;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [An initial cache covering all centroids never reloads]
+SET SESSION debug='-d,vector_tab_fail_continuation_reload';
+SET vector_search_probes=2;
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Full-order continuation excludes both previously scanned groups]
+SET vector_search_parallel=(1=1);
+SET innodb_parallel_read_threads=IF(1=1,4,1);
+SET vector_search_probes=2,vector_search_max_expansion_postings=1000000;
+SET SESSION debug='+d,vector_tab_fail_continuation_reload';
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST <two_groups_population> ROWS ONLY) hits;
+include/assert.inc [Two groups supply the reference population without requesting the full order]
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi) WHERE MOD(id,2)=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST <filtered_two_groups_population> ROWS ONLY) hits;
+include/assert.inc [Filtered survivors from the cached second group need no reload]
+SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+ERROR HY000: Got error 168 'Vector index 'vi' scan failed: could not read or validate index storage' from InnoDB
+SET vector_search_max_expansion_postings=1;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Cached IDs do not bypass the expansion-work threshold]
+SET vector_search_probes=3,vector_search_max_expansion_postings=1000000;
+SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [An initial cache covering all centroids never reloads]
+SET SESSION debug='-d,vector_tab_fail_continuation_reload';
+SET vector_search_probes=2;
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+(SELECT id FROM cached_groups FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+include/assert.inc [Full-order continuation excludes both previously scanned groups]
+DROP TABLE cached_groups;
+SET cte_max_recursion_depth=DEFAULT,vector_search_probes=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT,
+vector_search_parallel=DEFAULT,innodb_parallel_read_threads=DEFAULT;
+# IVF_AUX_TABLE cached centroid groups and continuation passed

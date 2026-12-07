@@ -1,0 +1,15 @@
+
+--disable_result_log
+CREATE TABLE vector_capability (id INT PRIMARY KEY, v VECTOR(3), w VECTOR(3))
+  ENGINE=MyISAM;
+# A syntactically valid vector definition reaches the engine capability check.
+--error ER_ILLEGAL_HA_CREATE_OPTION
+CREATE VECTOR INDEX vi ON vector_capability(v) USING IVF_AUX_TABLE(lists=1);
+# Key-part validation precedes engine selection.
+--error ER_TOO_MANY_KEY_PARTS
+CREATE VECTOR INDEX vi ON vector_capability(v,w) USING IVF_AUX_TABLE(lists=1);
+ALTER TABLE vector_capability ADD INDEX ordinary_id(id);
+DROP TABLE vector_capability;
+--enable_result_log
+--enable_query_log
+--echo Unsupported engines reject vector definitions through the capability boundary.

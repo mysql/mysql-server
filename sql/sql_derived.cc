@@ -385,7 +385,7 @@ bool Table_ref::resolve_derived(THD *thd, bool apply_semijoin) {
                    "Common Table Expression");
           return true;
         }
-        if (sl->is_ordered() || sl->has_limit() || sl->is_distinct()) {
+        if (sl->is_ordered() || sl->has_limits() || sl->is_distinct()) {
           /*
             On top of posing implementation problems, it looks meaningless to
             want to order/limit every iterative sub-result.

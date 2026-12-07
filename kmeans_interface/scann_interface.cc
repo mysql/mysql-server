@@ -3,21 +3,21 @@
 
 #include "scann_interface.h"
 
+#include <cassert>
 #include <memory>
 #include <string>
 #include <vector>
-#include <cassert>
 
-#include "scann/proto/scann.pb.h"
-#include "scann/partitioning/partitioner_factory.h"
-#include "scann/partitioning/kmeans_tree_like_partitioner.h"
-#include "scann/utils/types.h"
-#include "scann/utils/threads.h"
-#include "scann/data_format/dataset.h"
 #include "scann/data_format/datapoint.h"
+#include "scann/data_format/dataset.h"
 #include "scann/data_format/docid_collection.h"
 #include "scann/distance_measures/one_to_one/dot_product.h"
+#include "scann/partitioning/kmeans_tree_like_partitioner.h"
+#include "scann/partitioning/partitioner_factory.h"
+#include "scann/proto/scann.pb.h"
 #include "scann/utils/scalar_quantization_helpers.h"
+#include "scann/utils/threads.h"
+#include "scann/utils/types.h"
 
 namespace kmeans_wrapper {
 
@@ -40,9 +40,7 @@ class DatapointWrapperImpl : public DatapointWrapper {
   float *mutable_float_values() override {
     return float_dp.empty() ? nullptr : float_dp.data();
   }
-  size_t dimensionality() const override {
-    return float_dp.size();
-  }
+  size_t dimensionality() const override { return float_dp.size(); }
 
   research_scann::DatapointPtr<float> GetFloatPtr() {
     return research_scann::DatapointPtr<float>(
@@ -81,7 +79,8 @@ class DatasetWrapperImpl : public DatasetWrapper {
   }
 };
 
-class KMeansTreeLikePartitionerWrapperImpl : public KMeansTreeLikePartitionerWrapper {
+class KMeansTreeLikePartitionerWrapperImpl
+    : public KMeansTreeLikePartitionerWrapper {
  public:
   std::unique_ptr<research_scann::Partitioner<float>> partitioner;
 
@@ -144,8 +143,9 @@ class KMeansTreeLikePartitionerWrapperImpl : public KMeansTreeLikePartitionerWra
     auto *raw_part = partitioner.get();
     if (!raw_part) return;
 
-    auto *kmeans_part = dynamic_cast<
-        const research_scann::KMeansTreeLikePartitioner<float> *>(raw_part);
+    auto *kmeans_part =
+        dynamic_cast<const research_scann::KMeansTreeLikePartitioner<float> *>(
+            raw_part);
     if (kmeans_part) {
       std::vector<std::pair<uint32_t, float>> pairs;
       auto status =
@@ -184,7 +184,8 @@ class ThreadPoolWrapperImpl : public ThreadPoolWrapper {
  public:
   std::shared_ptr<research_scann::ThreadPool> pool;
   ThreadPoolWrapperImpl(int num_threads) {
-    pool.reset(research_scann::StartThreadPool("scann_train", num_threads).release());
+    pool.reset(
+        research_scann::StartThreadPool("scann_train", num_threads).release());
   }
 };
 
@@ -192,14 +193,14 @@ std::unique_ptr<ThreadPoolWrapper> CreateThreadPool(int num_threads) {
   return std::make_unique<ThreadPoolWrapperImpl>(num_threads);
 }
 
-std::unique_ptr<PartitionerWrapper> TrainPartitioner(DatasetWrapper *dataset,
-                                                     KMeansConfigWrapper *config,
-                                                     ThreadPoolWrapper* pool) {
+std::unique_ptr<PartitionerWrapper> TrainPartitioner(
+    DatasetWrapper *dataset, KMeansConfigWrapper *config,
+    ThreadPoolWrapper *pool) {
   auto *dataset_impl = dynamic_cast<DatasetWrapperImpl *>(dataset);
   auto *config_impl = dynamic_cast<KMeansConfigWrapperImpl *>(config);
   std::shared_ptr<research_scann::ThreadPool> pool_ptr;
   if (pool) {
-    auto* pool_impl = dynamic_cast<ThreadPoolWrapperImpl*>(pool);
+    auto *pool_impl = dynamic_cast<ThreadPoolWrapperImpl *>(pool);
     if (pool_impl) pool_ptr = pool_impl->pool;
   }
   auto result = research_scann::PartitionerFactory<float>(
@@ -214,7 +215,8 @@ std::unique_ptr<PartitionerWrapper> TrainPartitioner(DatasetWrapper *dataset,
 
 bool MaybeAddTopLevelPartitioner(PartitionerWrapper *part,
                                  const uint8_t *config_bytes, size_t length) {
-  auto *kmeans_impl = dynamic_cast<KMeansTreeLikePartitionerWrapperImpl *>(part);
+  auto *kmeans_impl =
+      dynamic_cast<KMeansTreeLikePartitionerWrapperImpl *>(part);
   if (!kmeans_impl || !kmeans_impl->partitioner) return false;
 
   research_scann::PartitioningConfig part_config;
@@ -240,7 +242,8 @@ std::unique_ptr<DatapointWrapper> CreateDatapointFromPtr(const float *values,
   return std::make_unique<DatapointWrapperImpl>(vec);
 }
 
-float DenseDotProductRaw(DatapointWrapper *q, const int8_t *dp_values, size_t size) {
+float DenseDotProductRaw(DatapointWrapper *q, const int8_t *dp_values,
+                         size_t size) {
   auto *q_impl = static_cast<DatapointWrapperImpl *>(q);
   if (q_impl) {
     research_scann::DatapointPtr<int8_t> dp_ptr(nullptr, dp_values, size, size);

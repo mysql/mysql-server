@@ -1,0 +1,6 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--disable_query_log
+SET SESSION vector_search_max_expansion_postings=1000000,vector_search_parallel=OFF;
+--enable_query_log
+--let $ann_algorithm=IVF_AUX_TABLE
+--source suite/innodb_vector/include/ann_joins.inc

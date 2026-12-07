@@ -1506,7 +1506,7 @@ bool should_switch_to_multi_table_if_subqueries(const THD *thd,
   assert((h->ht->flags & HTON_IS_SECONDARY_ENGINE) == 0);
   // LIMIT, ORDER BY and read-before-write removal are not supported in
   // multi-table UPDATE/DELETE.
-  if (qb->is_ordered() || qb->has_limit() ||
+  if (qb->is_ordered() || qb->has_limits() ||
       (h->ha_table_flags() & HA_READ_BEFORE_WRITE_REMOVAL))
     return false;
   /*
@@ -1849,7 +1849,7 @@ bool Sql_cmd_update::prepare_inner(THD *thd) {
       my_error(ER_WRONG_USAGE, MYF(0), "UPDATE", "ORDER BY");
       return true;
     }
-    if (select->select_limit) {
+    if (select->has_limits()) {
       my_error(ER_WRONG_USAGE, MYF(0), "UPDATE", "LIMIT");
       return true;
     }
@@ -3097,8 +3097,8 @@ bool Sql_cmd_update::accept(THD *thd, Select_lex_visitor *visitor) {
   if (accept_for_order(select->order_list, visitor)) return true;
 
   // Limit clause
-  if (select->has_limit()) {
-    if (walk_item(select->select_limit, visitor)) return true;
+  if (select->has_limits()) {
+    if (walk_item(select->result_limit(), visitor)) return true;
   }
   return visitor->visit(select);
 }

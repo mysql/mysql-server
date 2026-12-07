@@ -1,0 +1,42 @@
+CALL mtr.add_suppression('IVF_AUX_TABLE (training|backfill) vector has 8 bytes; expected 12');
+CALL mtr.add_suppression('Failed to scan table and build index');
+CALL mtr.add_suppression('Failed to persist vector index: vi');
+CALL mtr.add_suppression('Failed building vector sub_table key');
+CALL mtr.add_suppression('Failed building sub_table, Vector index: building failed');
+SET SESSION cte_max_recursion_depth=1100;
+CREATE TABLE t_tab_dim(id INT PRIMARY KEY, v VECTOR(3)) ENGINE=InnoDB;
+INSERT INTO t_tab_dim
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1024)
+SELECT i,TO_VECTOR('[1,2]') FROM n;
+CREATE VECTOR INDEX vi ON t_tab_dim(v) USING IVF_AUX_TABLE(lists=1);
+include/assert.inc [Invalid training dimensions leave the base data intact]
+include/assert.inc [Failed training rolls back the logical index]
+include/assert.inc [Failed training rolls back the auxiliary table]
+UPDATE t_tab_dim SET v=TO_VECTOR('[1,2,3]');
+INSERT INTO t_tab_dim VALUES(2000,TO_VECTOR('[1,2]'));
+SET SESSION debug='+d,vector_tab_skip_mismatched_training_row';
+CREATE VECTOR INDEX vi ON t_tab_dim(v) USING IVF_AUX_TABLE(lists=1);
+SET SESSION debug='-d,vector_tab_skip_mismatched_training_row';
+include/assert.inc [Failed backfill rolls back the logical index]
+include/assert.inc [Failed backfill rolls back the auxiliary table]
+DELETE FROM t_tab_dim WHERE id=2000;
+CREATE VECTOR INDEX vi ON t_tab_dim(v) USING IVF_AUX_TABLE(lists=1);
+INSERT INTO t_tab_dim VALUES(2000,TO_VECTOR('[1,2]'));
+UPDATE t_tab_dim SET v=TO_VECTOR('[1,2]') WHERE id=1;
+include/assert.inc [Rejected DML preserves the base row and population]
+START TRANSACTION;
+UPDATE t_tab_dim SET id=3000 WHERE id=1;
+INSERT INTO t_tab_dim VALUES(2001,TO_VECTOR('[9,9,9]')),
+(2002,TO_VECTOR('[1,2]'));
+include/assert.inc [Failed multi-row insert rolls back its good prefix but preserves earlier transaction work]
+UPDATE t_tab_dim SET v=CASE WHEN id=2 THEN TO_VECTOR('[9,9,9]')
+ELSE TO_VECTOR('[1,2]') END
+WHERE id IN (2,3) ORDER BY id;
+SELECT COUNT(*),SUM(CAST(v AS BINARY)=CAST(TO_VECTOR('[1,2,3]') AS BINARY))
+INTO @target_rows,@matching_vectors FROM t_tab_dim WHERE id IN (2,3);
+include/assert.inc [Failed multi-row update restores its already modified vector]
+ROLLBACK;
+include/assert.inc [Explicit rollback restores the earlier PK change]
+include/assert.inc [Rejected DML preserves the auxiliary index]
+DROP TABLE t_tab_dim;
+# IVF_AUX_TABLE rejects mismatched dimensions during sampling, backfill and DML

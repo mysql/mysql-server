@@ -44,6 +44,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -148,14 +149,14 @@
 #include "sql/system_variables.h"
 #include "sql/thd_raii.h"
 #include "sql/val_int_compare.h"  // Integer_value
-#include "sql/vector_opts.h"
 #include "sql_string.h"
 #include "storage/perfschema/terminology_use_previous_enum.h"
 #include "string_with_len.h"
 #include "template_utils.h"
 #include "template_utils.h"  // pointer_cast
 #include "thr_mutex.h"
-#include "vector-common/vector_constants.h"  // get_dimensions
+#include "vector-common/vector_constants.h"  // dimensions
+#include "vector-common/vector_distance.h"
 
 using std::max;
 using std::min;
@@ -1094,20 +1095,6 @@ bool contains_function_of_type(Item *item, Item_func::Functype type) {
   return WalkItem(item, enum_walk::PREFIX, [type](Item *inner_item) {
     return is_function_of_type(inner_item, type);
   });
-}
-
-std::vector<Item *> get_functions_of_type(Item *item,
-                                          Item_func::Functype type) {
-  std::vector<Item *> found_items;
-
-  WalkItem(item, enum_walk::PREFIX, [type, &found_items](Item *inner_item) {
-    if (is_function_of_type(inner_item, type)) {
-      found_items.push_back(inner_item);  // Capture each found item
-    }
-    return false;  // Continue traversal
-  });
-
-  return found_items;
 }
 
 /**
@@ -4503,19 +4490,170 @@ longlong Item_func_length::val_int() {
   return (longlong)res->length();
 }
 
+bool Item_func_vector_dim::resolve_type(THD *thd) {
+  if (param_type_is_default(thd, 0, 1, MYSQL_TYPE_VECTOR)) {
+    return true;
+  }
+  bool valid_type = (args[0]->data_type() == MYSQL_TYPE_VECTOR) ||
+                    (args[0]->result_type() == STRING_RESULT &&
+                     args[0]->collation.collation == &my_charset_bin);
+  if (!valid_type) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+  max_length = 10;
+  return false;
+}
+
 longlong Item_func_vector_dim::val_int() {
   assert(fixed);
   String *res = args[0]->val_str(&value);
   null_value = false;
-  if (res == nullptr || res->ptr() == nullptr) {
+  if (res == nullptr) {
     return error_int(); /* purecov: inspected */
   }
-  uint32 dimensions = get_dimensions(res->length(), Field_vector::precision);
-  if (dimensions == UINT32_MAX) {
+  uint32 dims = dimensions(res->length(), Field_vector::precision);
+  if (dims == 0) {
     my_error(ER_TO_VECTOR_CONVERSION, MYF(0), res->length(), res->ptr());
     return error_int(); /* purecov: inspected */
   }
-  return (longlong)dimensions;
+  return static_cast<longlong>(dims);
+}
+
+static bool is_valid_vector_argument(const Item *item) {
+  return item->data_type() == MYSQL_TYPE_VECTOR ||
+         item->data_type() == MYSQL_TYPE_NULL ||
+         (is_string_type(item->data_type()) &&
+          item->collation.collation == &my_charset_bin);
+}
+
+static const char *metric_name(Vector_distance_metric metric) {
+  switch (metric) {
+    case Vector_distance_metric::INVALID_METRIC:
+      return "INVALID";
+    case Vector_distance_metric::EUCLIDEAN:
+      return "EUCLIDEAN";
+    case Vector_distance_metric::EUCLIDEAN_SQUARED:
+      return "EUCLIDEAN_SQUARED";
+    case Vector_distance_metric::MANHATTAN:
+      return "MANHATTAN";
+    case Vector_distance_metric::COSINE:
+      return "COSINE";
+    case Vector_distance_metric::DOT:
+      return "DOT";
+    case Vector_distance_metric::HAMMING:
+      return "HAMMING";
+  }
+  return "INVALID";
+}
+
+void Item_func_vector_distance::print(const THD *thd, String *str,
+                                      enum_query_type query_type) const {
+  str->append(func_name());
+  str->append('(');
+  print_args(thd, str, 0, query_type);
+  str->append(", ");
+  str->append(metric_name(m_metric));
+  str->append(')');
+}
+
+bool Item_func_vector_distance::resolve_type(THD *thd) {
+  if (param_type_is_default(thd, 0, 2, MYSQL_TYPE_VECTOR)) return true;
+  bool valid_types = is_valid_vector_argument(args[0]) &&
+                     (arg_count == 1 || is_valid_vector_argument(args[1]));
+  if (!valid_types) {
+    my_error(ER_WRONG_ARGUMENTS, MYF(0), func_name());
+    return true;
+  }
+  if (m_metric == Vector_distance_metric::MANHATTAN ||
+      m_metric == Vector_distance_metric::EUCLIDEAN_SQUARED ||
+      m_metric == Vector_distance_metric::HAMMING) {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0), "the specified distance metric");
+    return true;
+  }
+  set_nullable(true);
+  // VECTOR_NORM isn't implemented yet:
+  if (arg_count == 1) {
+    my_error(ER_NOT_SUPPORTED_YET, MYF(0), "VECTOR_NORM");
+    return true;
+  }
+  return false;
+}
+
+double Item_func_vector_distance::val_real() {
+  assert(fixed);
+  null_value = false;
+
+  String *res1 = args[0]->val_str(&m_operand_buffers[0]);
+  if (res1 == nullptr) {
+    return error_real();
+  }
+
+  String *res2 = args[1]->val_str(&m_operand_buffers[1]);
+  if (res2 == nullptr) {
+    return error_real();
+  }
+
+  const uint32 dims1 = dimensions(res1->length(), Field_vector::precision);
+  if (dims1 == 0) {
+    my_error(ER_TO_VECTOR_CONVERSION, MYF(0), res1->length(), res1->ptr());
+    return error_real();
+  }
+  const uint32 dims2 = dimensions(res2->length(), Field_vector::precision);
+  if (dims2 == 0) {
+    my_error(ER_TO_VECTOR_CONVERSION, MYF(0), res2->length(), res2->ptr());
+    return error_real();
+  }
+  if (dims1 != dims2) {
+    my_error(ER_DIMENSION_UNSUPPORTED, MYF(0), func_name(), dims1, dims2);
+    return error_real();
+  }
+
+  enum enum_vector_index_distance metric;
+  switch (m_metric) {
+    case Vector_distance_metric::EUCLIDEAN:
+      metric = VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+      break;
+    case Vector_distance_metric::EUCLIDEAN_SQUARED:
+      metric = VECTOR_INDEX_DISTANCE_EUCLIDEAN_SQUARED;
+      break;
+    case Vector_distance_metric::MANHATTAN:
+      metric = VECTOR_INDEX_DISTANCE_MANHATTAN;
+      break;
+    case Vector_distance_metric::COSINE:
+      metric = VECTOR_INDEX_DISTANCE_COSINE;
+      break;
+    case Vector_distance_metric::DOT:
+      metric = VECTOR_INDEX_DISTANCE_DOT;
+      break;
+    case Vector_distance_metric::HAMMING:
+      metric = VECTOR_INDEX_DISTANCE_NONE;  // Actually HAMMING
+      assert(false);
+      break;
+    case Vector_distance_metric::INVALID_METRIC:
+    default:
+      assert(false);
+      metric = VECTOR_INDEX_DISTANCE_EUCLIDEAN;
+      break;
+  }
+
+  // Score the visible, unquantized SQL vectors. SIMD changes the reduction
+  // layout, not the candidate set or the final SQL sorting contract. All CPU
+  // tiers use the same arithmetic graph under the same floating-point
+  // environment. Its reduction order differs from the old sequential loop.
+  const char *ptr1 = res1->ptr(), *ptr2 = res2->ptr();
+  if (metric == VECTOR_INDEX_DISTANCE_DOT)
+    return check_float_overflow(-vector_distance_dot(ptr1, ptr2, dims1));
+  if (metric == VECTOR_INDEX_DISTANCE_COSINE) {
+    const double distance = vector_distance_cosine(ptr1, ptr2, dims1);
+    if (std::isinf(distance)) {
+      null_value = true;  // The kernel's sentinel for an undefined zero norm.
+      return 0.0;
+    }
+    return check_float_overflow(distance);
+  }
+  return check_float_overflow(
+      std::sqrt(vector_distance_euclidean_squared(ptr1, ptr2, dims1)));
 }
 
 longlong Item_func_char_length::val_int() {

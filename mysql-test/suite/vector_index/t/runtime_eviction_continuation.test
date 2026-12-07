@@ -1,0 +1,136 @@
+# A cursor may keep scanning and serving cached candidates after its runtime
+# partitioner is evicted. The first group's copied inputs need no reload;
+# filtered and unfiltered continuation reload the persisted centroid order.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET @saved_memory=@@global.innodb_vector_tab_max_mem_size;
+SET cte_max_recursion_depth=2100;
+CREATE TABLE unpinned_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO unpinned_docs
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2000)
+SELECT i,TO_VECTOR(CONCAT('[',FLOOR((i-1)/20),',0,1]')) FROM seq;
+CREATE VECTOR INDEX vi ON unpinned_docs(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100,encoding=SQ8);
+# A real, small budget reduction must evict this actual partitioner; do not
+# replace the eviction with a test-only cursor reset or fake ready-state flag.
+--let $assert_text=The trained partitioner exceeds the temporary eviction budget
+let $assert_cond= [SELECT index_memory>1024 AND loaded_indexes=1 FROM information_schema.innodb_vector_indexes_memory] = 1;
+--source include/assert.inc
+--connect(reader,localhost,root,,test)
+SET @q=TO_VECTOR('[50,0,1]');
+SET vector_search_probes=2,vector_search_max_expansion_postings=0,
+ vector_search_max_neighbors=10,
+ innodb_parallel_read_threads=4;
+
+--let $parallel_modes=2
+while ($parallel_modes)
+{
+ eval SET vector_search_parallel=($parallel_modes=1);
+ # Test mode may randomize the switch above; one thread guarantees serial.
+ eval SET innodb_parallel_read_threads=IF($parallel_modes=1,4,1);
+ --let $searches=3
+ while ($searches)
+ {
+  # Small LIMIT finishes from the first group. Large LIMIT reaches all lists,
+  # both with and without a SQL predicate.
+  SET vector_search_max_expansion_postings=1000000;
+  --let $filter=
+  --let $wanted_limit=10
+  if ($searches < 3)
+  {
+   --let $wanted_limit=2001
+   SET vector_search_max_neighbors=3000,vector_search_max_expansion_postings=1000000;
+  }
+  if ($searches == 1)
+  {
+   SET vector_search_max_expansion_postings=1000000;
+   --let $filter=WHERE MOD(id,2)=0
+  }
+  eval EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM unpinned_docs FORCE INDEX(vi) $filter ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST $wanted_limit ROWS ONLY;
+  --let $assert_text=The eviction fixture must execute ANN
+  let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+  --source include/assert.inc
+  SET DEBUG_SYNC='vector_tab_before_unpinned_posting_scan SIGNAL inputs_copied WAIT_FOR eviction_finished TIMEOUT 30 EXECUTE 1';
+  --send_eval SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM (SELECT id FROM unpinned_docs FORCE INDEX(vi) $filter ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST $wanted_limit ROWS ONLY) hits
+
+  --connection default
+  SET DEBUG_SYNC='now WAIT_FOR inputs_copied TIMEOUT 30';
+  GET DIAGNOSTICS @sync_conditions=NUMBER;
+  --let $assert_text=The reader really reached the pause without a sync timeout
+  let $assert_cond= [SELECT @sync_conditions] = 0;
+  --source include/assert.inc
+  SET GLOBAL innodb_vector_tab_max_mem_size=1024;
+  SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.unpinned_docs' AND index_name='vi';
+  --let $assert_text=Eviction must complete while the cursor is still active
+  let $assert_cond= "[SELECT @index_state]" = "INDEX_PENDING_LOAD";
+  --source include/assert.inc
+  SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+  SET DEBUG_SYNC='now SIGNAL eviction_finished';
+
+  --connection reader
+  --reap
+  # DEBUG_SYNC timeout is a warning, not a query error. Do not let the old
+  # query-long latch 'pass' by waiting until the reader times out and exits.
+  GET DIAGNOSTICS @scan_conditions=NUMBER;
+  --let $assert_text=Eviction completed before the paused reader timed out
+  let $assert_cond= [SELECT @scan_conditions] = 0;
+  --source include/assert.inc
+  SET DEBUG_SYNC='RESET';
+  if ($searches == 3)
+  {
+   --let $assert_text=The first group still supplies ten distinct rows after eviction
+   let $assert_cond=
+    [SELECT @n] = 10 AND
+    [SELECT @unique_n] = 10;
+   --source include/assert.inc
+   SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+    WHERE table_name='test.unpinned_docs' AND index_name='vi';
+   --let $assert_text=Serving the first group must not reload the partitioner
+   let $assert_cond= "[SELECT @index_state]" = "INDEX_PENDING_LOAD";
+   --source include/assert.inc
+  }
+  if ($searches == 2)
+  {
+   --let $assert_text=Unfiltered continuation reaches every row exactly once
+   let $assert_cond=
+    [SELECT @n] = 2000 AND
+    [SELECT @unique_n] = 2000 AND
+    [SELECT @sum_ids] = 2001000;
+   --source include/assert.inc
+   SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+    WHERE table_name='test.unpinned_docs' AND index_name='vi';
+   --let $assert_text=Unfiltered continuation reloads the evicted partitioner
+   let $assert_cond= "[SELECT @index_state]" = "INDEX_READY_TO_USE";
+   --source include/assert.inc
+  }
+  if ($searches == 1)
+  {
+   --let $assert_text=Filtered continuation reaches every even row exactly once
+   let $assert_cond=
+    [SELECT @n] = 1000 AND
+    [SELECT @unique_n] = 1000 AND
+    [SELECT @sum_ids] = 1001000;
+   --source include/assert.inc
+   SELECT state INTO @index_state FROM information_schema.innodb_vector_indexes
+    WHERE table_name='test.unpinned_docs' AND index_name='vi';
+   --let $assert_text=Filtered continuation reloads the evicted partitioner
+   let $assert_cond= "[SELECT @index_state]" = "INDEX_READY_TO_USE";
+   --source include/assert.inc
+  }
+  --connection default
+  SET DEBUG_SYNC='RESET';
+  --connection reader
+  --dec $searches
+ }
+ --dec $parallel_modes
+}
+--disconnect reader
+--connection default
+DROP TABLE unpinned_docs;
+SET cte_max_recursion_depth=DEFAULT;
+SET DEBUG_SYNC='RESET';
+--enable_result_log
+--enable_query_log
+--echo # IVF_AUX_TABLE cursor survives runtime eviction and reloads only for continuation

@@ -1,0 +1,54 @@
+SET SESSION innodb_parallel_read_threads=1,innodb_ddl_threads=1;
+SET vector_search_max_expansion_postings=1000000,vector_search_max_neighbors=500,
+vector_search_probes=1,vector_search_parallel=OFF;
+CREATE TABLE cache_keys(
+ordinal INT NOT NULL,
+k VARCHAR(512) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL,
+v VECTOR(3) NOT NULL,
+PRIMARY KEY(k,ordinal)
+) ENGINE=InnoDB;
+INSERT INTO cache_keys WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,CONCAT(REPEAT('x',256),LPAD(i,4,'0')),
+TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi_cache ON cache_keys(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT ordinal,k FROM cache_keys FORCE INDEX(vi_cache)
+WHERE ordinal=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS plan_uses_vector_distance_scan;
+plan_uses_vector_distance_scan
+1
+include/assert.inc [Long-key fixture uses ANN rather than an exact fallback]
+SET @scans=(SELECT count FROM information_schema.innodb_metrics WHERE name='single_thread_queries');
+SET @found=NULL,@found_key=NULL;
+SELECT ordinal,k INTO @found,@found_key FROM cache_keys FORCE INDEX(vi_cache)
+WHERE ordinal=400 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT @found=400 AS expected_row_matches,
+BINARY @found_key=BINARY CONCAT(REPEAT('x',256),'0400') AS full_key_matches,
+OCTET_LENGTH(@found_key) AS resolved_key_bytes;
+expected_row_matches	full_key_matches	resolved_key_bytes
+1	1	260
+Warnings:
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+include/assert.inc [Late cached candidate resolves its complete visible composite key]
+SELECT count INTO @current_scans FROM information_schema.innodb_metrics WHERE name='single_thread_queries';
+include/assert.inc [Repeated candidate requests do not rescan the posting list]
+SELECT COUNT(*),MIN(ordinal),MAX(ordinal),
+SUM(BINARY k=BINARY CONCAT(REPEAT('x',256),LPAD(ordinal,4,'0')))
+INTO @n,@lo,@hi,@valid
+FROM (SELECT ordinal,k FROM cache_keys FORCE INDEX(vi_cache)
+WHERE ordinal BETWEEN 400 AND 406
+ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 7 ROWS ONLY) hits;
+Warnings:
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+include/assert.inc [All seven survivors retain correct long key bytes]
+SELECT COUNT(*) INTO @n
+FROM (SELECT ordinal FROM cache_keys FORCE INDEX(vi_cache)
+WHERE ordinal=900 ORDER BY VECTOR_DISTANCE(v,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 7 ROWS ONLY) hits;
+include/assert.inc [Exhausting the retained group returns END without fabricating candidates]
+DROP TABLE cache_keys;
+Long composite keys survive cached delivery and exhaustion

@@ -1344,7 +1344,8 @@ index_stats=
   'BTREE',
   'RTREE',
   'HASH',
-  'FULLTEXT'
+  'FULLTEXT',
+  'IVF_AUX_TABLE'
 ) NOT NULL
             lbl=FIELD_ALGORITHM
             pos=4
@@ -1374,7 +1375,8 @@ index_stats=
   'UNIQUE',
   'MULTIPLE',
   'FULLTEXT',
-  'SPATIAL'
+  'SPATIAL',
+  'VECTOR'
 ) NOT NULL
             lbl=FIELD_TYPE
             pos=3

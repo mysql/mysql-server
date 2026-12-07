@@ -1,0 +1,65 @@
+CREATE TABLE definition_roundtrip (id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO definition_roundtrip WITH RECURSIVE seq(n) AS
+(SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+SELECT n, TO_VECTOR(CONCAT('[',n,',1,2]')) FROM seq;
+CREATE VECTOR INDEX vi_euclidean ON definition_roundtrip(v)
+USING IVF_AUX_TABLE(lists=2,encoding=sq8);
+CREATE VECTOR INDEX vi_tab ON definition_roundtrip(v)
+USING IVF_AUX_TABLE(lists=4,distance=cosine,encoding=sq8);
+SET @definition_warnings=@@warning_count;
+SELECT @definition_warnings AS definition_warnings;
+definition_warnings
+0
+include/assert.inc [Different options are not duplicate definitions]
+SET @original_ddl='CREATE TABLE `definition_roundtrip` (
+  `id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi_euclidean` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8),
+  VECTOR INDEX `vi_tab` (`v`) USING IVF_AUX_TABLE (distance=COSINE, lists=4, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+SELECT @original_ddl AS original_vector_definitions;
+original_vector_definitions
+CREATE TABLE `definition_roundtrip` (
+  `id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi_euclidean` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8),
+  VECTOR INDEX `vi_tab` (`v`) USING IVF_AUX_TABLE (distance=COSINE, lists=4, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+include/assert.inc [SHOW keeps both complete canonical vector definitions]
+FLUSH TABLES definition_roundtrip;
+SET @reopened_ddl='CREATE TABLE `definition_roundtrip` (
+  `id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi_euclidean` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8),
+  VECTOR INDEX `vi_tab` (`v`) USING IVF_AUX_TABLE (distance=COSINE, lists=4, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+SELECT BINARY @original_ddl=BINARY @reopened_ddl AS reopened_definition_matches;
+reopened_definition_matches
+1
+Warnings:
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+include/assert.inc [DD reopen preserves the whole logical definition]
+ALTER TABLE definition_roundtrip FORCE, ALGORITHM=COPY;
+ERROR 42000: This version of MySQL doesn't yet support 'destination-copy builds for this vector backend'
+SET @rejected_ddl='CREATE TABLE `definition_roundtrip` (
+  `id` int NOT NULL,
+  `v` vector(3) NOT NULL,
+  PRIMARY KEY (`id`),
+  VECTOR INDEX `vi_euclidean` (`v`) USING IVF_AUX_TABLE (distance=EUCLIDEAN, lists=2, encoding=sq8),
+  VECTOR INDEX `vi_tab` (`v`) USING IVF_AUX_TABLE (distance=COSINE, lists=4, encoding=sq8)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
+SELECT BINARY @original_ddl=BINARY @rejected_ddl AS rejected_copy_preserved_definitions,
+COUNT(*) AS base_rows FROM definition_roundtrip;
+rejected_copy_preserved_definitions	base_rows
+1	1000
+Warnings:
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+Warning	1287	'BINARY expr' is deprecated and will be removed in a future release. Please use CAST instead
+include/assert.inc [Rejected TAB COPY preserves both original definitions and rows]
+DROP INDEX vi_tab ON definition_roundtrip;
+DROP TABLE definition_roundtrip;
+Vector definitions survive DD reopen; rejected COPY preserves both indexes.

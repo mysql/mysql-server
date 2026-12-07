@@ -1,0 +1,23 @@
+# Failed query-vector evaluation must terminate ANN discovery and planning.
+--let $include_silent=1
+--source suite/vector_index/include/have_ivf_aux_table.inc
+CREATE TABLE docs(id INT PRIMARY KEY,v VECTOR(2) NOT NULL);
+INSERT INTO docs WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,TO_VECTOR(IF(i=1,'[1,2]',CONCAT('[',1000+i,',',2000+i,']'))) FROM n;
+CREATE VECTOR INDEX vi ON docs(v) USING IVF_AUX_TABLE(lists=1);
+CREATE VECTOR INDEX vi2 ON docs(v) USING IVF_AUX_TABLE(lists=2);
+--error ER_TO_VECTOR_CONVERSION
+SELECT id FROM docs ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--error ER_TO_VECTOR_CONVERSION
+EXPLAIN SELECT id FROM docs ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('invalid'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+# The failed statements must not leave the table or planner unusable.
+SELECT id INTO @id FROM docs FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,2]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+SELECT @id AS id;
+--let $assert_text= A valid ANN query must work after failed discovery
+--let $assert_cond= `SELECT @id=1`
+--source include/assert.inc
+DROP TABLE docs;
+--let $include_silent=0
+--echo # Query-vector errors and subsequent valid ANN query checked

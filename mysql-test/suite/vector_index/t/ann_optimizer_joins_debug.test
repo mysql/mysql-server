@@ -1,0 +1,5 @@
+--source include/have_debug.inc
+--let $ann_debug_checks=1
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $ann_algorithm= IVF_AUX_TABLE
+--source suite/innodb_vector/include/ann_optimizer_joins.inc

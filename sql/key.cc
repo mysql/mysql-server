@@ -35,7 +35,9 @@
 #include "my_compiler.h"
 #include "my_dbug.h"
 #include "my_macros.h"
+#include "my_sys.h"
 #include "mysql/strings/m_ctype.h"
+#include "mysqld_error.h"
 #include "sql/field.h"  // Field
 #include "sql/handler.h"
 #include "sql/sql_const.h"

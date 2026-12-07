@@ -1,48 +1,78 @@
 # Copyright 2026 Google LLC
-
-#
-# vector_index.tlp_basic
-
-
-### prepare the tables
-
---let $table_name=t1
---let $dimensions=3
---let $rows=10000
---let $deterministic=0
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
-
-
-### there will be 100 partitions w/ default configuration, no tlp
-
-create vector index vec_index on t1(j) distance_measure=cosine;
-
-select * from information_schema.innodb_vector_indexes;
-
-select it.name as table_name, ii.name as index_name, avi.state, avi.config
-from information_schema.innodb_all_vector_indexes as avi
-join information_schema.innodb_tables as it on avi.table_id = it.table_id
-join information_schema.innodb_indexes as ii on avi.id = ii.index_id
-where it.name = 'test/t1' and ii.name = 'vec_index';
-
-
-### enabling tlp through a manual configuration w/ 10000 partitions
-
-drop index vec_index on t1;
-
-create vector index vec_index on t1(j) num_leaves=10000 distance_measure=l2_squared;
-
-select * from information_schema.innodb_vector_indexes;
-
-select it.name as table_name, ii.name as index_name, avi.state, avi.config
-from information_schema.innodb_all_vector_indexes as avi
-join information_schema.innodb_tables as it on avi.table_id = it.table_id
-join information_schema.innodb_indexes as ii on avi.id = ii.index_id
-where it.name = 'test/t1' and ii.name = 'vec_index';
-
-
-### clean up
-drop table t1;
+# Common SQL around the original default versus 10000-leaf TLP cases.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=0;
+CREATE TABLE digits(n INT PRIMARY KEY);
+INSERT INTO digits VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
+CREATE TABLE t1(i INT PRIMARY KEY,j VECTOR(3));
+# Fixed, nonzero, distinct vectors; avoid shell/awk randomness and per-row forks.
+INSERT INTO t1 SELECT n+1,STRING_TO_VECTOR(CONCAT('[',MOD(n*37,10007)/10007.0+0.001,',',MOD(n*71,10009)/10009.0+0.002,',',MOD(n*97,10037)/10037.0+0.003,']')) FROM (SELECT a.n+10*b.n+100*c.n+1000*d.n AS n FROM digits a,digits b,digits c,digits d) seq;
+DROP TABLE digits;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=COSINE);
+--let $assert_text=Ten thousand rows use one hundred default leaf lists
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(num_leaves=100 AND num_leaves_to_search=100) FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] = 1;
+--source include/assert.inc
+--let $assert_text=Default index has no coarse level
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(JSON_CONTAINS_PATH(config,"one","$.num_tlp","$.num_search_tlp")=0) FROM information_schema.innodb_all_vector_indexes] = 1;
+--source include/assert.inc
+--let $tlp_metric=COSINE
+--source suite/vector_index/include/assert_tlp_query.inc
+DROP INDEX vec_index ON t1;
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10000);
+--let $assert_text=TLP threshold retains ten thousand leaves and raises probes to 120
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(num_leaves=10000 AND num_leaves_to_search=120) FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] = 1;
+--source include/assert.inc
+--let $assert_text=Coarse configuration has 1000 groups with 100 searched
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(JSON_UNQUOTE(JSON_EXTRACT(config,"$.num_tlp.G"))="1000" AND JSON_UNQUOTE(JSON_EXTRACT(config,"$.num_search_tlp.G"))="100") FROM information_schema.innodb_all_vector_indexes] = 1;
+--source include/assert.inc
+--let $tlp_metric=EUCLIDEAN
+--source suite/vector_index/include/assert_tlp_query.inc
+# DML uses the restored mutation partitioner after bulk building.
+UPDATE t1 SET j=STRING_TO_VECTOR('[-1,-2,-3]') WHERE i=1;
+UPDATE t1 SET j=NULL WHERE i=2;
+UPDATE t1 SET i=10003 WHERE i=3;
+DELETE FROM t1 WHERE i=4;
+INSERT INTO t1 VALUES(10001,STRING_TO_VECTOR('[2,3,4]'));
+--let $assert_text=Post-build vector NULL PK delete and insert mutations survive
+SELECT COUNT(*),SUM(i IN (3,4)),SUM(i=10003),SUM(i=2 AND j IS NULL),SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]'))),SUM(i=10001 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,3,4]'))) INTO @rows,@deleted_ids,@updated_id,@null_vector,@updated_vector,@inserted_vector FROM t1;
+let $assert_cond=
+ [SELECT @rows] = 10000 AND
+ [SELECT @deleted_ids] = 0 AND
+ [SELECT @updated_id] = 1 AND
+ [SELECT @null_vector] = 1 AND
+ [SELECT @updated_vector] = 1 AND
+ [SELECT @inserted_vector] = 1;
+--source include/assert.inc
+--source suite/vector_index/include/assert_tlp_query.inc
+# Reload serialized partitioner and coarse configuration from the auxiliary row.
+--let $do_not_echo_parameters=1
+--source include/restart_mysqld.inc
+SET SESSION vector_search_max_expansion_postings=0,vector_search_probes=0;
+--let $assert_text=Post-build vector NULL PK delete and insert mutations survive
+SELECT COUNT(*),SUM(i IN (3,4)),SUM(i=10003),SUM(i=2 AND j IS NULL),SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]'))),SUM(i=10001 AND HEX(j)=HEX(STRING_TO_VECTOR('[2,3,4]'))) INTO @rows,@deleted_ids,@updated_id,@null_vector,@updated_vector,@inserted_vector FROM t1;
+let $assert_cond=
+ [SELECT @rows] = 10000 AND
+ [SELECT @deleted_ids] = 0 AND
+ [SELECT @updated_id] = 1 AND
+ [SELECT @null_vector] = 1 AND
+ [SELECT @updated_vector] = 1 AND
+ [SELECT @inserted_vector] = 1;
+--source include/assert.inc
+--source suite/vector_index/include/assert_tlp_query.inc
+--let $assert_text=TLP threshold retains ten thousand leaves and raises probes to 120
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(num_leaves=10000 AND num_leaves_to_search=120) FROM information_schema.innodb_vector_indexes WHERE index_name="vec_index"] = 1;
+--source include/assert.inc
+--let $assert_text=Coarse configuration has 1000 groups with 100 searched
+let $assert_cond= [SELECT COUNT(*)=1 AND MIN(JSON_UNQUOTE(JSON_EXTRACT(config,"$.num_tlp.G"))="1000" AND JSON_UNQUOTE(JSON_EXTRACT(config,"$.num_search_tlp.G"))="100") FROM information_schema.innodb_all_vector_indexes] = 1;
+--source include/assert.inc
+UPDATE t1 SET j=STRING_TO_VECTOR('[9,8,7]') WHERE i=1;
+--source suite/vector_index/include/assert_tlp_query.inc
+DROP TABLE t1;
+--let $assert_text=Dropping TLP index removes auxiliary storage
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_tables WHERE name LIKE "test/vector_index_%"] = 0;
+--source include/assert.inc
+SET SESSION vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT;
+--enable_result_log
+--enable_query_log
+--echo Default and top-level partitioners, DML and restart checks passed.

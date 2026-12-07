@@ -31,3 +31,7 @@ scalability_jobs_*
 
 # Cache directory used by e.g. clangd.
 .cache/
+
+# Local inventory of remote build and test machines.
+/MACHINES.txt
+/AGENTS.md

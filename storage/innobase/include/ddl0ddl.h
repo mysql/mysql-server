@@ -35,6 +35,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "lock0types.h"
 #include "os0file.h"
 #include "ut0class_life_cycle.h"
+#include "vector0metadata.h"
 
 // Forward declaration
 class Flush_observer;
@@ -54,7 +55,31 @@ struct Merge_file_sort;
 struct Load_cursor;
 struct Btree_cursor;
 struct Parallel_cursor;
-struct VectorIndexBuilder;
+
+/** Convert source rows into independently sorted target-index records.
+
+The adapter is borrowed until Context and all its workers are destroyed. The
+loader calls create_builder() once per target, in target order, and owns the
+returned builders. Builders may share backend-owned per-thread conversion state;
+each scan worker visits the builders in that same order for each source row.
+
+Target dictionary fields define the sort key and comparison semantics. A backend
+can therefore encode an arbitrary grouping key, not just a centroid identifier,
+and reuse ordinary buffering, merge sorting and B-tree bulk loading. Overrides
+of Builder's row conversion and external-value materialization hooks must obey
+their existing buffer ownership and retry contracts.
+
+An adapted build consumes stored source columns directly, rather than a table
+rebuild's column map. The adapter is responsible for validating the converted
+records; generic added-column null checks and source PK-order assumptions do not
+apply. */
+struct Build_adapter {
+  virtual ~Build_adapter() = default;
+
+  /** Return a builder allocated with ut::new_withkey, or nullptr on OOM. */
+  [[nodiscard]] virtual Builder *create_builder(Context &ctx, Loader &loader,
+                                                size_t ordinal) noexcept = 0;
+};
 
 /** Innodb B-tree index fill factor for bulk load. */
 extern long fill_factor;
@@ -127,6 +152,12 @@ struct Index_defn {
 
   /** SRID obtained from dd column */
   uint32_t m_srid{};
+
+  /** Whether this definition describes a vector index. */
+  bool m_is_vector{};
+
+  /** Validated vector definition used to construct the owned instance. */
+  innobase_vector_metadata m_vector_metadata{};
 };
 
 /** Structure for reporting duplicate records. */
@@ -448,14 +479,15 @@ struct Context {
                                 value, see innobase_get_computed_value().
   @param[in] max_buffer_size    Memory use upper limit.
   @param[in] max_threads        true if DDL should use multiple threads.
-  @param[in] vec_index_build    true if we are building vector indexes. */
+  @param[in] build_adapter      source-to-target conversion for a custom bulk
+                                build, or nullptr for an ordinary build. */
   Context(trx_t *trx, dict_table_t *old_table, dict_table_t *new_table,
           bool online, dict_index_t **indexes, const ulint *key_numbers,
           size_t n_indexes, TABLE *table, const dtuple_t *add_cols,
           const ulint *col_map, size_t add_autoinc, ddl::Sequence &sequence,
           bool skip_pk_sort, Alter_stage *stage, const dict_add_v_col_t *add_v,
-          TABLE *eval_table, size_t max_buffer_size,
-          size_t max_threads, bool vec_index_build) noexcept;
+          TABLE *eval_table, size_t max_buffer_size, size_t max_threads,
+          Build_adapter *build_adapter) noexcept;
 
   /** Destructor. */
   ~Context() noexcept;
@@ -489,14 +521,7 @@ struct Context {
 
     if (m_err.compare_exchange_strong(expected, err)) {
       ut_ad(m_err_key_number == std::numeric_limits<size_t>::max());
-      if (!m_vec_index_build) {
-        m_err_key_number = m_key_numbers[id];
-      } else {
-        /* In case of vector index build, we have two indexes to build on the
-        sub_table and the third key number is the vector index key number. */
-        ut_a(m_key_numbers.size() == 3);
-        m_err_key_number = m_key_numbers[2];
-      }
+      m_err_key_number = m_key_numbers[id];
       return true;
     }
 
@@ -515,6 +540,9 @@ struct Context {
 
   /** @return the new table. */
   [[nodiscard]] dict_table_t *new_table() noexcept { return m_new_table; }
+
+  /** @return the DDL transaction, borrowed for this build's lifetime. */
+  [[nodiscard]] trx_t *trx() noexcept { return m_trx; }
 
   /** Calculate the sort and  buffer size per thread.
   @param[in] n_threads          Total number of threads used for scanning.
@@ -713,8 +741,8 @@ struct Context {
   /** Heap for copies of m_add_cols. */
   mem_heap_t *m_dtuple_heap{};
 
-  /** true if we are building vector indexes. */
-  const bool m_vec_index_build{};
+  /** Optional source-row conversion, borrowed through all build workers. */
+  Build_adapter *const m_build_adapter{};
 
   friend struct Row;
   friend class Loader;
@@ -725,7 +753,6 @@ struct Context {
   friend struct Btree_cursor;
   friend struct Merge_file_sort;
   friend struct Parallel_cursor;
-  friend struct VectorIndexBuilder;
 };
 
 }  // namespace ddl

@@ -1,0 +1,198 @@
+# Vector indexes follow ordinary InnoDB logging decisions. Exercise
+# statement replay as well as MIXED, including prelocked routine/trigger paths.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/rpl/init_source_replica.inc
+--connection slave
+--let $saved_replica_binlog_format=`SELECT @@GLOBAL.binlog_format`
+# The source exercises both formats even in the suite's stmt combination.
+# Its MIXED round can produce row events, which a STATEMENT-only applier cannot
+# re-log. Keep the replica capable of both formats and restore its setting.
+--source include/rpl/stop_replica.inc
+--disable_warnings
+SET GLOBAL binlog_format=MIXED;
+--enable_warnings
+--source include/rpl/start_replica.inc
+--connection master
+# These two deliberately statement-logged routine calls have the ordinary
+# InnoDB unsafe-statement warnings. Keep the expected reasons/statements narrow.
+CALL mtr.add_suppression("unsafe because it invokes a trigger or a stored function that inserts into an AUTO_INCREMENT column[.].*Statement: INSERT INTO format_source VALUES[(]1001[)]$");
+CALL mtr.add_suppression("unsafe because it uses a LIMIT clause[.].*Statement: INSERT INTO format_sink VALUES[(]1001,format_nearest[(][)],format_nearest_tab[(][)][)]$");
+SET SESSION optimizer_switch='hypergraph_optimizer=on',
+  vector_search_max_expansion_postings=0,vector_search_probes=1;
+--let $table_name=t1
+--source suite/vector_index/include/vector_data.inc
+ALTER TABLE t1 ADD COLUMN payload INT NOT NULL DEFAULT 0;
+--let $original_i1=`SELECT HEX(j) FROM t1 WHERE i=1`
+CREATE VECTOR INDEX tab_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1);
+CREATE VECTOR INDEX second_index ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+CREATE TABLE format_source(id INT PRIMARY KEY);
+CREATE TABLE format_sink(id INT PRIMARY KEY, chosen INT, tab_chosen INT);
+CREATE VIEW format_bytes AS SELECT i,HEX(j) AS bytes,payload FROM t1;
+CREATE TRIGGER format_insert AFTER INSERT ON format_source FOR EACH ROW
+  INSERT INTO t1 VALUES(NEW.id,STRING_TO_VECTOR('[0,0,0]'),7);
+CREATE PROCEDURE format_update(IN target INT)
+  UPDATE t1 SET payload=payload+10,j=STRING_TO_VECTOR('[1,2,3]') WHERE i=target;
+delimiter |;
+CREATE FUNCTION format_nearest() RETURNS INT READS SQL DATA
+BEGIN
+  DECLARE nearest INT;
+  SELECT i INTO nearest FROM t1 FORCE INDEX(second_index) WHERE j IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+  RETURN nearest;
+END|
+CREATE FUNCTION format_nearest_tab() RETURNS INT READS SQL DATA
+BEGIN
+  DECLARE nearest INT;
+  SELECT i INTO nearest FROM t1 FORCE INDEX(tab_index) WHERE j IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+  RETURN nearest;
+END|
+delimiter ;|
+
+# Prove ANN is available on the source before testing its exclusion from writes.
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=tab_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_index=second_index
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+
+--let $round=2
+while ($round) {
+  --connection master
+  --disable_warnings
+  if ($round == 2) {
+    SET SESSION binlog_format=STATEMENT;
+  }
+  if ($round == 1) {
+    SET SESSION binlog_format=MIXED;
+  }
+  --enable_warnings
+  --let $new_id=1002
+  if ($round == 2) {
+    --let $new_id=1001
+  }
+  --let $binlog_start=query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+  --let $binlog_name=query_get_value(SHOW BINARY LOG STATUS, File, 1)
+  --let $binlog_datadir=`SELECT @@datadir`
+
+  # Ordinary-column writes are not rejected simply because vector indexes exist.
+  UPDATE t1 SET payload=payload+1 WHERE i=1;
+  eval INSERT INTO format_source VALUES($new_id);
+  if ($round == 2) {
+    --let $unsafe_code=query_get_value(SHOW WARNINGS, Code, 1)
+    --let $assert_text=Statement-logged trigger preserves the ordinary unsafe-statement warning
+    --let $assert_cond=$unsafe_code=1592
+    --source include/assert.inc
+  }
+  eval CALL format_update($new_id);
+  START TRANSACTION;
+  UPDATE t1 SET j=STRING_TO_VECTOR('[9,9,9]') WHERE i=1;
+  SAVEPOINT before_delete;
+  DELETE FROM t1 WHERE i=2;
+  ROLLBACK TO SAVEPOINT before_delete;
+  ROLLBACK;
+  SET @before_function_queries=(SELECT COALESCE(SUM(queries),0)
+    FROM information_schema.innodb_vector_indexes);
+  eval INSERT INTO format_sink VALUES($new_id,format_nearest(),format_nearest_tab());
+  if ($round == 2) {
+    --let $unsafe_code=query_get_value(SHOW WARNINGS, Code, 1)
+    --let $assert_text=Statement-logged LIMIT function preserves the ordinary unsafe-statement warning
+    --let $assert_cond=$unsafe_code=1592
+    --source include/assert.inc
+  }
+  --echo # Functions feeding a binlogged write do not execute auxiliary ANN
+  SELECT COALESCE(SUM(queries),0) INTO @after_function_queries
+  FROM information_schema.innodb_vector_indexes;
+  --let $assert_text=Functions feeding a binlogged write do not execute auxiliary ANN
+  let $assert_cond=
+    [SELECT @after_function_queries] = [SELECT @before_function_queries];
+  --source include/assert.inc
+
+  --source include/rpl/sync_to_replica.inc
+  --let $diff_tables=master:format_bytes,slave:format_bytes
+  --source include/diff_tables.inc
+  --let $diff_tables=master:format_sink,slave:format_sink
+  --source include/diff_tables.inc
+  --connection slave
+  --echo # Trigger and procedure changes replay while rolled-back changes do not
+  eval SELECT COUNT(*), SUM(i=2),
+    SUM(i=1 AND payload=3-$round AND HEX(j)='$original_i1'),
+    SUM(i=$new_id AND payload=17 AND HEX(j)=HEX(STRING_TO_VECTOR('[1,2,3]')))
+    INTO @rpl_row_count, @rpl_rollback_rows, @rpl_original_rows, @rpl_new_rows
+    FROM t1;
+  --let $assert_text=Trigger and procedure changes replay while rolled-back changes do not
+  let $assert_cond=
+    [SELECT @rpl_row_count] = 1003-$round AND
+    [SELECT @rpl_rollback_rows] = 1 AND
+    [SELECT @rpl_original_rows] = 1 AND
+    [SELECT @rpl_new_rows] = 1;
+  --source include/assert.inc
+  --echo # Stored-function result agrees with exact base-table search
+  eval SELECT COUNT(*), MIN(chosen), MIN(tab_chosen),
+    (SELECT i FROM t1 IGNORE INDEX(tab_index,second_index) WHERE j IS NOT NULL
+     ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i
+     LIMIT 1)
+    INTO @rpl_sink_rows, @rpl_second_choice, @rpl_tab_choice, @rpl_exact_choice
+    FROM format_sink WHERE id=$new_id;
+  --let $assert_text=Stored-function result agrees with exact base-table search
+  --let $rpl_assert_value= `SELECT chosen=tab_chosen AND chosen=(SELECT i FROM t1 IGNORE INDEX(tab_index,second_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[0,0,0]'),'EUCLIDEAN'),i LIMIT 1) FROM format_sink WHERE id=$new_id`
+  --let $assert_cond= $rpl_assert_value = 1
+  --source include/assert.inc
+  SET SESSION optimizer_switch='hypergraph_optimizer=on',
+    vector_search_max_expansion_postings=0,vector_search_probes=1;
+  --let $rpl_vector_table=t1
+  --let $rpl_vector_index=tab_index
+  --let $rpl_vector_metric=EUCLIDEAN
+  --let $rpl_vector_tab=1
+  --source suite/rpl_gtid/include/assert_vector_replica.inc
+  --let $rpl_vector_table=t1
+  --let $rpl_vector_index=second_index
+  --let $rpl_vector_tab=1
+  --source suite/rpl_gtid/include/assert_vector_replica.inc
+
+  --connection master
+  # This safe ordinary UPDATE must use statement logging in both modes.
+  # Auxiliary index maintenance must not introduce separately logged row events.
+  --exec $MYSQL_BINLOG --base64-output=DECODE-ROWS -vv --start-position=$binlog_start $binlog_datadir/$binlog_name > $MYSQLTEST_VARDIR/tmp/vector-formats-binlog.txt
+  --let $assert_text=Ordinary safe UPDATE follows the requested statement/MIXED format
+  --let $assert_file=$MYSQLTEST_VARDIR/tmp/vector-formats-binlog.txt
+  --let $assert_select=UPDATE t1 SET payload=payload\+1 WHERE i=1
+  --let $assert_count=1
+  --source include/assert_grep.inc
+  --let $assert_text=Auxiliary maintenance is not separately binlogged
+  --let $assert_file=$MYSQLTEST_VARDIR/tmp/vector-formats-binlog.txt
+  --let $assert_select=Table_map: .*vector_index_
+  --let $assert_count=0
+  --source include/assert_grep.inc
+  --dec $round
+}
+
+--connection master
+DROP FUNCTION format_nearest;
+DROP FUNCTION format_nearest_tab;
+DROP PROCEDURE format_update;
+DROP TABLE format_source,format_sink;
+DROP INDEX tab_index ON t1;
+DROP INDEX second_index ON t1;
+UPDATE t1 SET payload=99 WHERE i=1;
+--source include/rpl/sync_to_replica.inc
+--let $diff_tables=master:format_bytes,slave:format_bytes
+--source include/diff_tables.inc
+--connection master
+DROP VIEW format_bytes;
+DROP TABLE t1;
+--source include/rpl/sync_to_replica.inc
+--connection slave
+--source include/rpl/stop_replica.inc
+--disable_warnings
+# The restored value depends on the suite's binlog-format combination.
+--disable_query_log
+eval SET GLOBAL binlog_format='$saved_replica_binlog_format';
+--enable_query_log
+--enable_warnings
+--source include/rpl/start_replica.inc
+--connection master
+--remove_file $MYSQLTEST_VARDIR/tmp/vector-formats-binlog.txt
+--source include/rpl/deinit.inc
+--echo Vector STATEMENT and MIXED replication, routines, rollback and ANN checks passed.

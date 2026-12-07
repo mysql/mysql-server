@@ -1,0 +1,31 @@
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,vector_metadata_store_error';
+CREATE TABLE metadata_error (id INT PRIMARY KEY, v VECTOR(3),
+VECTOR INDEX vi(v) USING IVF_AUX_TABLE(lists=1));
+ERROR HY000: Out of memory; check if mysqld or some other process uses all available memory; if not, you may have to use 'ulimit' to allow mysqld to use more memory or you can add more swap space
+SET SESSION debug=@saved_debug;
+SELECT COUNT(*) AS tables_after_failed_create FROM information_schema.tables
+WHERE table_schema=DATABASE() AND table_name='metadata_error';
+tables_after_failed_create
+0
+CREATE TABLE metadata_error (id INT PRIMARY KEY, v VECTOR(3));
+INSERT INTO metadata_error(id,v) WITH RECURSIVE seq(n) AS
+(SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+SELECT n,TO_VECTOR('[10,10,10]') FROM seq;
+CREATE VECTOR INDEX vi ON metadata_error(v) USING IVF_AUX_TABLE(lists=1);
+DELETE FROM metadata_error;
+INSERT INTO metadata_error VALUES (1, TO_VECTOR('[1,2,3]'));
+SET SESSION debug='+d,vector_metadata_store_error';
+ALTER TABLE metadata_error ADD COLUMN extra INT DEFAULT 7, ALGORITHM=INSTANT;
+ERROR HY000: Out of memory; check if mysqld or some other process uses all available memory; if not, you may have to use 'ulimit' to allow mysqld to use more memory or you can add more swap space
+SET SESSION debug=@saved_debug;
+SELECT COUNT(*) AS columns_after_failed_alter FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='metadata_error';
+columns_after_failed_alter
+2
+ALTER TABLE metadata_error ADD COLUMN extra INT DEFAULT 7, ALGORITHM=INSTANT;
+FLUSH TABLES metadata_error;
+SELECT id, extra FROM metadata_error;
+id	extra
+1	7
+DROP TABLE metadata_error;

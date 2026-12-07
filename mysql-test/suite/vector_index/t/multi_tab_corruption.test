@@ -1,0 +1,58 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+--source suite/vector_index/include/multi_tab_seed.inc
+--source suite/vector_index/include/multi_tab_check_procedure.inc
+# Only this auxiliary is SQL-visible. Existing CHECK TABLE failure hooks are
+# unqualified and would corrupt every sibling, which cannot test isolation.
+SET SESSION debug='+d,skip_sub_table_hidden';
+CREATE VECTOR INDEX damaged ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET SESSION debug='-d,skip_sub_table_hidden';
+--let $damaged_id= `SELECT i.index_id FROM information_schema.innodb_indexes i JOIN information_schema.innodb_tables t USING(table_id) WHERE t.name='test/multi_tab' AND i.name='damaged'`
+--let $damaged_aux= `SELECT SUBSTRING_INDEX(t.name,'/',-1) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.sub_table_id WHERE a.id=$damaged_id`
+--disable_query_log
+--eval DELETE FROM `$damaged_aux` WHERE partition_id>=0 LIMIT 1;
+--enable_query_log
+CHECK TABLE multi_tab;
+--let $assert_text= Only the specifically damaged index is marked corrupt
+--replace_result $damaged_id <damaged_index_id>
+eval SELECT SUM(a.corrupted<>0), SUM(a.corrupted<>0 AND a.id=$damaged_id) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab'
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1 AND
+  [SELECT @assert_count_2] = 1;
+--source include/assert.inc
+--source suite/vector_index/include/multi_tab_assert_plans.inc
+SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL AS final_index_plan_uses_ann;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+START TRANSACTION;
+UPDATE multi_tab SET w=TO_VECTOR('[8,7,6,5,4]') WHERE id=1;
+UPDATE multi_tab SET id=3000 WHERE id=2;
+DELETE FROM multi_tab WHERE id=3;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+ROLLBACK;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+--source include/restart_mysqld.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,
+ vector_search_max_expansion_postings=0;
+--let $assert_text= Restart preserves corruption only on the damaged index
+--replace_result $damaged_id <damaged_index_id>
+eval SELECT SUM(a.corrupted<>0), SUM(a.corrupted<>0 AND a.id=$damaged_id) FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab'
+INTO @assert_count_1,@assert_count_2;
+let $assert_cond=
+  [SELECT @assert_count_1] = 1 AND
+  [SELECT @assert_count_2] = 1;
+--source include/assert.inc
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP INDEX damaged ON multi_tab;
+CREATE VECTOR INDEX damaged ON multi_tab(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+CHECK TABLE multi_tab;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab;
+--enable_query_log

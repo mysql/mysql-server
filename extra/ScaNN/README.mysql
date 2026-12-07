@@ -30,7 +30,25 @@ Build integration:
 - CMake defines PLATFORM_IS_X86 for ScaNN so its CPU detector initializes SIMD
   dispatch from CPUID instead of silently returning false for every feature.
   The CPU detector includes its own logging and fixed-width integer dependencies.
-  The integration smoke test checks detection and dispatch against GCC's detector.
+  The integration smoke test checks detection against GCC's detector or an
+  independent Windows CPUID/XGETBV check.
 
-This is a Linux x86-64, GCC 14 proof of concept with an AVX2/FMA baseline.
+Windows portability:
+- The CMake integration supports x86-64 MSVC as well as Linux GCC. MSVC uses
+  its own compiler options, aligned allocation/free pair and qualifier spellings.
+  Optional Linux AMX permission syscalls are excluded on Windows.
+- Zero-capacity storage uses specializations without buffer members; nonzero
+  capacities retain fixed arrays with their original logical capacities.
+  Size calculations avoid assuming that unsigned long is pointer-sized.
+- StatusBuilder converts through absl::Status; redundant direct StatusOr
+  conversion operators are removed to avoid ambiguous MSVC conversions.
+- Collector diagnostic templates have matching namespace definitions and
+  explicit template instantiations, retaining their Debug linkage.
+- Highway's target expansion precedes target-sensitive int8 declarations.
+  Existing portable/Highway paths cover code whose GNU-targeted kernels are
+  unavailable to MSVC. Windows/Linux performance parity is not established.
+- The smoke test also exercises collector move/clone/selection, status messages,
+  quantization, training, partitioner serialization/reload and query tokenization.
+
+This remains an x86-64 proof of concept with an AVX2/FMA baseline.
 See kmeans_interface/README.md in the MySQL source root for build commands.

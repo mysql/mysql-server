@@ -1,0 +1,93 @@
+SET SESSION cte_max_recursion_depth=2100,group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=1000000,
+vector_search_max_neighbors=10,vector_search_parallel=OFF;
+CREATE TABLE stream_siblings(id INT PRIMARY KEY,v VECTOR(2),w VECTOR(5));
+INSERT INTO stream_siblings
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,IF(i<=1024,TO_VECTOR('[100,0]'),TO_VECTOR('[1,1]')),
+IF(i<=1024,TO_VECTOR('[1,1,0,0,0]'),TO_VECTOR('[100,0,0,0,0]')) FROM seq;
+CREATE VECTOR INDEX stream_l2 ON stream_siblings(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+CREATE VECTOR INDEX stream_cos ON stream_siblings(v) USING IVF_AUX_TABLE(distance=COSINE,lists=2);
+CREATE VECTOR INDEX stream_w ON stream_siblings(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+UPDATE stream_siblings SET v=TO_VECTOR('[1,0.1]') WHERE id BETWEEN 1 AND 10;
+UPDATE stream_siblings SET w=TO_VECTOR('[1,0.1,0,0,0]') WHERE id BETWEEN 1025 AND 1034;
+CREATE PROCEDURE check_stream_siblings()
+BEGIN
+SELECT COALESCE(MAX(queries),0) INTO @stream_before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.stream_siblings' AND index_name='stream_l2';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @stream_n,@stream_ids FROM
+(SELECT id FROM stream_siblings FORCE INDEX(stream_l2)
+WHERE v IS NOT NULL AND MOD(id,2)=0
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0.1]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @stream_after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.stream_siblings' AND index_name='stream_l2';
+IF @stream_n<>5 OR NOT(@stream_ids <=> '2,4,6,8,10') OR @stream_after<=@stream_before THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='stream_l2 filtered winners or ANN-path mismatch';
+END IF;
+SELECT 'stream_l2' AS index_name,@stream_n AS filtered_candidate_count,
+(@stream_ids <=> '2,4,6,8,10') AS expected_membership_matches,
+(@stream_after>@stream_before) AS query_executed;
+SELECT COALESCE(MAX(queries),0) INTO @stream_before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.stream_siblings' AND index_name='stream_cos';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @stream_n,@stream_ids FROM
+(SELECT id FROM stream_siblings FORCE INDEX(stream_cos)
+WHERE v IS NOT NULL AND MOD(id,2)=0
+ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[1,0.1]'),COSINE) FETCH APPROXIMATE FIRST 5 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @stream_after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.stream_siblings' AND index_name='stream_cos';
+IF @stream_n<>5 OR NOT(@stream_ids <=> '2,4,6,8,10') OR @stream_after<=@stream_before THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='stream_cos filtered winners or ANN-path mismatch';
+END IF;
+SELECT 'stream_cos' AS index_name,@stream_n AS filtered_candidate_count,
+(@stream_ids <=> '2,4,6,8,10') AS expected_membership_matches,
+(@stream_after>@stream_before) AS query_executed;
+SELECT COALESCE(MAX(queries),0) INTO @stream_before FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.stream_siblings' AND index_name='stream_w';
+SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @stream_n,@stream_ids FROM
+(SELECT id FROM stream_siblings FORCE INDEX(stream_w)
+WHERE w IS NOT NULL AND MOD(id,2)=0
+ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,0.1,0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5 ROWS ONLY) candidates;
+SELECT COALESCE(MAX(queries),0) INTO @stream_after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.stream_siblings' AND index_name='stream_w';
+IF @stream_n<>5 OR NOT(@stream_ids <=> '1026,1028,1030,1032,1034') OR @stream_after<=@stream_before THEN
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='stream_w filtered winners or ANN-path mismatch';
+END IF;
+SELECT 'stream_w' AS index_name,@stream_n AS filtered_candidate_count,
+(@stream_ids <=> '1026,1028,1030,1032,1034') AS expected_membership_matches,
+(@stream_after>@stream_before) AS query_executed;
+END|
+CALL check_stream_siblings();
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_l2	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_cos	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_w	5	1	1
+CALL check_stream_siblings();
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_l2	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_cos	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_w	5	1	1
+# restart
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=1000000,
+vector_search_max_neighbors=10,vector_search_parallel=OFF;
+CALL check_stream_siblings();
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_l2	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_cos	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_w	5	1	1
+CALL check_stream_siblings();
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_l2	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_cos	5	1	1
+index_name	filtered_candidate_count	expected_membership_matches	query_executed
+stream_w	5	1	1
+DROP PROCEDURE check_stream_siblings;
+DROP TABLE stream_siblings;
+Filtered streaming preserves per-sibling metrics, columns and candidate identities across restart.

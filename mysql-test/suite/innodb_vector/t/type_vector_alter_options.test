@@ -1,0 +1,38 @@
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--disable_query_log
+--disable_result_log
+SET SESSION debug='+d,skip_dd_table_access_check';
+CREATE TABLE replace_options(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO replace_options WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) SELECT i,TO_VECTOR(CONCAT('[',MOD(i,11)+1,',',MOD(i,17)+1,',',MOD(i,31)+1,']')) FROM n;
+CREATE VECTOR INDEX vi ON replace_options(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+SELECT i.id INTO @old_index_id FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name=DATABASE() AND t.name='replace_options' AND i.name='vi';
+ALTER TABLE replace_options DROP INDEX vi, ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+--let $assert_text=Changed vector options rebuild the index; equal options preserve it
+--let $assert_escape=1
+--let $assert_cond= [SELECT i.id = @old_index_id AND GET_DD_PROPERTY_KEY_VALUE(i.options,'distance')='EUCLIDEAN' AND GET_DD_PROPERTY_KEY_VALUE(i.options,'lists')='4' AND GET_DD_PROPERTY_KEY_VALUE(i.options,'encoding')='SQ8' FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name=DATABASE() AND t.name='replace_options' AND i.name='vi'] = 1
+--source include/assert.inc
+SELECT i.id INTO @old_index_id FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name=DATABASE() AND t.name='replace_options' AND i.name='vi';
+ALTER TABLE replace_options DROP INDEX vi, ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8,encoding=SQ8);
+--let $assert_text=Changed vector options rebuild the index; equal options preserve it
+--let $assert_escape=1
+--let $assert_cond= [SELECT i.id <> @old_index_id AND GET_DD_PROPERTY_KEY_VALUE(i.options,'distance')='EUCLIDEAN' AND GET_DD_PROPERTY_KEY_VALUE(i.options,'lists')='8' AND GET_DD_PROPERTY_KEY_VALUE(i.options,'encoding')='SQ8' FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name=DATABASE() AND t.name='replace_options' AND i.name='vi'] = 1
+--source include/assert.inc
+SELECT i.id INTO @old_index_id FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name=DATABASE() AND t.name='replace_options' AND i.name='vi';
+ALTER TABLE replace_options DROP INDEX vi, ADD VECTOR INDEX vi(v) USING IVF_AUX_TABLE(distance=COSINE,lists=8,encoding=SQ8);
+--let $assert_text=Changed vector options rebuild the index; equal options preserve it
+--let $assert_escape=1
+--let $assert_cond= [SELECT i.id <> @old_index_id AND GET_DD_PROPERTY_KEY_VALUE(i.options,'distance')='COSINE' AND GET_DD_PROPERTY_KEY_VALUE(i.options,'lists')='8' AND GET_DD_PROPERTY_KEY_VALUE(i.options,'encoding')='SQ8' FROM mysql.indexes i JOIN mysql.tables t ON t.id=i.table_id JOIN mysql.schemata s ON s.id=t.schema_id WHERE s.name=DATABASE() AND t.name='replace_options' AND i.name='vi'] = 1
+--source include/assert.inc
+FLUSH TABLES replace_options;
+SET @q=TO_VECTOR('[1,2,3]');
+SET vector_search_probes=8;
+SELECT COUNT(*) INTO @n FROM (SELECT id FROM replace_options FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@q,'COSINE') FETCH APPROXIMATE FIRST 10 ROWS ONLY) neighbors;
+--let $assert_text=Reopened replacement index supports its effective definition
+--let $assert_cond= [SELECT @n] = 10
+--source include/assert.inc
+DROP TABLE replace_options;
+SET SESSION debug='';
+--enable_result_log
+--enable_query_log
+--echo # ALTER vector option changes rebuild; identical definitions remain unchanged

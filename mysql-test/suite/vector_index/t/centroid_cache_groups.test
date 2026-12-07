@@ -1,0 +1,105 @@
+# Exercise the second cached centroid group and the deferred full-order request.
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET cte_max_recursion_depth=2100;
+SET vector_search_probes=2,vector_search_max_expansion_postings=1000000,
+    vector_search_max_neighbors=3000;
+CREATE TABLE cached_groups(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO cached_groups
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2050)
+SELECT i,TO_VECTOR(CONCAT('[',i,',0,0]')) FROM seq;
+CREATE VECTOR INDEX vi ON cached_groups(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=5,encoding=SQ8);
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM cached_groups FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+--let $assert_text=The cache-boundary fixture must use ANN
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=0
+
+# Distinct training vectors avoid repeated initial centers and empty lists.
+# Do not assume that training balances the lists exactly. A nonexpanding scan
+# of four lists supplies the reference population for two groups of two.
+SET vector_search_max_expansion_postings=0,vector_search_probes=2;
+SELECT COUNT(*),SUM(MOD(id,2)=0) INTO @first_two,@even_first_two FROM
+ (SELECT id FROM cached_groups FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+SET vector_search_probes=4;
+SELECT COUNT(*),SUM(MOD(id,2)=0) INTO @first_four,@even_first_four FROM
+ (SELECT id FROM cached_groups FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+--let $assert_text=The fixture must require two groups for the reference population and three for all rows
+let $assert_cond=
+  [SELECT @first_two] > 0 AND [SELECT @first_four] > [SELECT @first_two] AND
+  [SELECT @first_four] < 2050 AND [SELECT @even_first_four] > [SELECT @even_first_two];
+--source include/assert.inc
+--let $two_groups_limit=`SELECT @first_four`
+--let $two_groups_even_limit=`SELECT @even_first_four`
+--let $parallel_modes=2
+while ($parallel_modes)
+{
+ eval SET vector_search_parallel=($parallel_modes=1);
+ # Test mode can randomize the switch; one worker guarantees serial coverage.
+ eval SET innodb_parallel_read_threads=IF($parallel_modes=1,4,1);
+ SET vector_search_probes=2,vector_search_max_expansion_postings=1000000;
+ SET SESSION debug='+d,vector_tab_fail_continuation_reload';
+ # A forced full-order failure must not affect either of the cached groups.
+# Training may shift this population; normalize only the expanded LIMIT.
+ --replace_result $two_groups_limit <two_groups_population>
+ eval SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+  (SELECT id FROM cached_groups FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST $two_groups_limit ROWS ONLY) hits;
+ --let $assert_text=Two groups supply the reference population without requesting the full order
+ let $assert_cond=
+   [SELECT @n] = [SELECT @first_four] AND [SELECT @unique_n] = [SELECT @first_four];
+ --source include/assert.inc
+# Training may shift this filtered population; normalize only its expanded LIMIT.
+ --replace_result $two_groups_even_limit <filtered_two_groups_population>
+ eval SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+  (SELECT id FROM cached_groups FORCE INDEX(vi) WHERE MOD(id,2)=0
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST $two_groups_even_limit ROWS ONLY) hits;
+ --let $assert_text=Filtered survivors from the cached second group need no reload
+ let $assert_cond=
+   [SELECT @n] = [SELECT @even_first_four] AND [SELECT @unique_n] = [SELECT @even_first_four];
+ --source include/assert.inc
+ --error ER_GET_ERRMSG
+ SELECT id FROM cached_groups FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY;
+
+ # An allowance of one posting permits the whole second group, but no third.
+ SET vector_search_max_expansion_postings=1;
+ SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+  (SELECT id FROM cached_groups FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+ --let $assert_text=Cached IDs do not bypass the expansion-work threshold
+ let $assert_cond=
+   [SELECT @n] = [SELECT @first_four] AND [SELECT @unique_n] = [SELECT @first_four];
+ --source include/assert.inc
+
+ # 2*G exceeds L: all IDs fit initially, including the shorter second group.
+ SET vector_search_probes=3,vector_search_max_expansion_postings=1000000;
+ SELECT COUNT(*),COUNT(DISTINCT id) INTO @n,@unique_n FROM
+  (SELECT id FROM cached_groups FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+ --let $assert_text=An initial cache covering all centroids never reloads
+ let $assert_cond=
+   [SELECT @n] = 2050 AND [SELECT @unique_n] = 2050;
+ --source include/assert.inc
+ SET SESSION debug='-d,vector_tab_fail_continuation_reload';
+ SET vector_search_probes=2;
+ SELECT COUNT(*),COUNT(DISTINCT id),SUM(id) INTO @n,@unique_n,@sum_ids FROM
+  (SELECT id FROM cached_groups FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 2051 ROWS ONLY) hits;
+ --let $assert_text=Full-order continuation excludes both previously scanned groups
+ let $assert_cond=
+   [SELECT @n] = 2050 AND [SELECT @unique_n] = 2050 AND [SELECT @sum_ids] = 2102275;
+ --source include/assert.inc
+ --dec $parallel_modes
+}
+DROP TABLE cached_groups;
+SET cte_max_recursion_depth=DEFAULT,vector_search_probes=DEFAULT,
+    vector_search_max_expansion_postings=DEFAULT,vector_search_max_neighbors=DEFAULT,
+    vector_search_parallel=DEFAULT,innodb_parallel_read_threads=DEFAULT;
+--echo # IVF_AUX_TABLE cached centroid groups and continuation passed

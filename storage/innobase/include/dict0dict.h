@@ -420,9 +420,12 @@ void dict_print_info_on_foreign_key_in_create_format(FILE *file, trx_t *trx,
 the columns must be declared
 NOT NULL */
 
-/* Skip corrupted index */
-static inline void dict_table_skip_corrupt_index(dict_index_t *&index) {
-  while (index && index->is_corrupted()) {
+/** Skip corrupted indexes. Vector maintenance callers retain corrupt vector
+indexes so they can report failure without acknowledging unfinished work. */
+static inline void dict_table_skip_corrupt_index(dict_index_t *&index,
+                                                 bool skip_vector = true) {
+  while (index && index->is_corrupted() &&
+         (skip_vector || !index->is_vector())) {
     index = index->next();
   }
 }
@@ -650,7 +653,8 @@ constexpr uint32_t BIG_ROW_SIZE = 1024;
 @param[in]      strict  true=refuse to create the index
                         if records could be too big to fit in
                         an B-tree page
-@return DB_SUCCESS, DB_TOO_BIG_RECORD, or DB_CORRUPTION */
+@return DB_SUCCESS, DB_TOO_BIG_RECORD, DB_CORRUPTION, or a vector-instance
+        transfer error. Both descriptors are disposed of on failure. */
 [[nodiscard]] dberr_t dict_index_add_to_cache(dict_table_t *table,
                                               dict_index_t *index,
                                               page_no_t page_no, bool strict);

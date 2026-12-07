@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -33,9 +34,6 @@
 #include "scann/utils/zip_sort.h"
 
 namespace research_scann {
-namespace {
-
-constexpr bool kShouldLog = false;
 
 template <typename DistT, typename DatapointIndexT>
 std::string FTN_DebugLogArrayContents(DatapointIndexT* indices, DistT* values,
@@ -92,6 +90,10 @@ std::string FTN_DebugLogArrayContents(DatapointIndexT* indices, DistT* values,
   }
   return StrFormat("Array Contents: %s. sz=%d", txt, sz);
 }
+
+namespace {
+
+constexpr bool kShouldLog = false;
 
 template <typename DistT, typename DatapointIndexT>
 SCANN_INLINE bool CompIV(DatapointIndexT idx_a, DatapointIndexT idx_b,

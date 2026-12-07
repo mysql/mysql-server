@@ -48,9 +48,6 @@ Data dictionary interface */
 #include "dict0dict.h"
 #include "dict0mem.h"
 #include "dict0priv.h"
-#ifndef UNIV_HOTBACKUP
-#include "vector0dd.h"
-#endif /* !UNIV_HOTBACKUP */
 #include "sql/dd/impl/types/column_impl.h"
 #include "sql/dd/types/column_type_element.h"
 #ifndef UNIV_HOTBACKUP
@@ -84,7 +81,9 @@ Data dictionary interface */
 #include "sql_table.h"
 #include "trx0purge.h"
 #include "univ.i"  // Using OS_PATH_SEPARATOR
-#endif             /* !UNIV_HOTBACKUP */
+#include "vector0common.h"
+#include "vector0interface.h"
+#endif /* !UNIV_HOTBACKUP */
 
 const char *DD_instant_col_val_coder::encode(const byte *stream, size_t in_len,
                                              size_t *out_len) {
@@ -685,7 +684,9 @@ static dict_table_t *dd_table_open_on_id_low(THD *thd, MDL_ticket **mdl,
   /* Ignore missing tablespaces for secondary indexes. */
   for (;;) {
     index = index->next();
-    if (!index) break;
+    if (!index) {
+      break;
+    }
     if (!index->is_corrupted() && fil_space_get(index->space) == nullptr) {
       dict_set_corrupted(index);
     }
@@ -1188,7 +1189,9 @@ dberr_t dd_update_table_and_partitions_after_dir_change(
   }
 
   const auto components = dict_name::parse_tablespace_path(path);
-  if (!components.has_value()) return DB_ERROR;
+  if (!components.has_value()) {
+    return DB_ERROR;
+  }
   const auto table_info = components.value();
 
   MDL_ticket *tab_ticket = nullptr;
@@ -1690,8 +1693,10 @@ void dd_copy_private(Table &new_table, const Table &old_table) {
   bool reset = false;
   dd::Properties &se_private_data = new_table.se_private_data();
 
-  /* AUTOINC metadata could be set at the beginning for
-  non-partitioned tables. So already set metadata should be kept */
+  /* An ALTER may already have set an intentional table-level AUTO_INCREMENT
+  override for a non-partitioned table. Save it and its version before replacing
+  the private properties, then restore them below so the old definition does
+  not overwrite the requested change. */
   if (se_private_data.exists(dd_table_key_strings[DD_TABLE_AUTOINC])) {
     se_private_data.get(dd_table_key_strings[DD_TABLE_AUTOINC], &autoinc);
     se_private_data.get(dd_table_key_strings[DD_TABLE_VERSION], &version);
@@ -1721,17 +1726,21 @@ void dd_copy_private(Table &new_table, const Table &old_table) {
   different index order in this case, so always do a double loop */
   for (const auto old_index : old_table.indexes()) {
     auto idx = new_table.indexes()->begin();
-    for (; (*idx)->name() != old_index->name(); ++idx)
+    for (; (*idx)->name() != old_index->name(); ++idx) {
       ;
+    }
     ut_ad(idx != new_table.indexes()->end());
 
     auto new_index = *idx;
     ut_ad(!old_index->se_private_data().empty());
     ut_ad(new_index != nullptr);
+    // SQL options and physical identity have separate owners. An INSTANT
+    // operation reuses the latter without replacing the former.
     ut_ad(new_index->se_private_data().empty());
     ut_ad(new_index->name() == old_index->name());
-
     new_index->set_se_private_data(old_index->se_private_data());
+    /* The DD tablespace object ID is outside the private-property map; copy
+    it separately to keep the reused index attached to the same tablespace. */
     new_index->set_tablespace_id(old_index->tablespace_id());
   }
 
@@ -1763,7 +1772,9 @@ bool is_renamed(const Alter_inplace_info *ha_alter_info, const char *old_name,
 bool is_dropped(const Alter_inplace_info *ha_alter_info,
                 const char *column_name) {
   for (const Alter_drop *drop : ha_alter_info->alter_info->drop_list) {
-    if (drop->type != Alter_drop::COLUMN) continue;
+    if (drop->type != Alter_drop::COLUMN) {
+      continue;
+    }
 
     if (!my_strcasecmp(system_charset_info, column_name, drop->name)) {
       return true;
@@ -1811,8 +1822,9 @@ void dd_copy_table_columns(const Alter_inplace_info *ha_alter_info,
 
     const char *s = dd_column_key_strings[DD_INSTANT_PHYSICAL_POS];
     if (!old_col->se_private_data().empty()) {
-      if (!new_col->se_private_data().empty())
+      if (!new_col->se_private_data().empty()) {
         new_col->se_private_data().clear();
+      }
       new_col->set_se_private_data(old_col->se_private_data());
     }
 
@@ -2110,8 +2122,9 @@ bool dd_drop_instant_columns(
   if (dd_table_has_instant_drop_cols(*old_dd_table)) {
     /* Copy metadata of already dropped columns */
     if (copy_dropped_columns(old_dd_table, new_dd_table,
-                             new_dict_table->current_row_version))
+                             new_dict_table->current_row_version)) {
       return true;
+    }
   }
 
 #ifdef UNIV_DEBUG
@@ -2236,8 +2249,9 @@ bool dd_add_instant_columns(const dd::Table *old_dd_table,
   if (dd_table_has_instant_drop_cols(*old_dd_table)) {
     /* Copy metadata of already dropped columns */
     if (copy_dropped_columns(old_dd_table, new_dd_table,
-                             new_dict_table->current_row_version))
+                             new_dict_table->current_row_version)) {
       return true;
+    }
   }
 
   auto set_col_default = [&](Field *field, dd::Properties &se_private) {
@@ -2583,7 +2597,9 @@ void dd_import_instant_add_columns(const dict_table_t *table,
       dd::Column *dd_col =
           const_cast<dd::Column *>(dd_find_column(dd_table, name));
       ut_ad(dd_col != nullptr || sys_col == DATA_ROW_ID);
-      if (!dd_col) return;
+      if (!dd_col) {
+        return;
+      }
       dd::Properties &private_data = dd_col->se_private_data();
 
       dict_col_t *dict_col = table->get_sys_col(sys_col);
@@ -2601,13 +2617,49 @@ void dd_import_instant_add_columns(const dict_table_t *table,
   ut_d(validate_dropped_col_metadata(dd_table, table));
 }
 
+/** Assign only the vector metadata available at this build stage. */
+template <typename Index>
+static void dd_set_vector_index_properties(Index *dd_index,
+                                           const dict_index_t *index,
+                                           bool build_complete) {
+  if (!index->is_vector()) {
+    return;
+  }
+  ut_ad(index->vector_index != nullptr);
+  auto &properties = dd_index->se_private_data();
+  properties.set(dd_index_key_strings[DD_INDEX_VECTOR_METADATA_VERSION],
+                 index->vector_index->metadata().version);
+  index->vector_index->set_storage_dd_properties(&properties);
+  if (build_complete) {
+    index->vector_index->set_effective_dd_options(&dd_index->options());
+  }
+}
+
+template <typename Table>
+void dd_complete_vector_index_metadata(Table *dd_table,
+                                       const dict_table_t *table) {
+  for (auto *dd_index : *dd_table->indexes()) {
+    const auto *index = dd_find_index(table, dd_index);
+    ut_ad(index != nullptr);
+    dd_set_vector_index_properties(dd_index, index, true);
+  }
+}
+
+template void dd_complete_vector_index_metadata<dd::Table>(
+    dd::Table *, const dict_table_t *);
+template void dd_complete_vector_index_metadata<dd::Partition>(
+    dd::Partition *, const dict_table_t *);
+
 /** Write metadata of a index to dd::Index
 @param[in]      dd_space_id     Tablespace id, which server allocates
 @param[in,out]  dd_index        dd::Index
-@param[in]      index           InnoDB index object */
+@param[in]      index           InnoDB index object
+@param[in]      vector_build_complete  Whether effective options are available
+*/
 template <typename Index>
 static void dd_write_index(dd::Object_id dd_space_id, Index *dd_index,
-                           const dict_index_t *index) {
+                           const dict_index_t *index,
+                           bool vector_build_complete) {
   ut_ad(index->id != 0);
   ut_ad(index->page >= FSP_FIRST_INODE_PAGE_NO);
 
@@ -2619,24 +2671,18 @@ static void dd_write_index(dd::Object_id dd_space_id, Index *dd_index,
   p.set(dd_index_key_strings[DD_TABLE_ID], index->table->id);
   p.set(dd_index_key_strings[DD_INDEX_ROOT], index->page);
   p.set(dd_index_key_strings[DD_INDEX_TRX_ID], index->trx_id);
-
-  if (index->type == DICT_VECTOR) {
-    auto vec_info = ib_vector::dict_table_get_vector_index_info(index->table);
-    if (vec_info) {
-      vec_info->write_to_dd(p, index);
-    }
-  }
+  dd_set_vector_index_properties(dd_index, index, vector_build_complete);
 }
 
 template void dd_write_index<dd::Index>(dd::Object_id, dd::Index *,
-                                        const dict_index_t *);
+                                        const dict_index_t *, bool);
 template void dd_write_index<dd::Partition_index>(dd::Object_id,
                                                   dd::Partition_index *,
-                                                  const dict_index_t *);
+                                                  const dict_index_t *, bool);
 
 template <typename Table>
 void dd_write_table(dd::Object_id dd_space_id, Table *dd_table,
-                    const dict_table_t *table) {
+                    const dict_table_t *table, bool vector_build_complete) {
   /* Only set the tablespace id for tables in innodb_system tablespace */
   if (dd_space_id == dict_sys_t::s_dd_sys_space_id) {
     dd_table->set_tablespace_id(dd_space_id);
@@ -2657,7 +2703,7 @@ void dd_write_table(dd::Object_id dd_space_id, Table *dd_table,
     the out-of-sync order */
     const dict_index_t *index = dd_find_index(table, dd_index);
     ut_ad(index != nullptr);
-    dd_write_index(dd_space_id, dd_index, index);
+    dd_write_index(dd_space_id, dd_index, index, vector_build_complete);
   }
 
   bool has_row_versions = table->has_row_versions();
@@ -2730,9 +2776,9 @@ void dd_write_table(dd::Object_id dd_space_id, Table *dd_table,
 }
 
 template void dd_write_table<dd::Table>(dd::Object_id, dd::Table *,
-                                        const dict_table_t *);
+                                        const dict_table_t *, bool);
 template void dd_write_table<dd::Partition>(dd::Object_id, dd::Partition *,
-                                            const dict_table_t *);
+                                            const dict_table_t *, bool);
 
 template <typename Table>
 void dd_set_table_options(Table *dd_table, const dict_table_t *table) {
@@ -2914,7 +2960,9 @@ MY_COMPILER_DIAGNOSTIC_POP()
 */
 static inline uint16_t get_index_prefix_len(const KEY &key,
                                             const KEY_PART_INFO *key_part) {
-  if (key.flags & (HA_SPATIAL | HA_FULLTEXT | HA_VECTOR)) {
+  /* Logical vector fields cover the whole value; dimensions live in the
+  vector instance rather than masquerading as a B-tree prefix. */
+  if (key.flags & (HA_VECTOR | HA_SPATIAL | HA_FULLTEXT)) {
     return 0;
   }
 
@@ -2933,6 +2981,23 @@ static inline uint16_t get_index_prefix_len(const KEY &key,
 #endif
 
   return 0;
+}
+
+/** Copy vector-index metadata from DD into InnoDB in-memory dict_index_t. */
+static inline bool dd_fill_vector_metadata(const dd::Index *dd_index,
+                                           const KEY &key,
+                                           dict_index_t *index) {
+#ifdef UNIV_HOTBACKUP
+  (void)dd_index;
+  (void)key;
+  (void)index;
+  return true;
+#else
+  // TABLE_SHARE has already decoded and backend-validated the DD options.
+  // Do not decode an independent private copy of the same configuration.
+  (void)dd_index;
+  return innobase_fill_vector_metadata_from_key(&key, index);
+#endif
 }
 
 template const dict_index_t *dd_find_index<dd::Index>(const dict_table_t *,
@@ -2978,8 +3043,6 @@ template const dict_index_t *dd_find_index<dd::Partition_index>(
     ut_ad(key.flags & HA_NOSAME);
     ut_ad(n_uniq > 0);
     type = DICT_CLUSTERED | DICT_UNIQUE;
-  } else if (key.flags & HA_VECTOR) {
-    type = DICT_VECTOR;
   } else {
     type = (key.flags & HA_NOSAME) ? DICT_UNIQUE : 0;
   }
@@ -2988,6 +3051,12 @@ template const dict_index_t *dd_find_index<dd::Partition_index>(
 
   dict_index_t *index =
       dict_mem_index_create(table->name.m_name, key.name, 0, type, n_fields);
+
+  if ((key.flags & HA_VECTOR) != 0 &&
+      !dd_fill_vector_metadata(dd_index, key, index)) {
+    dict_mem_index_free(index);
+    return HA_ERR_GENERIC;
+  }
 
   index->n_uniq = n_uniq;
 
@@ -3081,7 +3150,9 @@ template const dict_index_t *dd_find_index<dd::Partition_index>(
     size_t geom_col_idx;
     for (geom_col_idx = 0; geom_col_idx < dd_index->elements().size();
          ++geom_col_idx) {
-      if (!dd_index->elements()[geom_col_idx]->column().is_se_hidden()) break;
+      if (!dd_index->elements()[geom_col_idx]->column().is_se_hidden()) {
+        break;
+      }
     }
     const dd::Column &col = dd_index->elements()[geom_col_idx]->column();
     bool srid_has_value = col.srs_id().has_value();
@@ -3659,10 +3730,6 @@ static inline void fill_dict_existing_column(
       }
     }
 
-    if (column->type() == dd::enum_column_types::VECTOR) {
-      ib_vector::set_vector_col_info(m_table, column);
-    }
-
     dict_mem_table_add_col(m_table, pos, heap, field->field_name, mtype, prtype,
                            col_len, !field->is_hidden_by_system(), phy_pos,
                            (row_version_t)v_added);
@@ -3974,12 +4041,10 @@ static inline dict_table_t *dd_fill_dict_table(const Table *dd_tab,
     DICT_TF2_FLAG_SET(m_table, DICT_TF2_AUX);
     m_table->parent_id = aux_table.parent_id;
   }
-  /* Check if this table is SUB table, if so, set parent_id */
-  if (dd_tab->se_private_data().exists(
-          dd_table_key_strings[DD_TABLE_VECTOR_SUB_TABLE_PARENT_ID])) {
-    dd_tab->se_private_data().get(dd_table_key_strings[DD_TABLE_VECTOR_SUB_TABLE_PARENT_ID],
-                                  &m_table->parent_id);
-    m_table->is_vector_sub_table = true;
+  if (!innobase_vector_load_auxiliary_metadata(dd_tab->se_private_data(),
+                                               m_table)) {
+    dict_mem_table_free(m_table);
+    return nullptr;
   }
 
   if (is_discard) {
@@ -4870,7 +4935,9 @@ void dd_load_tablespace(const Table *dd_table, dict_table_t *table,
   };
 
   /* The tablespace may already be open. */
-  if (is_already_opened()) return;
+  if (is_already_opened()) {
+    return;
+  }
 
   if (!(ignore_err & DICT_ERR_IGNORE_RECOVER_LOCK)) {
     ib::error(ER_IB_MSG_172)
@@ -4915,7 +4982,9 @@ void dd_load_tablespace(const Table *dd_table, dict_table_t *table,
   We need to check again if it was not opened in meantime, as fil_ibd_open
   will try to close it forcefully, even if some IO is underway, leading to
   crash. */
-  if (is_already_opened()) return;
+  if (is_already_opened()) {
+    return;
+  }
 
   /* Try to open the tablespace.  We set the 2nd param (fix_dict) to
   false because we do not have an x-lock on dict_operation_lock */
@@ -5140,7 +5209,6 @@ dict_table_t *dd_open_table_one(dd::cache::Dictionary_client *client,
 
   /* Now fill the space ID and Root page number for each index */
   dict_index_t *index = m_table->first_index();
-  dict_index_t *vector_index{nullptr};
   for (const auto dd_index : dd_table->indexes()) {
     ut_ad(index != nullptr);
 
@@ -5225,28 +5293,27 @@ dict_table_t *dd_open_table_one(dd::cache::Dictionary_client *client,
     }
 
     ut_ad(root > 1);
-    ut_ad(index->type & DICT_FTS || index->type & DICT_VECTOR ||
-          root != FIL_NULL || dict_table_is_discarded(m_table));
+    ut_ad(index->type & DICT_FTS || index->is_vector() || root != FIL_NULL ||
+          dict_table_is_discarded(m_table));
     ut_ad(id != 0);
     index->page = root;
     index->space = sid;
     index->id = id;
     index->trx_id = trx_id;
 
-    if (index->type & DICT_VECTOR) {
-      auto vec_info = ib_vector::dict_table_get_vector_index_info(m_table);
-      vector_index = index;
-      if (vec_info != nullptr) {
-        vec_info->read_from_dd(se_private_data, index);
-      }
+    if (index->is_vector() &&
+        !index->vector_index->open_from_dd(se_private_data)) {
+      fail = true;
+      break;
     }
 
     /** Look up the spatial reference system in the
     dictionary. Since this may cause a table open to read the
     dictionary tables, it must be done while not holding
     &dict_sys->mutex. */
-    if (dict_index_is_spatial(index))
+    if (dict_index_is_spatial(index)) {
       index->rtr_srs.reset(fetch_srs(index->srid));
+    }
 
     index = index->next();
   }
@@ -5292,13 +5359,12 @@ dict_table_t *dd_open_table_one(dd::cache::Dictionary_client *client,
     if (dict_sys->dynamic_metadata != nullptr) {
       dict_table_load_dynamic_metadata(m_table);
     }
-
-    /* If we have encountered any error while reading vector index from DD or
-    if the index was marked corrupted, we mark the index unusable. */
-    if (vector_index != nullptr) {
-      auto vec_info = ib_vector::dict_table_get_vector_index_info(m_table);
-      if (vec_info != nullptr) {
-        vec_info->mark_unusable_if_needed(vector_index);
+    /* Backend metadata read errors may require persistent corruption flags.
+    The table must be cached and its recovered metadata applied first. */
+    for (auto *opened_index = m_table->first_index(); opened_index != nullptr;
+         opened_index = opened_index->next()) {
+      if (opened_index->is_vector()) {
+        opened_index->vector_index->on_index_open_complete();
       }
     }
   }
@@ -5932,16 +5998,10 @@ bool dd_process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,
       return false;
     }
 
-    /* For fts aux table, we need to acquire mdl lock on parent. */
-    if (table->is_fts_aux()) {
-      fts_aux_table_t fts_table;
-
-      /* Find the parent ID. */
-      ut_d(bool is_fts =) fts_is_aux_table_name(&fts_table, table->name.m_name,
-                                                strlen(table->name.m_name));
-      ut_ad(is_fts);
-
-      table_id_t parent_id = fts_table.parent_id;
+    /* Auxiliary tables acquire their parent's MDL before reopening the child.
+     */
+    if (table->is_fts_aux() || table->is_vector_sub_table) {
+      const table_id_t parent_id = table->parent_id;
 
       dd_table_close(table, thd, mdl, true);
 
@@ -5970,7 +6030,7 @@ bool dd_process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,
 
     if (*index == nullptr) {
       dd_table_close(table, thd, mdl, true);
-      if (table->is_fts_aux() && *parent) {
+      if ((table->is_fts_aux() || table->is_vector_sub_table) && *parent) {
         dd_table_close(*parent, thd, parent_mdl, true);
       }
       delete p;
@@ -7429,7 +7489,9 @@ std::optional<table_name_components> parse_tablespace_path(std::string path) {
   }
   const size_t second_last_slash =
       path.find_last_of(OS_PATH_SEPARATOR, last_slash - 1);
-  if (!second_last_slash || second_last_slash == std::string::npos) return {};
+  if (!second_last_slash || second_last_slash == std::string::npos) {
+    return {};
+  }
 
   // Extract directory
   table_info.directory = path.substr(0, second_last_slash);

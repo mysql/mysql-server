@@ -1,27 +1,27 @@
 # restart: --debug=+d,vector_mem_mgmt_test
-create vector index v1 on t1(j) distance_measure=cosine;
+create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
-create vector index v2 on t2(j) distance_measure=cosine;
+create vector index v2 on t2(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
 v2	INDEX_READY_TO_USE
-create vector index v3 on t3(j) distance_measure=cosine;
+create vector index v3 on t3(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
 v2	INDEX_READY_TO_USE
 v3	INDEX_READY_TO_USE
-create vector index v4 on t4(j) distance_measure=cosine;
+create vector index v4 on t4(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
 v2	INDEX_READY_TO_USE
 v3	INDEX_READY_TO_USE
 v4	INDEX_READY_TO_USE
-create vector index v5 on t5(j) distance_measure=cosine;
+create vector index v5 on t5(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
@@ -29,7 +29,7 @@ v2	INDEX_READY_TO_USE
 v3	INDEX_READY_TO_USE
 v4	INDEX_READY_TO_USE
 v5	INDEX_READY_TO_USE
-create vector index v6 on t6(j) distance_measure=cosine;
+create vector index v6 on t6(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_PENDING_LOAD
@@ -38,10 +38,10 @@ v3	INDEX_READY_TO_USE
 v4	INDEX_READY_TO_USE
 v5	INDEX_READY_TO_USE
 v6	INDEX_READY_TO_USE
-select i from t1 order by approx_distance(j, string_to_vector('[1,1]'), "distance_measure=cosine") limit 1;
+select i from t1 FORCE INDEX(v1) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1]'), 'COSINE') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 i
 x
-create vector index v7 on t7(j) distance_measure=cosine;
+create vector index v7 on t7(j) USING IVF_AUX_TABLE(distance=COSINE);
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
@@ -60,7 +60,7 @@ v2	INDEX_PENDING_LOAD
 v3	INDEX_PENDING_LOAD
 v4	INDEX_READY_TO_USE
 v7	INDEX_READY_TO_USE
-create vector index v5 on t5(j) distance_measure=cosine;;
+create vector index v5 on t5(j) USING IVF_AUX_TABLE(distance=COSINE);;
 select index_name, state from information_schema.innodb_vector_indexes;
 index_name	state
 v1	INDEX_READY_TO_USE
@@ -69,11 +69,11 @@ v3	INDEX_PENDING_LOAD
 v4	INDEX_READY_TO_USE
 v5	INDEX_PENDING_BUILD
 v7	INDEX_READY_TO_USE
-create vector index v6 on t6(j) distance_measure=cosine;;
-select i from t3 order by approx_distance(j, string_to_vector('[1,1]'), "distance_measure=cosine") limit 1;
+create vector index v6 on t6(j) USING IVF_AUX_TABLE(distance=COSINE);;
+select i from t3 FORCE INDEX(v3) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1]'), 'COSINE') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 i
 x
-select i from t4 order by approx_distance(j, string_to_vector('[1,1]'), "distance_measure=cosine") limit 1;
+select i from t4 FORCE INDEX(v4) WHERE j IS NOT NULL order by VECTOR_DISTANCE(j, string_to_vector('[1,1]'), 'COSINE') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 i
 x
 select index_name, state from information_schema.innodb_vector_indexes;

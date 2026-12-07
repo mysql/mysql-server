@@ -44,6 +44,7 @@
 #include "sql/join_optimizer/materialize_path_parameters.h"
 #include "sql/join_optimizer/relational_expression.h"
 #include "sql/join_optimizer/replace_item.h"
+#include "sql/join_optimizer/vector_index_access.h"
 #include "sql/join_optimizer/walk_access_paths.h"
 #include "sql/mem_root_array.h"
 #include "sql/sql_class.h"
@@ -960,7 +961,9 @@ bool FinalizePlanForQueryBlock(THD *thd, Query_block *query_block) {
   thd->lex->set_current_query_block(query_block);
 
   // We might have stacked multiple FILTERs on top of each other.
-  // Combine these into a single FILTER:
+  // Combine these into a single FILTER, and derive ANN's post-filter hint from
+  // the selected plan rather than the presence of syntactic WHERE/ORDER BY
+  // clauses.
   WalkAccessPaths(
       root_path, join, WalkAccessPathPolicy::ENTIRE_QUERY_BLOCK,
       [](AccessPath *path, const JOIN *) {
@@ -977,6 +980,14 @@ bool FinalizePlanForQueryBlock(THD *thd, Query_block *query_block) {
             condition->apply_is_true();
             path->filter().condition = condition;
             path->filter().child = child->filter().child;
+          }
+        }
+        if (path->type == AccessPath::LIMIT_OFFSET) {
+          auto *child = path->limit_offset().child;
+          if (auto *scan = FindAnnSurvivorScan(child); scan != nullptr) {
+            // A direct scan has no SQL post-filter. Every operator permitted
+            // between it and this LIMIT is a FILTER or outer nested-loop join.
+            scan->index_distance_scan().vector_post_filtering = scan != child;
           }
         }
         return false;

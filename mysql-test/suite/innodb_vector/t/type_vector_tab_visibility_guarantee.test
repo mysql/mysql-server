@@ -1,0 +1,30 @@
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET SESSION cte_max_recursion_depth=2100;
+CREATE TABLE t1(id INT PRIMARY KEY,v VECTOR(3) NOT NULL) ENGINE=InnoDB;
+INSERT INTO t1
+  WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+  SELECT i,TO_VECTOR('[1,0,0]') FROM seq;
+CREATE VECTOR INDEX vi ON t1(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1,encoding=sq8);
+SET vector_search_probes=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t1 FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= Conservative proposal test must use IVF_AUX_TABLE
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+# Changing the first byte of the INT reference makes it absent. The common
+# clustered lookup rejects absent proposals from TAB as from every backend.
+SET DEBUG='+d,vector_scan_next_pk';
+SELECT COUNT(*) AS absent_proposals FROM
+  (SELECT id FROM t1 FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS candidates;
+SET DEBUG='-d,vector_scan_next_pk';
+SELECT COUNT(*) AS visible_rows FROM
+  (SELECT id FROM t1 FORCE INDEX(vi)
+   ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS candidates;
+DROP TABLE t1;
+--enable_query_log

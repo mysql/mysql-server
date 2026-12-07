@@ -1,74 +1,165 @@
 # Copyright 2026 Google LLC
+# Common ALTER integration: retain unsupported rebuild/instant checks, while
+# allowing independent ordinary-index changes through the shared DDL pipeline.
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET @saved_debug=@@session.debug;
+SET SESSION debug='+d,skip_dd_table_access_check';
+SET @saved_optimizer_switch=@@session.optimizer_switch;
+CREATE TABLE t1(i INT PRIMARY KEY, j VECTOR(3));
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+  (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+  SELECT i, STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+--let $ddl_distance=1
+--let $ddl_lists=10
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10);
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+DROP INDEX t1_j ON t1;
 
-# Test vector index DDL cannot be specified with any other DDL operations
-# This covers some basic DDLs. We should eventually cover all ALTER flavours
-# as listed here: https://dev.mysql.com/doc/refman/8.0/en/alter-table.html
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), DROP PRIMARY KEY;
 
-call mtr.add_suppression("Only one vector index allowed in DDL");
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ENGINE=InnoDB;
 
-# Initial data
---let $table_name=t1
---source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD COLUMN k INT;
 
-# Show that we can create vector index
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared;
-drop index vec_index on t1;
+--error ER_ALTER_OPERATION_NOT_SUPPORTED
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD COLUMN k INT DEFAULT 0, ALGORITHM=INSTANT;
 
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD COLUMN k INT DEFAULT 0, ALGORITHM=INPLACE;
 
-# drop PK
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, drop primary key;
+ALTER TABLE t1 ADD COLUMN k INT;
 
-# rebuild
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, engine = InnoDB;
+# The common INPLACE path supports a virtual-column addition without rebuild.
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD COLUMN m INT GENERATED ALWAYS AS (k+1);
+# Virtual-column ALTER discards the base table's dictionary cache entry.
+# Exercise the reopened index before asserting its lazily loaded READY state.
+--let $assert_text=Virtual column and vector index coexist after mixed ALTER
+let $assert_cond= [SELECT COUNT(*) FROM t1 WHERE m IS NULL] = 1000;
+--source include/assert.inc
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t1 FORCE INDEX(t1_j)
+ WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text=Mixed virtual-column ALTER retains ANN access
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+--let $assert_text=Mixed virtual-column ALTER populated the auxiliary index
+SELECT MIN(i) INTO @nearest_id FROM (SELECT i FROM t1 FORCE INDEX(t1_j) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS nearest;
+let $assert_cond= [SELECT @nearest_id] = 1;
+--source include/assert.inc
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+DROP INDEX t1_j ON t1;
+CREATE VECTOR INDEX t1_j ON t1(j) USING IVF_AUX_TABLE(lists=10);
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Backfill also tolerates an already existing virtual column
+let $assert_cond= [SELECT COUNT(*) FROM t1 WHERE m IS NULL] = 1000;
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+ALTER TABLE t1 DROP COLUMN m;
 
-# add column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add column k int;
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD COLUMN m INT GENERATED ALWAYS AS (k+1) STORED;
 
---error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add column k int default 0, algorithm=instant;
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), MODIFY COLUMN k BIGINT DEFAULT 0;
 
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add column k int default 0, algorithm=inplace;
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), DROP COLUMN k;
 
-alter table t1 add column k int;
+--error ER_ALTER_OPERATION_NOT_SUPPORTED
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), DROP COLUMN k, ALGORITHM=INSTANT;
 
-# generated columns
---error ER_VECTOR_INDEX_DURING_CREATE_TABLE
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add column m int generated always as (k + 1);
+--error ER_ALTER_OPERATION_NOT_SUPPORTED
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD INDEX idx_k(k), ALGORITHM=INSTANT;
 
---error ER_VECTOR_INDEX_DURING_CREATE_TABLE
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add column m int generated always as (k + 1) stored;
+--error ER_ALTER_OPERATION_NOT_SUPPORTED
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), LOCK=NONE;
 
-# modify column
---error ER_VECTOR_INDEX_DURING_CREATE_TABLE
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, modify column k bigint default 0;
+--let $assert_text=Rejected mixed ALTERs preserve schema and base rows
+SELECT COUNT(*),SUM(i) INTO @row_count,@id_sum FROM t1;
+let $assert_cond= [SELECT @row_count] = 1000 AND [SELECT @id_sum] = 500500;
+--source include/assert.inc
+--let $assert_text=Rejected mixed ALTERs publish no vector index
+let $assert_cond= [SELECT COUNT(*) FROM mysql.indexes WHERE name="t1_j"] = 0;
+--source include/assert.inc
 
-# drop column
---error ER_VECTOR_INDEX_FEATURE_UNSUPPORTED
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, drop column k;
+# Independent ordinary-index creation can share a locked DDL statement.
+--let $index_name=t1_j
+--let $_vector_parent_id= `SELECT table_id FROM information_schema.innodb_tables WHERE name='test/t1'`
+--let $_table_id_in_hex_= `SELECT LPAD(HEX($_vector_parent_id),16,'0')`
+CALL mtr.add_suppression('Failed to persist vector index');
+CALL mtr.add_suppression('Failed to persist partitioner to sub_table');
+SET SESSION debug='+d,vector_index_persist_err';
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10), ADD INDEX idx_k(k);
+SET SESSION debug='-d,vector_index_persist_err';
+--source suite/vector_index/include/assert_no_vector_index.inc
+--let $assert_text=Auxiliary build failure rolls back the already built ordinary index
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema="test" AND table_name="t1" AND index_name="idx_k"] = 0;
+--source include/assert.inc
+--let $assert_text=Failed mixed build preserves all base rows
+SELECT COUNT(*),SUM(i) INTO @row_count,@id_sum FROM t1;
+let $assert_cond= [SELECT @row_count] = 1000 AND [SELECT @id_sum] = 500500;
+--source include/assert.inc
 
---error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, drop column k, algorithm=instant;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), ADD INDEX idx_k(k);
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary secondary index is populated alongside IVF_AUX_TABLE
+let $assert_cond= [SELECT COUNT(*) FROM t1 FORCE INDEX(idx_k)] = 1000;
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
 
-# add index
---error ER_VECTOR_INDEX_INCOMPATIBLE_CREATE_DDL
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add index idx_k(k);
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), DROP INDEX idx_k;
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary index drop and vector creation both commit
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema="test" AND table_name="t1" AND index_name="idx_k"] = 0;
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+ALTER TABLE t1 ADD INDEX idx_k(k);
 
---error ER_ALTER_OPERATION_NOT_SUPPORTED_REASON
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, add index idx_k(k), algorithm=instant;
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(encoding=SQ8,distance=EUCLIDEAN,lists=10), DROP INDEX idx_k, ALGORITHM=INPLACE;
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+--let $assert_text=Ordinary index drop and vector creation both commit
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema="test" AND table_name="t1" AND index_name="idx_k"] = 0;
+--source include/assert.inc
+DROP INDEX t1_j ON t1;
+ALTER TABLE t1 ADD INDEX idx_k(k);
 
-alter table t1 add index idx_k(k);
-
-# drop index
---error ER_VECTOR_INDEX_INCOMPATIBLE_CREATE_DDL
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, drop index idx_k;
-
---error ER_VECTOR_INDEX_INCOMPATIBLE_CREATE_DDL
-alter table t1 add vector index vec_index(J) using tree quantizer=sq8 distance_measure=l2_squared, drop index idx_k, algorithm=inplace;
-
-# Clean up
-drop table t1;
+# Rebuild restrictions are backend-specific and use the post-ALTER definition.
+ALTER TABLE t1 ADD VECTOR INDEX t1_j(j) USING IVF_AUX_TABLE(lists=10);
+--error ER_NOT_SUPPORTED_YET
+ALTER TABLE t1 ENGINE=InnoDB;
+--source suite/vector_index/include/assert_tab_ddl_metadata.inc
+ALTER TABLE t1 DROP INDEX t1_j, FORCE, ALGORITHM=INPLACE;
+--let $assert_text=Dropping the vector index permits an ordinary rebuild
+--let $vector_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND table_name='t1' AND index_type='VECTOR'`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+--let $assert_text=The rebuild preserves all base rows
+--let $assert_cond= [SELECT COUNT(*)=1000 AND SUM(i)=500500 FROM t1] = 1
+--source include/assert.inc
+# Auxiliary backfill does not rebuild an existing base-table FTS index either.
+CREATE TABLE t_fts(i INT PRIMARY KEY, j VECTOR(3), body TEXT, FULLTEXT KEY ft(body));
+INSERT INTO t_fts SELECT i,j,'vectorsearch' FROM t1;
+CREATE VECTOR INDEX t_fts_j ON t_fts(j) USING IVF_AUX_TABLE(lists=10);
+--let $assert_text=Auxiliary backfill preserves the existing FTS index
+let $assert_cond= [SELECT COUNT(*) FROM t_fts WHERE MATCH(body) AGAINST("vectorsearch")] = 1000;
+--source include/assert.inc
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM t_fts FORCE INDEX(t_fts_j)
+ WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text=ANN and FTS indexes coexist
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+--let $assert_text=Auxiliary backfill populated the index on a table with FTS
+SELECT MIN(i) INTO @nearest_id FROM (SELECT i FROM t_fts FORCE INDEX(t_fts_j) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j,STRING_TO_VECTOR('[1,2,3]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS nearest;
+let $assert_cond= [SELECT @nearest_id] = 1;
+--source include/assert.inc
+DROP TABLE t_fts;
+SET SESSION optimizer_switch=@saved_optimizer_switch;
+DROP TABLE t1;
+SET SESSION debug=@saved_debug;
+--enable_result_log
+--enable_query_log
+--echo # Mixed ALTER rejection and independent index operations verified

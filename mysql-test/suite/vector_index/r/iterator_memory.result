@@ -1,0 +1,127 @@
+SET @ann_memory_event='memory/innodb/vector_own_keys';
+SELECT ENABLED INTO @ann_memory_enabled FROM performance_schema.setup_instruments
+WHERE NAME=@ann_memory_event;
+include/assert.inc [The ANN accepted-key memory instrument is registered]
+UPDATE performance_schema.setup_instruments SET ENABLED='YES'
+ WHERE NAME=@ann_memory_event;
+SELECT THREAD_ID INTO @ann_memory_thread FROM performance_schema.threads
+WHERE PROCESSLIST_ID=CONNECTION_ID();
+CREATE TABLE ann_memory(id INT NOT NULL,
+pk VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+v VECTOR(3) NOT NULL, touched INT NOT NULL DEFAULT 0, PRIMARY KEY(id,pk));
+INSERT INTO ann_memory(id,pk,v) WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,REPEAT(CHAR(65+MOD(i,26)),512),TO_VECTOR(CONCAT('[',i,',0,0]')) FROM n;
+CREATE VECTOR INDEX vi ON ann_memory(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=1);
+SET vector_search_probes=1,
+vector_search_max_neighbors=1000,vector_search_max_expansion_postings=1000000,
+vector_search_parallel=OFF;
+SET @q=TO_VECTOR('[0,0,0]');
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM ann_memory FORCE INDEX(vi)
+WHERE MOD(id,100)=0 ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+include/assert.inc [The memory check exercises an ANN scan with a selective SQL filter]
+DELETE FROM ann_memory;
+COMMIT;
+SELECT @@session.transaction_isolation INTO @ann_memory_saved_isolation;
+SET SESSION transaction_isolation='REPEATABLE-READ';
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+INSERT INTO ann_memory(id,pk,v) WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,REPEAT(CHAR(65+MOD(i,26)),512),TO_VECTOR(CONCAT('[',i,',0,0]')) FROM n;
+COMMIT;
+SELECT COALESCE(SUM(COUNT_ALLOC),0),
+COALESCE(SUM(SUM_NUMBER_OF_BYTES_ALLOC),0)
+INTO @ann_memory_empty_alloc_before,@ann_memory_empty_bytes_before
+FROM performance_schema.memory_summary_by_thread_by_event_name
+WHERE THREAD_ID=@ann_memory_thread AND EVENT_NAME=@ann_memory_event;
+SELECT COUNT(*) INTO @ann_memory_hits FROM
+(SELECT id FROM ann_memory FORCE INDEX(vi) WHERE MOD(id,100)=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT COALESCE(SUM(COUNT_ALLOC),0),
+COALESCE(SUM(SUM_NUMBER_OF_BYTES_ALLOC),0)
+INTO @ann_memory_empty_alloc_after,@ann_memory_empty_bytes_after
+FROM performance_schema.memory_summary_by_thread_by_event_name
+WHERE THREAD_ID=@ann_memory_thread AND EVENT_NAME=@ann_memory_event;
+SET @ann_memory_empty_alloc_delta=@ann_memory_empty_alloc_after-@ann_memory_empty_alloc_before,
+@ann_memory_empty_bytes_delta=@ann_memory_empty_bytes_after-@ann_memory_empty_bytes_before;
+include/assert.inc [The old empty snapshot returns no ANN rows]
+COMMIT;
+SET SESSION transaction_isolation=@ann_memory_saved_isolation;
+SELECT COALESCE(SUM(COUNT_ALLOC),0),
+COALESCE(SUM(SUM_NUMBER_OF_BYTES_ALLOC),0),
+COALESCE(SUM(CURRENT_NUMBER_OF_BYTES_USED),0),
+COALESCE(SUM(COUNT_ALLOC-COUNT_FREE),0)
+INTO @ann_memory_visible_alloc_before,@ann_memory_visible_bytes_before,
+@ann_memory_base_current,@ann_memory_base_outstanding
+FROM performance_schema.memory_summary_by_thread_by_event_name
+WHERE THREAD_ID=@ann_memory_thread AND EVENT_NAME=@ann_memory_event;
+SELECT COUNT(*) INTO @ann_memory_hits FROM
+(SELECT id FROM ann_memory FORCE INDEX(vi) WHERE MOD(id,100)=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+SELECT COALESCE(SUM(COUNT_ALLOC),0),
+COALESCE(SUM(SUM_NUMBER_OF_BYTES_ALLOC),0),
+COALESCE(SUM(CURRENT_NUMBER_OF_BYTES_USED),0),
+COALESCE(SUM(COUNT_ALLOC-COUNT_FREE),0)
+INTO @ann_memory_visible_alloc_after,@ann_memory_visible_bytes_after,
+@ann_memory_after_current,@ann_memory_after_outstanding
+FROM performance_schema.memory_summary_by_thread_by_event_name
+WHERE THREAD_ID=@ann_memory_thread AND EVENT_NAME=@ann_memory_event;
+SET @ann_memory_visible_alloc_delta=@ann_memory_visible_alloc_after-@ann_memory_visible_alloc_before,
+@ann_memory_visible_bytes_delta=@ann_memory_visible_bytes_after-@ann_memory_visible_bytes_before;
+include/assert.inc [All ten filtered snapshot survivors are returned]
+include/assert.inc [Committed snapshot candidates allocate no own-key storage beyond empty-set scan overhead]
+SELECT COALESCE(SUM(CURRENT_NUMBER_OF_BYTES_USED),0),
+COALESCE(SUM(COUNT_ALLOC-COUNT_FREE),0)
+INTO @ann_memory_base_current,@ann_memory_base_outstanding
+FROM performance_schema.memory_summary_by_thread_by_event_name
+WHERE THREAD_ID=@ann_memory_thread AND EVENT_NAME=@ann_memory_event;
+START TRANSACTION;
+UPDATE ann_memory SET touched=1;
+SET vector_search_max_neighbors=10;
+SELECT COUNT(*) INTO @ann_memory_hits FROM
+(SELECT id FROM ann_memory FORCE INDEX(vi) WHERE touched=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits;
+include/assert.inc [Rejected own-written candidates still count toward the memory bound]
+SELECT COUNT(*) INTO @ann_memory_hits FROM
+(SELECT id FROM ann_memory FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits;
+include/assert.inc [The own-key bound applies even when SQL LIMIT and undo count are larger]
+SELECT COALESCE(SUM(CURRENT_NUMBER_OF_BYTES_USED),0),
+COALESCE(SUM(COUNT_ALLOC-COUNT_FREE),0),
+COALESCE(MAX(HIGH_NUMBER_OF_BYTES_USED),0)
+INTO @ann_memory_after_current,@ann_memory_after_outstanding,
+@ann_memory_high_bytes
+FROM performance_schema.memory_summary_by_thread_by_event_name
+WHERE THREAD_ID=@ann_memory_thread AND EVENT_NAME=@ann_memory_event;
+include/assert.inc [PK bytes and container storage are instrumented, bounded, and released]
+ROLLBACK;
+DROP INDEX vi ON ann_memory;
+DELETE FROM ann_memory;
+INSERT INTO ann_memory(id,pk,v) VALUES
+(1,REPEAT('a',512),TO_VECTOR('[0,0,0]')),
+(335,REPEAT('b',512),TO_VECTOR('[100,0,0]')),
+(668,REPEAT('c',512),TO_VECTOR('[200,0,0]'));
+INSERT INTO ann_memory(id,pk,v) WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i,REPEAT(CHAR(65+MOD(i,26)),512),
+TO_VECTOR(CONCAT('[',i/5,',0,0]'))
+FROM n WHERE i NOT IN (1,335,668);
+CREATE VECTOR INDEX vi ON ann_memory(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=3,encoding=sq8);
+UPDATE ann_memory SET v=TO_VECTOR(CONCAT('[',
+IF(id<=10,0,IF(id BETWEEN 335 AND 344,100,200)),',0,0]'));
+START TRANSACTION;
+UPDATE ann_memory SET touched=1 WHERE id<=10 OR id BETWEEN 335 AND 344;
+SELECT COUNT(*),COUNT(DISTINCT id),SUM(touched=1) INTO @ann_memory_hits,@unique_hits,@own_hits FROM
+(SELECT id,touched FROM ann_memory FORCE INDEX(vi)
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits;
+include/assert.inc [Ten own-written and ten snapshot candidates survive across groups]
+SELECT COUNT(*) INTO @ann_memory_hits FROM
+(SELECT id FROM ann_memory FORCE INDEX(vi) WHERE touched=0
+ORDER BY VECTOR_DISTANCE(v,@q,EUCLIDEAN) FETCH APPROXIMATE FIRST 1000 ROWS ONLY) hits;
+include/assert.inc [Snapshot rows pass after SQL-rejected own rows saturate admission]
+ROLLBACK;
+SET vector_search_max_neighbors=1000;
+DROP TABLE ann_memory;
+UPDATE performance_schema.setup_instruments SET ENABLED=@ann_memory_enabled
+WHERE NAME=@ann_memory_event;
+# ANN own-key memory is accounted, bounded and released

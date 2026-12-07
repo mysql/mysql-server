@@ -38,6 +38,11 @@ EXPLAIN
 
 Warnings:
 Note	1003	/* select#1 */ select st_distance(`test`.`cafe`.`location`,point(0,0)) AS `d` from `test`.`cafe` order by `d`
+SELECT id FROM cafe ORDER BY ST_Distance(location, POINT(0,0)) LIMIT 3;
+id
+14
+13
+12
 SET debug = '+d,handlerton_supports_distance_scan';
 SELECT ST_Distance(location, ST_GEOMFROMTEXT('Point(0 0)', 4326)) as d FROM cafe ORDER BY d ASC;
 d

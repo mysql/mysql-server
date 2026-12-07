@@ -1,0 +1,154 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_debug.inc
+--source include/not_valgrind.inc
+--source include/not_crashrep.inc
+--source suite/vector_index/include/multi_tab_seed.inc
+--source suite/vector_index/include/multi_tab_check_procedure.inc
+--let $multi_parent_id= `SELECT table_id FROM information_schema.innodb_tables WHERE name='test/multi_tab'`
+--source suite/vector_index/include/multi_tab_snapshot_aux.inc
+--disable_query_log
+--eval CREATE TABLE sibling_ids AS SELECT id,sub_table_id FROM information_schema.innodb_all_vector_indexes WHERE table_id=$multi_parent_id;
+--enable_query_log
+SET SESSION debug='+d,vector_tab_before_prepare_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_tab_before_prepare_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_tab_before_prepare_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_tab_after_auxiliary_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_tab_after_auxiliary_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_tab_after_auxiliary_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_tab_prepare_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_tab_prepare_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_tab_prepare_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_index_cfg_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_index_cfg_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_index_cfg_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_index_scan_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_index_scan_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_index_scan_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_index_train_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_index_train_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_index_train_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_index_persist_crash';
+--source include/expect_crash.inc
+--error 2013
+CREATE VECTOR INDEX interrupted ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+--source include/start_mysqld.inc
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_expansion_postings=0;
+--let $assert_text= vector_index_persist_crash recovery preserves all existing sibling identities
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN sibling_ids s USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+--let $assert_text= vector_index_persist_crash recovery removes the interrupted index definition
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name='interrupted'] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab,sibling_ids;
+--enable_query_log

@@ -368,6 +368,35 @@ TEST(SdiTest, Index_element) { simple_test<dd::Index_element>(); }
 
 TEST(SdiTest, Index) { simple_test<dd::Index>(); }
 
+TEST(SdiTest, VectorIndexAlgorithms) {
+  for (const auto algorithm : {dd::Index::IA_IVF_AUX_TABLE}) {
+    std::unique_ptr<dd::Index> index(dd::create_object<dd::Index>());
+    mock_dd_obj(index.get());
+    index->set_type(dd::Index::IT_VECTOR);
+    index->set_algorithm(algorithm);
+    index->options().set("distance", dd::String_type("EUCLIDEAN"));
+    index->options().set("lists", uint64_t{5000});
+    index->options().set("encoding", dd::String_type("SQ8"));
+    // Option names belong to the common schema, even for vector indexes.
+    EXPECT_FALSE(index->options().valid_key("future_backend_option"));
+    const auto serialized = serialize_drv(index.get());
+    std::unique_ptr<dd::Index> restored(deserialize_drv<dd::Index>(serialized));
+    EXPECT_EQ(restored->type(), dd::Index::IT_VECTOR);
+    EXPECT_EQ(restored->algorithm(), algorithm);
+    EXPECT_FALSE(restored->options().valid_key("future_backend_option"));
+    dd::String_type distance, encoding;
+    uint64_t lists = 0;
+    ASSERT_FALSE(restored->options().get("distance", &distance));
+    ASSERT_FALSE(restored->options().get("lists", &lists));
+    ASSERT_FALSE(restored->options().get("encoding", &encoding));
+    EXPECT_EQ(distance, "EUCLIDEAN");
+    EXPECT_FALSE(restored->options().exists("metric"));
+    EXPECT_EQ(lists, 5000U);
+    EXPECT_EQ(encoding, "SQ8");
+    EXPECT_EQ(serialize_drv(restored.get()), serialized);
+  }
+}
+
 TEST(SdiTest, Foreign_key_element) { simple_test<dd::Foreign_key_element>(); }
 
 TEST(SdiTest, Foreign_key) { simple_test<dd::Foreign_key>(); }

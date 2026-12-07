@@ -8,6 +8,7 @@ if (!$require_case_insensitive_file_system)
 
 #Don't run this test when thread_pool active
 --source include/not_threadpool.inc
+--source include/assert_ivf_aux_table_metadata.inc
 
 # Save the initial number of concurrent sessions
 --source include/count_sessions.inc
@@ -563,8 +564,17 @@ create user mysqltest_4@localhost;
 grant select on test.* to mysqltest_4@localhost;
 connect (user10261,localhost,mysqltest_4,,);
 connection user10261;
+# Optional metadata must remain visible to this user when IVF_AUX_TABLE is built.
+--let $_ivf_metadata_saved_silent=$include_silent
+--let $include_silent=1
+--let $assert_text=Restricted user sees IVF_AUX_TABLE table-name metadata with SELECT privilege
+--let $assert_cond=`SELECT COUNT(*)=$ivf_aux_table_metadata_available FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='information_schema' AND TABLE_NAME='INNODB_VECTOR_INDEXES' AND COLUMN_NAME='TABLE_NAME' AND PRIVILEGES='select'`
+--source include/assert.inc
+--let $include_silent=$_ivf_metadata_saved_silent
 SELECT TABLE_NAME, COLUMN_NAME, PRIVILEGES FROM INFORMATION_SCHEMA.COLUMNS
-where COLUMN_NAME='TABLE_NAME' ORDER BY TABLE_NAME COLLATE utf8mb3_GENERAL_CI;
+where COLUMN_NAME='TABLE_NAME'
+AND NOT (TABLE_SCHEMA='information_schema' AND TABLE_NAME='INNODB_VECTOR_INDEXES')
+ORDER BY TABLE_NAME COLLATE utf8mb3_GENERAL_CI;
 connection default;
 disconnect user10261;
 delete from mysql.user where user='mysqltest_4';

@@ -1,0 +1,145 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_innodb_16k.inc
+SET SESSION cte_max_recursion_depth=2100,group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_neighbors=5000,
+ vector_search_max_expansion_postings=0;
+# max_dimensions=16383 in vector-common/vector_constants.h;12288 is legal.
+# Base floats:49152 bytes; SQ8 COSINE:12288 bytes; SQ8 EUCLIDEAN:12292 bytes.
+# BOTH base and quantized auxiliary payload exceed half a16KiB page. This
+# triggers the external-content branch in build_clust_index_tuple and hence
+# dtuple_copy_blobs requantization, unlike3072D whose SQ8 payload stays inline.
+CREATE TABLE multi_blob(id INT PRIMARY KEY,g INT,v VECTOR(12288),w VECTOR(5)) ROW_FORMAT=DYNAMIC;
+SET @large_a=TO_VECTOR(CONCAT('[',REPEAT('100,0,',6143),'100,0]')),
+    @large_b=TO_VECTOR(CONCAT('[',REPEAT('1,1,',6143),'1,1]'));
+INSERT INTO multi_blob
+WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<2048)
+SELECT i,IF(i<=1024,1,2),IF(i<=1024,@large_a,@large_b),
+ IF(i<=1024,TO_VECTOR('[1,1,0,0,0]'),TO_VECTOR('[100,0,0,0,0]')) FROM seq;
+# Two distinct geometries require two centroids, not more than distinct points.
+# Multi-add also checks that builders in one ALTER do not share the wrong model.
+ALTER TABLE multi_blob ADD VECTOR INDEX blob_l2(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2),
+ ADD VECTOR INDEX blob_cos(v) USING IVF_AUX_TABLE(distance=COSINE,lists=2),
+ ADD VECTOR INDEX small_l2(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=2);
+delimiter |;
+CREATE PROCEDURE check_multi_blob()
+BEGIN
+  SET @qblob=TO_VECTOR(CONCAT('[',REPEAT('1,0,',6143),'1,0]'));
+  SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='blob_l2';
+  SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @n,@ids FROM
+   (SELECT id FROM multi_blob FORCE INDEX(blob_l2) WHERE v IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(v,@qblob,EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+  SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+   FROM multi_blob FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+  SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='blob_l2';
+  IF @n<>@expected_n OR NOT(@ids <=> @expected_ids) OR @after_queries<=@before_queries THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='blob_l2 membership or ANN-path mismatch';
+  END IF;
+  SELECT 'blob_l2' AS index_name,@n AS candidate_count,@expected_n AS reference_count,
+         (@ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+  SET @before_queries=@after_queries;
+  SELECT COUNT(*),SUM(g=2) INTO @n,@correct FROM
+   (SELECT id,g FROM multi_blob FORCE INDEX(blob_l2) WHERE v IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(v,@qblob,EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+  SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='blob_l2';
+  IF @n<>10 OR @correct<>10 OR @after_queries<=@before_queries THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='blob_l2 geometric winner or ANN-path mismatch';
+  END IF;
+  SELECT 'blob_l2' AS index_name,@n AS geometric_candidate_count,@correct AS expected_group_matches,
+         (@after_queries>@before_queries) AS query_executed;
+  SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='blob_cos';
+  SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @n,@ids FROM
+   (SELECT id FROM multi_blob FORCE INDEX(blob_cos) WHERE v IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(v,@qblob,COSINE) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+  SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+   FROM multi_blob FORCE INDEX(PRIMARY) WHERE v IS NOT NULL;
+  SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='blob_cos';
+  IF @n<>@expected_n OR NOT(@ids <=> @expected_ids) OR @after_queries<=@before_queries THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='blob_cos membership or ANN-path mismatch';
+  END IF;
+  SELECT 'blob_cos' AS index_name,@n AS candidate_count,@expected_n AS reference_count,
+         (@ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+  SET @before_queries=@after_queries;
+  SELECT COUNT(*),SUM(g=1) INTO @n,@correct FROM
+   (SELECT id,g FROM multi_blob FORCE INDEX(blob_cos) WHERE v IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(v,@qblob,COSINE) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+  SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='blob_cos';
+  IF @n<>10 OR @correct<>10 OR @after_queries<=@before_queries THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='blob_cos geometric winner or ANN-path mismatch';
+  END IF;
+  SELECT 'blob_cos' AS index_name,@n AS geometric_candidate_count,@correct AS expected_group_matches,
+         (@after_queries>@before_queries) AS query_executed;
+  SELECT COALESCE(MAX(queries),0) INTO @before_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='small_l2';
+  SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @n,@ids FROM
+   (SELECT id FROM multi_blob FORCE INDEX(small_l2) WHERE w IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,0,0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 5000 ROWS ONLY) candidates;
+  SELECT COUNT(*),GROUP_CONCAT(id ORDER BY id) INTO @expected_n,@expected_ids
+   FROM multi_blob FORCE INDEX(PRIMARY) WHERE w IS NOT NULL;
+  SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='small_l2';
+  IF @n<>@expected_n OR NOT(@ids <=> @expected_ids) OR @after_queries<=@before_queries THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='small_l2 membership or ANN-path mismatch';
+  END IF;
+  SELECT 'small_l2' AS index_name,@n AS candidate_count,@expected_n AS reference_count,
+         (@ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+  SET @before_queries=@after_queries;
+  SELECT COUNT(*),SUM(g=1) INTO @n,@correct FROM
+   (SELECT id,g FROM multi_blob FORCE INDEX(small_l2) WHERE w IS NOT NULL
+    ORDER BY VECTOR_DISTANCE(w,TO_VECTOR('[1,0,0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 10 ROWS ONLY) candidates;
+  SELECT COALESCE(MAX(queries),0) INTO @after_queries FROM information_schema.innodb_vector_indexes
+   WHERE table_name='test.multi_blob' AND index_name='small_l2';
+  IF @n<>10 OR @correct<>10 OR @after_queries<=@before_queries THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='small_l2 geometric winner or ANN-path mismatch';
+  END IF;
+  SELECT 'small_l2' AS index_name,@n AS geometric_candidate_count,@correct AS expected_group_matches,
+         (@after_queries>@before_queries) AS query_executed;
+END|
+delimiter ;|
+CALL check_multi_blob();
+--let $assert_text= COSINE backfill does not change base vector floats
+SELECT COUNT(*), SUM(g=1), SUM(g=2), SUM(CAST(v AS BINARY)=CAST(IF(g=1,@large_a,@large_b) AS BINARY)) FROM multi_blob
+INTO @assert_count_1,@assert_count_2,@assert_count_3,@assert_count_4;
+let $assert_cond=
+  [SELECT @assert_count_1] = 2048 AND
+  [SELECT @assert_count_2] = 1024 AND
+  [SELECT @assert_count_3] = 1024 AND
+  [SELECT @assert_count_4] = 2048;
+--source include/assert.inc
+START TRANSACTION;
+UPDATE multi_blob SET v=TO_VECTOR(CONCAT('[',REPEAT('-1,',12287),'-1]')) WHERE id=1;
+UPDATE multi_blob SET id=3000 WHERE id=2;
+DELETE FROM multi_blob WHERE id=3;
+UPDATE multi_blob SET v=NULL WHERE id=4;
+UPDATE multi_blob SET w=NULL WHERE id=5;
+CALL check_multi_blob();
+SAVEPOINT s;
+INSERT INTO multi_blob VALUES(4000,2,@large_b,TO_VECTOR('[100,0,0,0,0]'));
+CALL check_multi_blob();
+ROLLBACK TO SAVEPOINT s;
+CALL check_multi_blob();
+ROLLBACK;
+CALL check_multi_blob();
+--let $assert_text= External-vector undo preserves original bytes
+SELECT COUNT(*), SUM(g=1), SUM(g=2), SUM(CAST(v AS BINARY)=CAST(IF(g=1,@large_a,@large_b) AS BINARY)) FROM multi_blob
+INTO @assert_count_1,@assert_count_2,@assert_count_3,@assert_count_4;
+let $assert_cond=
+  [SELECT @assert_count_1] = 2048 AND
+  [SELECT @assert_count_2] = 1024 AND
+  [SELECT @assert_count_3] = 1024 AND
+  [SELECT @assert_count_4] = 2048;
+--source include/assert.inc
+CHECK TABLE multi_blob;
+--source include/restart_mysqld.inc
+SET SESSION group_concat_max_len=65535;
+SET vector_search_probes=128,vector_search_max_neighbors=5000,
+ vector_search_max_expansion_postings=0;
+CALL check_multi_blob();
+DROP PROCEDURE check_multi_blob;
+DROP TABLE multi_blob;
+--enable_query_log

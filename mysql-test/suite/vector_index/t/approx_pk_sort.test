@@ -1,73 +1,380 @@
 # Copyright 2026 Google LLC
-
---source include/elide_costs.inc
---source include/have_debug.inc
-use test;
-
---let $table_name=t1
---let $dimensions=3
---let $rows=1000
---let $deterministic=1
---let $vector_data_table= $table_name
---source include/vector_data_generate.inc
---exec $MYSQL test < "$vector_data_file" 2>&1
---remove_file $vector_data_file
---echo Initial Data inserted
-
---echo # create vector index with generated PK
-create vector index vec_index on t1(j) distance_measure=l2_squared;
-
---echo # verify PK order is honored with APPROX
-select i, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t1 order by i LIMIT 12;
-select i, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t1 order by i DESC LIMIT 12;
-
---echo # verify without ANN, query still uses index-based order
---replace_regex $elide_costs_and_rows
-explain format=tree select i from t1 order by i;
-
---echo # verify PK order is honored with function of PK in order by
-select i, 3*(i-55), APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t1 order by 3*(i-55) LIMIT 12;
-
---echo # verify PK order is honored with APPROX & PK in order by
-select i, vector_to_string(j) FROM t1 order by i, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') LIMIT 12;
-
---echo # verify same behavior with PK in non-first position & non-ascending order
-
-create table t2 (i int, i2 int primary key, j vector(3) using varbinary, index (i));
-insert into t2 select i, -1*i, j from t1;
-create vector index vec_index on t2(j) distance_measure=l2_squared;
-
---echo # order by secondary index
-select i, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by i LIMIT 12;
-
---echo # order by PK not first in table definition
-select i2, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by i2 LIMIT 12;
-
---echo # order by function of PK not first in table definition
-select i2, 3*(i2-55), APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by 3*(i2-55) LIMIT 12;
-
---echo # order by APPROX & PK not first in table definition
-select i, i2, vector_to_string(j) FROM t2 order by i2, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') LIMIT 12;
-
-create table t3 (i int, i2 int, j vector(3) using varbinary, primary key (i, i2));
-
---echo # order by part of the composite PK
-select i, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by i LIMIT 12;
-
---echo # order by other part of the composite PK
-select i2, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by i2 LIMIT 12;
-
---echo # order by the composite PK
-select i, i2, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by i, i2 LIMIT 12;
-
---echo # order by function of the composite PK
-select i2, (3*i - i2*0.5), APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') FROM t2 order by (3*i - i2*0.5) LIMIT 12;
-
---echo # order by the composite PK & APPROX
-select i, i2, vector_to_string(j) FROM t2 order by i, i2, APPROX_DISTANCE(j, string_to_vector('[60, 59, 58]'), 'distance_measure=l2_squared') LIMIT 12;
-
---echo # cleanup
-drop index vec_index on t1;
-DROP TABLE t1;
-DROP TABLE t2;
-DROP TABLE t3;
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[60,59,58]');
+CREATE TABLE t1(i INT PRIMARY KEY,j VECTOR(3) NOT NULL);
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')) FROM n;
+CREATE VECTOR INDEX vi1 ON t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE TABLE t2(i INT,i2 INT PRIMARY KEY,j VECTOR(3) NOT NULL,KEY(i));
+INSERT INTO t2 SELECT i,-i,j FROM t1;
+CREATE VECTOR INDEX vi2 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+# Unlike the old fixture, these cases really query a populated composite-key
+# table. Repeated first key parts exercise more than a renamed single key.
+CREATE TABLE t3(i INT,i2 INT,j VECTOR(3) NOT NULL,PRIMARY KEY(i,i2));
+INSERT INTO t3 SELECT (i-1) DIV 10,-i,j FROM t1;
+CREATE VECTOR INDEX vi3 ON t3(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+SET @before=(SELECT SUM(queries) FROM information_schema.innodb_vector_indexes);
+--let $shape_label=Key order case 1
+--let $shape_query=SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY i FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY i FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen+1) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 1';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 2
+--let $shape_query=SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY i DESC FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY i DESC FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=1000-seen) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 2';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 3
+--let $shape_query=SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY 3*(i-55) FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY 3*(i-55) FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen+1) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 3';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 4
+--let $shape_query=SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,0,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t1 ORDER BY i,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen+1) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 4';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 5
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY i FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY i FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen+1 AND b=-a) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 5';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 6
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY i2 FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY i2 FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (b=-1000+seen AND a=-b) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 6';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 7
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY 3*(i2-55) FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY 3*(i2-55) FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (b=-1000+seen AND a=-b) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 7';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 8
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t2 ORDER BY i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (b=-1000+seen AND a=-b) OR ABS(d-SQRT(3*POW((a)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 8';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 9
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen DIV 10 AND a=(-b-1) DIV 10) OR ABS(d-SQRT(3*POW((-b)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 9';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 10
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i2 FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i2 FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (b=-1000+seen AND a=(-b-1) DIV 10) OR ABS(d-SQRT(3*POW((-b)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 10';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 11
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i,i2 FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i,i2 FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen DIV 10 AND b=-(10*(seen DIV 10)+10-(seen%10))) OR ABS(d-SQRT(3*POW((-b)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 11';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 12
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY 3*i-i2*0.5 FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY 3*i-i2*0.5 FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (b=-(seen+1) AND a=seen DIV 10) OR ABS(d-SQRT(3*POW((-b)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 12';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $shape_label=Key order case 13
+--let $shape_query=SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 12 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+delimiter |;
+CREATE PROCEDURE check_order()
+BEGIN
+ DECLARE finished BOOL DEFAULT FALSE;
+ DECLARE a,b,seen INT DEFAULT 0;
+ DECLARE d DOUBLE;
+ DECLARE c CURSOR FOR SELECT i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FROM t3 ORDER BY i,i2,VECTOR_DISTANCE(j,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 12 ROWS ONLY;
+ DECLARE CONTINUE HANDLER FOR NOT FOUND SET finished=TRUE;
+ OPEN c;
+ ordered_rows: LOOP
+  FETCH c INTO a,b,d;
+  IF finished THEN LEAVE ordered_rows; END IF;
+  IF a IS NULL OR b IS NULL OR d IS NULL OR NOT (a=seen DIV 10 AND b=-(10*(seen DIV 10)+10-(seen%10))) OR ABS(d-SQRT(3*POW((-b)-58,2)+8))>1e-10 THEN
+   SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incorrect key ordering or original-float distance in case 13';
+  END IF;
+  SET seen=seen+1;
+ END LOOP;
+ CLOSE c;
+ IF seen<>12 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing key-ordered rows'; END IF;
+END|
+delimiter ;|
+CALL check_order();
+DROP PROCEDURE check_order;
+--let $assert_text=Ordering by keys never invokes the vector backend
+let $assert_cond=
+  [SELECT SUM(queries) FROM information_schema.innodb_vector_indexes] = [SELECT @before];
+--source include/assert.inc
+DROP TABLE t3,t2,t1;
+SET SESSION vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT;
+--enable_result_log
+--enable_query_log
+--echo # Primary, secondary and composite-key ordering with distance projections verified

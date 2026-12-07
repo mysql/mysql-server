@@ -29,6 +29,7 @@
 
 #include "sql/dd/dd.h"
 #include "sql/dd/impl/types/column_impl.h"
+#include "sql/dd/impl/types/index_impl.h"
 #include "sql/dd/impl/types/table_impl.h"
 #include "sql/dd/properties.h"
 #include "sql/dd/types/column.h"
@@ -62,6 +63,51 @@ class ColumnsTest : public ::testing::Test {
   ColumnsTest(ColumnsTest const &) = delete;
   ColumnsTest &operator=(ColumnsTest const &) = delete;
 };
+
+TEST_F(ColumnsTest, VectorIndexDiscriminators) {
+  dd::Column *column = add_column();
+  column->set_name("v");
+  column->set_type(dd::enum_column_types::VECTOR);
+  auto *index = dynamic_cast<dd::Index_impl *>(m_table->add_index());
+  index->set_name("vi");
+  index->set_engine("InnoDB");
+  index->add_element(column);
+  index->options().set("flags", uint32_t{7});
+  uint32_t flags = 0;
+  ASSERT_FALSE(index->options().get("flags", &flags));
+  EXPECT_EQ(7U, flags);
+  EXPECT_FALSE(index->options().valid_key("future_backend_option"));
+  index->options().set("distance", dd::String_type("EUCLIDEAN"));
+  index->options().set("encoding", dd::String_type("SQ8"));
+  index->options().set("lists", uint64_t{5000});
+  // Property storage does not depend on when the index type is assigned.
+  index->set_type(dd::Index::IT_VECTOR);
+  for (const auto algorithm : {dd::Index::IA_IVF_AUX_TABLE}) {
+    index->set_algorithm(algorithm);
+    EXPECT_FALSE(index->validate());
+  }
+  index->set_algorithm(dd::Index::IA_BTREE);
+  my_testing::Server_initializer::set_expected_error(ER_INVALID_DD_OBJECT);
+  EXPECT_TRUE(index->validate());
+  my_testing::Server_initializer::set_expected_error(0);
+
+  index->set_type(dd::Index::IT_MULTIPLE);
+  EXPECT_TRUE(index->options().exists("distance"));
+  EXPECT_TRUE(index->options().exists("encoding"));
+  EXPECT_TRUE(index->options().exists("lists"));
+  ASSERT_FALSE(index->options().get("flags", &flags));
+  EXPECT_EQ(7U, flags);
+  for (const auto algorithm : {dd::Index::IA_IVF_AUX_TABLE}) {
+    index->set_algorithm(algorithm);
+    my_testing::Server_initializer::set_expected_error(ER_INVALID_DD_OBJECT);
+    EXPECT_TRUE(index->validate());
+    my_testing::Server_initializer::set_expected_error(0);
+  }
+  // The DD whitelist describes property storage, not SQL option applicability.
+  index->set_algorithm(dd::Index::IA_SE_SPECIFIC);
+  EXPECT_FALSE(index->options().valid_key("future_backend_option"));
+  EXPECT_FALSE(index->validate());
+}
 
 TEST_F(ColumnsTest, ColumnsConstIterator) {
   dd::Column *c1 = add_column();

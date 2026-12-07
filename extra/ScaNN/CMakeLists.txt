@@ -1,10 +1,20 @@
 # Native CMake integration for the InnoDB vector-index proof of concept.
 # Upstream provenance and local changes are documented in README.mysql.
-IF(NOT LINUX OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
-  MESSAGE(FATAL_ERROR "The ScaNN CMake PoC currently requires Linux x86-64")
+IF(NOT (LINUX OR WIN32) OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
+  MESSAGE(FATAL_ERROR "ScaNN requires Linux or Windows x86-64")
 ENDIF()
 IF(NOT WITH_PROTOBUF STREQUAL "bundled")
   MESSAGE(FATAL_ERROR "The ScaNN CMake PoC requires WITH_PROTOBUF=bundled")
+ENDIF()
+
+IF(MSVC)
+  SET(SCANN_OPTIMIZE /O2)
+  SET(SCANN_MANY_OPTIONS /O2)
+  SET(SCANN_QUIET /w)
+ELSE()
+  SET(SCANN_OPTIMIZE -O3)
+  SET(SCANN_MANY_OPTIONS -O3 -mtune=generic)
+  SET(SCANN_QUIET -w)
 ENDIF()
 
 SET(HWY_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
@@ -19,7 +29,7 @@ TARGET_COMPILE_DEFINITIONS(hwy PUBLIC HWY_IS_DEBUG_BUILD=0)
 ADD_LIBRARY(scann_hwy_sort STATIC
   ${CMAKE_SOURCE_DIR}/extra/highway/hwy/contrib/sort/vqsort.cc)
 TARGET_LINK_LIBRARIES(scann_hwy_sort PUBLIC hwy)
-TARGET_COMPILE_OPTIONS(scann_hwy_sort PRIVATE -w)
+TARGET_COMPILE_OPTIONS(scann_hwy_sort PRIVATE ${SCANN_QUIET})
 
 # Generate in the binary tree, using MySQL's protoc and protobuf runtime.
 FILE(GLOB_RECURSE SCANN_PROTOS CONFIGURE_DEPENDS "scann/*.proto")
@@ -36,7 +46,7 @@ FOREACH(PROTO IN LISTS SCANN_PROTOS)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
     COMMAND $<TARGET_FILE:protoc>
       --experimental_editions
-      --cpp_out=${CMAKE_CURRENT_BINARY_DIR}/generated
+      --cpp_out=lite:${CMAKE_CURRENT_BINARY_DIR}/generated
       -I ${CMAKE_CURRENT_SOURCE_DIR} -I ${PROTOBUF_INCLUDE_DIR}
       ${PROTO}
     DEPENDS protoc ${SCANN_PROTOS}
@@ -45,7 +55,7 @@ ENDFOREACH()
 ADD_LIBRARY(scann_proto_lib STATIC ${SCANN_GENERATED})
 TARGET_INCLUDE_DIRECTORIES(scann_proto_lib SYSTEM PUBLIC
   ${CMAKE_CURRENT_BINARY_DIR}/generated)
-TARGET_LINK_LIBRARIES(scann_proto_lib PUBLIC ext::libprotobuf)
+TARGET_LINK_LIBRARIES(scann_proto_lib PUBLIC ext::libprotobuf-lite)
 ADD_DEPENDENCIES(protobuf_generated_all scann_proto_lib)
 
 INCLUDE(sources.cmake)
@@ -62,22 +72,26 @@ FOREACH(TEMPLATE IN LISTS SCANN_KERNEL_TEMPLATES)
     FILE(CONFIGURE OUTPUT "${KERNEL_SOURCE}" CONTENT "${KERNEL_TEXT}" @ONLY)
     LIST(APPEND SCANN_SOURCES "${KERNEL_SOURCE}")
     # Upstream requires optimization to avoid enormous debug stack frames.
-    SET_SOURCE_FILES_PROPERTIES("${KERNEL_SOURCE}" PROPERTIES COMPILE_OPTIONS -O3)
+    SET_SOURCE_FILES_PROPERTIES("${KERNEL_SOURCE}" PROPERTIES COMPILE_OPTIONS ${SCANN_OPTIMIZE})
   ENDFOREACH()
 ENDFOREACH()
 SET_SOURCE_FILES_PROPERTIES(scann/hashes/internal/lut16_avx512_swizzle.cc
-  PROPERTIES COMPILE_OPTIONS -O3)
+  PROPERTIES COMPILE_OPTIONS ${SCANN_OPTIMIZE})
+IF(NOT MSVC)
 SET_SOURCE_FILES_PROPERTIES(scann/hashes/internal/asymmetric_hashing_impl_omit_frame_pointer.cc
   PROPERTIES COMPILE_OPTIONS -fomit-frame-pointer)
+ENDIF()
 SET_SOURCE_FILES_PROPERTIES(
   scann/distance_measures/many_to_many/many_to_many_double.cc
   scann/distance_measures/many_to_many/many_to_many_float.cc
   scann/distance_measures/many_to_many/many_to_many_fixed8.cc
   scann/distance_measures/many_to_many/many_to_many_orthogonality_amplification.cc
   scann/distance_measures/many_to_many/many_to_many_sfp8.cc
-  PROPERTIES COMPILE_OPTIONS "-O3;-mtune=generic")
-SET_SOURCE_FILES_PROPERTIES(scann/distance_measures/one_to_one/limited_inner_product.cc
-  PROPERTIES COMPILE_OPTIONS -fno-tree-vectorize)
+  PROPERTIES COMPILE_OPTIONS "${SCANN_MANY_OPTIONS}")
+IF(NOT MSVC)
+  SET_SOURCE_FILES_PROPERTIES(scann/distance_measures/one_to_one/limited_inner_product.cc
+    PROPERTIES COMPILE_OPTIONS -fno-tree-vectorize)
+ENDIF()
 ADD_LIBRARY(scann_mysql STATIC ${SCANN_SOURCES}
   ${CMAKE_SOURCE_DIR}/kmeans_interface/scann_interface.cc)
 SET_PROPERTY(GLOBAL APPEND PROPERTY JOB_POOLS scann_compile=8)
@@ -95,12 +109,27 @@ TARGET_LINK_LIBRARIES(scann_mysql PUBLIC scann_proto_lib PRIVATE
 # Match the contribution's x86 baseline; portability beyond this is follow-up.
 # The CPU detector requires this platform macro even when -mavx2 is enabled.
 TARGET_COMPILE_DEFINITIONS(scann_mysql PRIVATE PLATFORM_IS_X86)
-TARGET_COMPILE_OPTIONS(scann_mysql PRIVATE
-  -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions -w)
-TARGET_COMPILE_OPTIONS(scann_proto_lib PRIVATE -w)
+IF(MSVC)
+  TARGET_COMPILE_DEFINITIONS(scann_mysql PRIVATE PLATFORM_WINDOWS)
+  TARGET_COMPILE_OPTIONS(scann_mysql PRIVATE /arch:AVX2 /bigobj /w)
+ELSE()
+  TARGET_COMPILE_OPTIONS(scann_mysql PRIVATE
+    -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions -w)
+ENDIF()
+TARGET_COMPILE_OPTIONS(scann_proto_lib PRIVATE ${SCANN_QUIET})
 
 ADD_EXECUTABLE(scann_mysql_smoke EXCLUDE_FROM_ALL mysql_smoke.cc)
-TARGET_LINK_LIBRARIES(scann_mysql_smoke PRIVATE scann_mysql)
-TARGET_INCLUDE_DIRECTORIES(scann_mysql_smoke SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+TARGET_LINK_LIBRARIES(scann_mysql_smoke PRIVATE scann_mysql scann_hwy_sort)
+TARGET_INCLUDE_DIRECTORIES(scann_mysql_smoke SYSTEM PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_SOURCE_DIR}/extra/eigen
+  ${CMAKE_SOURCE_DIR}/extra/googletest/googletest-1.17.0/googletest/include)
 TARGET_COMPILE_DEFINITIONS(scann_mysql_smoke PRIVATE PLATFORM_IS_X86)
-TARGET_COMPILE_OPTIONS(scann_mysql_smoke PRIVATE -Wno-deprecated-declarations)
+IF(MSVC)
+  TARGET_COMPILE_OPTIONS(scann_mysql_smoke PRIVATE /arch:AVX2 /bigobj /w)
+ELSE()
+  # The artifact layout checks include the same SIMD headers as scann_mysql.
+  TARGET_COMPILE_OPTIONS(scann_mysql_smoke PRIVATE
+    -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions
+    -Wno-deprecated-declarations)
+ENDIF()

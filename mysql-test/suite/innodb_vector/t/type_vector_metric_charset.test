@@ -1,0 +1,44 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET @origin=TO_VECTOR('[0,0]'),@point=TO_VECTOR('[3,4]');
+
+--echo # Metric tokens and ordinary string literals are resolved during parsing
+SET NAMES utf8mb4;
+SELECT VECTOR_DISTANCE(@origin,@point,EUCLIDEAN)=5 AS token_metric,
+       VECTOR_DISTANCE(@origin,@point,'euclidean')=5 AS literal_metric;
+SET NAMES latin1;
+SELECT VECTOR_DISTANCE(@origin,@point,'EUCLIDEAN')=5 AS literal_metric;
+SET NAMES DEFAULT;
+
+--echo # Runtime expressions and parameter markers are not metric declarations
+SET @metric=CONVERT('EUCLIDEAN' USING utf16);
+--replace_regex /You have an error in your SQL syntax;.*/Invalid metric syntax/
+--error ER_PARSE_ERROR
+SELECT VECTOR_DISTANCE(@origin,@point,@metric);
+--replace_regex /You have an error in your SQL syntax;.*/Invalid metric syntax/
+--error ER_PARSE_ERROR
+SELECT VECTOR_DISTANCE(@origin,@point,CONVERT('EUCLIDEAN' USING utf16));
+--replace_regex /You have an error in your SQL syntax;.*/Invalid metric syntax/
+--error ER_PARSE_ERROR
+SELECT VECTOR_DISTANCE(@origin,@point,_ucs2 0x004500550043004C0049004400450041004E);
+--replace_regex /You have an error in your SQL syntax;.*/Invalid metric syntax/
+--error ER_PARSE_ERROR
+PREPARE metric_query FROM 'SELECT VECTOR_DISTANCE(@origin,@point,?)';
+
+--echo # Both token and literal metrics can select an ANN index
+CREATE TABLE charset_metric(id INT PRIMARY KEY,v VECTOR(2) NOT NULL);
+INSERT INTO charset_metric VALUES (1,TO_VECTOR('[0,0]')),
+  (2,TO_VECTOR('[1,0]')),(3,TO_VECTOR('[2,0]'));
+INSERT INTO charset_metric(id,v) WITH RECURSIVE seq(n) AS
+ (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<1099)
+ SELECT n,TO_VECTOR('[10,0]') FROM seq;
+CREATE VECTOR INDEX vi ON charset_metric(v) USING IVF_AUX_TABLE(lists=1);
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM charset_metric FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@origin,'euclidean') FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+--let $assert_text=A metric string literal matches the ANN index
+--let $vector_assert_value= `SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL`
+--let $assert_cond= $vector_assert_value = 1
+--source include/assert.inc
+SELECT id FROM charset_metric FORCE INDEX(vi)
+  ORDER BY VECTOR_DISTANCE(v,@origin,EUCLIDEAN) FETCH APPROXIMATE FIRST 2 ROWS ONLY;
+DROP TABLE charset_metric;
+SET @origin=NULL,@point=NULL,@metric=NULL,@plan=NULL;

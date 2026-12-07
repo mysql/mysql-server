@@ -977,7 +977,9 @@ dberr_t Log_DDL::write_free_tree_log(trx_t *trx, const dict_index_t *index,
     return (DB_SUCCESS);
   }
 
-  if (index->type & DICT_FTS) {
+  if ((index->type & DICT_FTS) ||
+      (index->is_vector() && index->page == FIL_NULL)) {
+    /* A vector build which has not allocated its root has nothing to free. */
     ut_ad(index->page == FIL_NULL);
     return (DB_SUCCESS);
   }
@@ -1040,7 +1042,13 @@ dberr_t Log_DDL::write_free_tree_log(trx_t *trx, const dict_index_t *index,
 
 dberr_t Log_DDL::insert_free_tree_log(trx_t *trx, const dict_index_t *index,
                                       uint64_t id, ulint thread_id) {
-  ut_ad(index->page != FIL_NULL);
+  ut_ad(index->page != FIL_NULL || index->is_vector());
+
+  // Vector storage must never be reclaimed as an ordinary B-tree. A backend
+  // with its own page format must provide a corresponding durable log type.
+  if (index->is_vector()) {
+    return DB_UNSUPPORTED;
+  }
 
   dberr_t error;
   bool has_dd_trx = (trx != nullptr);

@@ -1,0 +1,57 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--source include/have_innodb_16k.inc
+--source include/have_debug.inc
+--source suite/vector_index/include/multi_tab_seed.inc
+--source suite/vector_index/include/multi_tab_check_procedure.inc
+CALL mtr.add_suppression('Failed to train vector index: not enough data points');
+CALL mtr.add_suppression('Failed to scan table and build index');
+--let $multi_parent_id= `SELECT table_id FROM information_schema.innodb_tables WHERE name='test/multi_tab'`
+--source suite/vector_index/include/multi_tab_snapshot_aux.inc
+CREATE TABLE multi_before_ids AS SELECT a.id,a.sub_table_id FROM information_schema.innodb_all_vector_indexes a JOIN information_schema.innodb_tables t ON t.table_id=a.table_id WHERE t.name='test/multi_tab';
+ALTER TABLE multi_tab RENAME INDEX tab_v_cos TO tab_cos_renamed;
+--let $assert_text= Logical rename preserves all auxiliary identities
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN multi_before_ids b USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+ALTER TABLE multi_tab RENAME INDEX tab_cos_renamed TO tab_v_cos;
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+SET SESSION debug='+d,vector_tab_prepare_fail';
+--error ER_NOT_SUPPORTED_YET
+CREATE VECTOR INDEX failed ON multi_tab(v) USING IVF_AUX_TABLE(lists=4);
+SET SESSION debug='-d,vector_tab_prepare_fail';
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+--let $assert_text= Failed addition preserves every published sibling
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.innodb_all_vector_indexes a JOIN multi_before_ids b USING(id,sub_table_id)] = 4;
+--source include/assert.inc
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+# The second addition has no non-NULL training data. The statement must fail, with neither new index published.
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+ALTER TABLE multi_tab ADD VECTOR INDEX first_new(v) USING IVF_AUX_TABLE(lists=4),
+ ADD VECTOR INDEX second_bad(bad) USING IVF_AUX_TABLE(lists=4);
+--source suite/vector_index/include/multi_tab_assert_aux.inc
+--let $assert_text= Failed multi-add publishes neither new index
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='test' AND table_name='multi_tab' AND index_name IN ('first_new','second_bad')] = 0;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP INDEX tab_w_l2 ON multi_tab;
+ALTER TABLE multi_tab ADD VECTOR INDEX tab_w_l2(w) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=6),
+ ADD VECTOR INDEX new_cos(w) USING IVF_AUX_TABLE(distance=COSINE,lists=4);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP INDEX new_cos ON multi_tab;
+DROP INDEX tab_v_l2_alt ON multi_tab;
+UPDATE multi_tab SET v=TO_VECTOR('[6,7]') WHERE id=11;
+CREATE VECTOR INDEX tab_v_l2_alt ON multi_tab(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CALL check_multi_tab();
+SELECT 'tab_v_l2_alt' AS checked_index,@got_n AS candidate_count,@expected_n AS reference_count,(@got_ids <=> @expected_ids) AS complete_id_set_matches,(@after_queries>@before_queries) AS query_executed;
+DROP PROCEDURE check_multi_tab;
+DROP TABLE multi_tab,multi_before_ids;
+--enable_query_log

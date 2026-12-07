@@ -1,0 +1,32 @@
+--source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+CALL mtr.add_suppression("Failed to train vector index: KMeans internal error");
+CREATE TABLE training_failure(id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO training_failure WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i, TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM seq;
+SELECT index_memory, training_memory INTO @index_before, @training_before
+ FROM information_schema.innodb_vector_indexes_memory;
+
+--echo # A partial partitioner must fail DDL rather than reach posting backfill
+SET SESSION debug='+d,vector_tab_fail_create_partitioners';
+--error ER_VECTOR_INDEX_CREATE_SE_ERROR
+CREATE VECTOR INDEX vi ON training_failure(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET SESSION debug='-d,vector_tab_fail_create_partitioners';
+SELECT COUNT(*) AS vector_indexes FROM information_schema.statistics
+ WHERE table_schema='test' AND table_name='training_failure' AND index_name='vi';
+SELECT COUNT(*) AS base_rows FROM training_failure;
+SELECT index_memory=@index_before AS index_memory_restored,
+       training_memory=@training_before AS training_memory_restored
+ FROM information_schema.innodb_vector_indexes_memory;
+
+--echo # The same table can be indexed and searched after the failed build
+CREATE VECTOR INDEX vi ON training_failure(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4);
+SET SESSION vector_search_probes=4;
+SELECT id FROM training_failure FORCE INDEX(vi)
+ ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[10,10,1]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+DROP TABLE training_failure;
+SET SESSION vector_search_probes=DEFAULT;

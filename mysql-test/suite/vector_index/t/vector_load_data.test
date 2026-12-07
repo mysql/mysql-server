@@ -22,7 +22,7 @@ end |
 delimiter ;|
 
 --echo # Test Case 1: Use outfile and load data with vector-type column
-CREATE TABLE t1(id int PRIMARY KEY, emb vector(3) USING varbinary);
+CREATE TABLE t1(id int PRIMARY KEY, emb vector(3));
 
 --disable_query_log
 CALL fill_vector_table('t1', 10);
@@ -47,7 +47,7 @@ remove_file $MYSQLTEST_VARDIR/tmp/t1;
 --echo # Test Case 2: Use mysqldump and recreate table with vector-type column
 # Binlog is required
 --source include/have_log_bin.inc
-CREATE TABLE t2(id int PRIMARY KEY, emb vector(3) USING varbinary);
+CREATE TABLE t2(id int PRIMARY KEY, emb vector(3));
 
 CALL fill_vector_table('t2', 10);
 --exec $MYSQL_DUMP --skip-comments test > $MYSQLTEST_VARDIR/tmp/t2dump.sql

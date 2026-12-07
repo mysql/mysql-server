@@ -1,0 +1,77 @@
+SET @saved_explain=@@explain_json_format_version;
+SET explain_json_format_version=2;
+SET vector_search_probes=4,vector_search_parallel=OFF,
+vector_search_max_expansion_postings=1000000;
+CREATE TABLE ann_sub_vectors(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO ann_sub_vectors VALUES
+(1,TO_VECTOR('[0,0,0]')),(2,TO_VECTOR('[10,0,0]')),
+(3,TO_VECTOR('[20,0,0]')),(4,TO_VECTOR('[30,0,0]'));
+INSERT INTO ann_sub_vectors WITH RECURSIVE seq(n) AS
+(SELECT 1001 UNION ALL SELECT n+1 FROM seq WHERE n<2000)
+SELECT n,TO_VECTOR('[0,100,0]') FROM seq;
+CREATE VECTOR INDEX vi ON ann_sub_vectors(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=4,encoding=SQ8);
+CREATE TABLE ann_sub_outer(n INT PRIMARY KEY);
+INSERT INTO ann_sub_outer VALUES(1),(2),(3),(4),(5);
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+SELECT COUNT(*),SUM(a=1 AND b=4) INTO @rows,@correct FROM
+(SELECT n,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[0,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS a,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[30,0,0]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS b
+FROM ann_sub_outer) results;
+include/assert.inc [Literal scalar ANN subqueries retain five correct outer rows]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [Each cacheable literal scalar subquery executes IVF_AUX_TABLE once]
+PREPARE two_scans FROM
+'SELECT COUNT(*),SUM(a=@expected_a AND b=@expected_b) INTO @rows,@correct
+  FROM (SELECT n,
+   (SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qa,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS a,
+   (SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qb,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS b
+   FROM ann_sub_outer) results';
+SET @expected_a=IF(0=1,4,1),@expected_b=IF(0=1,1,4);
+SET @qa=TO_VECTOR(IF(0=1,'[30,0,0]','[0,0,0]')),
+@qb=TO_VECTOR(IF(0=1,'[0,0,0]','[30,0,0]'));
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT n,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qa,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS a,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qb,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS b
+FROM ann_sub_outer;
+include/assert.inc [Both independent scalar subqueries must have ANN access paths]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+EXECUTE two_scans;
+include/assert.inc [Independent ANN query blocks retain all five outer rows and their own nearest key]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [Both user-variable scalar subqueries execute IVF_AUX_TABLE for each outer row]
+SET @expected_a=IF(1=1,4,1),@expected_b=IF(1=1,1,4);
+SET @qa=TO_VECTOR(IF(1=1,'[30,0,0]','[0,0,0]')),
+@qb=TO_VECTOR(IF(1=1,'[0,0,0]','[30,0,0]'));
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT n,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qa,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS a,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qb,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS b
+FROM ann_sub_outer;
+include/assert.inc [Both independent scalar subqueries must have ANN access paths]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+EXECUTE two_scans;
+include/assert.inc [Independent ANN query blocks retain all five outer rows and their own nearest key]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [Both user-variable scalar subqueries execute IVF_AUX_TABLE for each outer row]
+SET @expected_a=IF(2=1,4,1),@expected_b=IF(2=1,1,4);
+SET @qa=TO_VECTOR(IF(2=1,'[30,0,0]','[0,0,0]')),
+@qb=TO_VECTOR(IF(2=1,'[0,0,0]','[30,0,0]'));
+EXPLAIN FORMAT=JSON INTO @plan
+SELECT n,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qa,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS a,
+(SELECT id FROM ann_sub_vectors FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,@qb,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY) AS b
+FROM ann_sub_outer;
+include/assert.inc [Both independent scalar subqueries must have ANN access paths]
+SET @before=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+EXECUTE two_scans;
+include/assert.inc [Independent ANN query blocks retain all five outer rows and their own nearest key]
+SET @after=(SELECT queries FROM information_schema.innodb_vector_indexes WHERE index_name='vi');
+include/assert.inc [Both user-variable scalar subqueries execute IVF_AUX_TABLE for each outer row]
+DEALLOCATE PREPARE two_scans;
+DROP TABLE ann_sub_outer,ann_sub_vectors;
+SET explain_json_format_version=@saved_explain;
+SET vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT,
+vector_search_max_expansion_postings=DEFAULT;
+# Independent ANN scalar subqueries and prepared query vectors verified

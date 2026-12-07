@@ -1,0 +1,118 @@
+# Copyright 2026 Google LLC
+# Adapted to the common vector API controls.
+SET @saved_global=@@global.vector_search_parallel,@saved_session=@@session.vector_search_parallel;
+SET GLOBAL vector_search_parallel=DEFAULT;
+SET SESSION vector_search_parallel=DEFAULT;
+--let $assert_text=Boolean default is OFF
+let $assert_cond=
+  [SELECT @@global.vector_search_parallel] = 0 AND
+  [SELECT @@session.vector_search_parallel] = 0;
+--source include/assert.inc
+SET vector_search_parallel=1;
+--let $assert_text=Valid boolean assignment and scope aliases agree
+let $assert_cond=
+  [SELECT @@vector_search_parallel] = 1 AND
+  [SELECT @@local.vector_search_parallel] = 1 AND
+  [SELECT @@session.vector_search_parallel] = 1;
+--source include/assert.inc
+SET vector_search_parallel=0;
+--let $assert_text=Valid boolean assignment and scope aliases agree
+let $assert_cond=
+  [SELECT @@vector_search_parallel] = 0 AND
+  [SELECT @@local.vector_search_parallel] = 0 AND
+  [SELECT @@session.vector_search_parallel] = 0;
+--source include/assert.inc
+SET vector_search_parallel=ON;
+--let $assert_text=Valid boolean assignment and scope aliases agree
+let $assert_cond=
+  [SELECT @@vector_search_parallel] = 1 AND
+  [SELECT @@local.vector_search_parallel] = 1 AND
+  [SELECT @@session.vector_search_parallel] = 1;
+--source include/assert.inc
+SET vector_search_parallel=OFF;
+--let $assert_text=Valid boolean assignment and scope aliases agree
+let $assert_cond=
+  [SELECT @@vector_search_parallel] = 0 AND
+  [SELECT @@local.vector_search_parallel] = 0 AND
+  [SELECT @@session.vector_search_parallel] = 0;
+--source include/assert.inc
+SET vector_search_parallel=TRUE;
+--let $assert_text=Valid boolean assignment and scope aliases agree
+let $assert_cond=
+  [SELECT @@vector_search_parallel] = 1 AND
+  [SELECT @@local.vector_search_parallel] = 1 AND
+  [SELECT @@session.vector_search_parallel] = 1;
+--source include/assert.inc
+SET vector_search_parallel=FALSE;
+--let $assert_text=Valid boolean assignment and scope aliases agree
+let $assert_cond=
+  [SELECT @@vector_search_parallel] = 0 AND
+  [SELECT @@local.vector_search_parallel] = 0 AND
+  [SELECT @@session.vector_search_parallel] = 0;
+--source include/assert.inc
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel=-1;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel=2;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel="T";
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel="Y";
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel=TRÜE;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel=ÕN;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel=ÓFF;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel='¹';
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION vector_search_parallel=NO;
+--error ER_PARSE_ERROR
+SET SESSION vector_search_parallel=OF;
+--error ER_UNKNOWN_TABLE
+SELECT session.vector_search_parallel;
+--error ER_UNKNOWN_TABLE
+SELECT local.vector_search_parallel;
+SET SESSION vector_search_parallel=OFF;
+SET GLOBAL vector_search_parallel=ON;
+--let $assert_text=Changing global does not overwrite current session
+let $assert_cond=
+  [SELECT @@session.vector_search_parallel] = 0 AND
+  [SELECT @@global.vector_search_parallel] = 1;
+--source include/assert.inc
+connect (fresh,localhost,root,,test);
+--let $assert_text=New connection inherits global value
+--let $assert_cond= [SELECT @@session.vector_search_parallel] = 1
+--source include/assert.inc
+disconnect fresh;
+connection default;
+SELECT /*+ SET_VAR(vector_search_parallel=ON) */ @@session.vector_search_parallel INTO @hint_value;
+--let $assert_text=Statement hint is restored afterward
+let $assert_cond=
+  [SELECT @hint_value] = 1 AND
+  [SELECT @@session.vector_search_parallel] = 0;
+--source include/assert.inc
+--echo # Performance schema reports global boolean
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_parallel';
+--let $assert_text=Performance schema reports global boolean
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "ON";
+--source include/assert.inc
+--echo # Performance schema reports session boolean
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='vector_search_parallel';
+--let $assert_text=Performance schema reports session boolean
+let $assert_cond=
+  [SELECT @sysvar_assert_count] = 1 AND
+  "[SELECT @sysvar_assert_value]" = "OFF";
+--source include/assert.inc
+SET GLOBAL vector_search_parallel=@saved_global;
+SET SESSION vector_search_parallel=@saved_session;
+--echo vector_search_parallel_basic checks passed.

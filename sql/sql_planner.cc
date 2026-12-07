@@ -1004,7 +1004,8 @@ void Optimize_table_order::best_access_path(JOIN_TAB *tab,
      Reason for 3: @see setup_join_buffering().
   */
   disable_jbuf =
-      disable_jbuf || idx == join->const_tables ||  // 1
+      disable_jbuf || m_ann_driver != nullptr ||
+      idx == join->const_tables ||                  // 1
       !hint_table_state(join->thd, tab->table_ref,  // 2
                         BNL_HINT_ENUM, OPTIMIZER_SWITCH_BNL) ||
       join->deps_of_remaining_lateral_derived_tables & ~remaining_tables;  // 3
@@ -1013,6 +1014,37 @@ void Optimize_table_order::best_access_path(JOIN_TAB *tab,
 
   const Opt_trace_object trace_wrapper(trace, "best_access_path");
   const Opt_trace_array trace_paths(trace, "considered_access_paths");
+
+  if (m_ann_driver != nullptr && idx == 0) {
+    assert(join->const_tables == 0 &&
+           m_ann_driver->index_distance_scan().table == table);
+    Opt_trace_object trace_ann(trace);
+    trace_ann.add_alnum("access_type", "vector");
+    pos->rows_fetched = m_ann_driver->num_output_rows();
+    pos->read_cost = m_ann_driver->cost();
+    // ANN does not establish any ordinary ref/range predicate. Estimate all
+    // table predicates as filters, and leave them for execution above the scan.
+    // The range optimizer may already have prepared an ordinary range scan.
+    // It is an alternative to ANN, not part of this access: leaving it attached
+    // here would incorrectly treat its predicates as already satisfied. Keep
+    // its row estimates (quick_rows), but do not exclude its fields from the
+    // filtering estimate. Restore the alternative for the ordinary plan.
+    AccessPath *const ordinary_range = tab->range_scan();
+    tab->set_range_scan(nullptr);
+    pos->filter_effect = calculate_condition_filter(
+        tab, nullptr, 0, std::max(1.0, double(table->file->stats.records)),
+        false, false, trace_ann);
+    tab->set_range_scan(ordinary_range);
+    pos->key = nullptr;
+    pos->table = tab;
+    pos->ref_depend_map = 0;
+    pos->loosescan_key = MAX_KEY;
+    pos->use_join_buffer = false;
+    pos->set_suffix_lateral_deps(
+        join->deps_of_remaining_lateral_derived_tables);
+    trace_ann.add("rows", pos->rows_fetched).add("cost", pos->read_cost);
+    return;
+  }
 
   // The 'ref' access method with lowest cost as found by find_best_ref()
   Key_use *best_ref = nullptr;
@@ -1950,10 +1982,11 @@ class Join_tab_compare_embedded_first {
   @return false if successful, true if error
 */
 
-bool Optimize_table_order::choose_table_order() {
+bool Optimize_table_order::choose_table_order(const AccessPath *ann_driver) {
   DBUG_TRACE;
 
   got_final_plan = false;
+  m_ann_driver = ann_driver;
 
   // Make consistent prefix cost estimates also for the const tables:
   for (uint i = 0; i < join->const_tables; i++)
@@ -2778,7 +2811,9 @@ bool Optimize_table_order::best_extension_by_limited_search(
     */
     std::swap(join->best_ref[idx], *pos);
 
-    if ((remaining_tables & real_table_bit) &&
+    if ((m_ann_driver == nullptr || idx != 0 ||
+         s->table() == m_ann_driver->index_distance_scan().table) &&
+        (remaining_tables & real_table_bit) &&
         !(eq_ref_extended & real_table_bit) &&
         !(remaining_tables & s->dependent) &&
         (!idx || !check_interleaving_with_nj(s))) {

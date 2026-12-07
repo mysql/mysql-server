@@ -51,6 +51,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "trx0roll.h"
 #include "trx0trx.h"
 #include "trx0undo.h"
+#include "vector0common.h"
 
 #include "current_thd.h"
 #include "debug_sync.h"
@@ -839,7 +840,7 @@ This is the specific function to handle the modify on multi-value indexes.
     dict_index_t *index = node->index;
     dtuple_t *entry;
 
-    if (index->type & DICT_FTS || dict_index_is_vector(index)) {
+    if ((index->type & DICT_FTS) || index->is_vector()) {
       dict_table_next_uncorrupted_index(node->index);
       continue;
     }
@@ -951,7 +952,7 @@ This is the specific function to handle the modify on multi-value indexes.
     dict_index_t *index = node->index;
     dtuple_t *entry;
 
-    if (index->type == DICT_FTS || dict_index_is_vector(index)) {
+    if (index->type == DICT_FTS || index->is_vector()) {
       dict_table_next_uncorrupted_index(node->index);
       continue;
     }
@@ -1093,7 +1094,7 @@ static dberr_t row_undo_mod_upd_exist_multi_sec(undo_node_t *node,
         continue;
       }
     } else {
-      if (index->type == DICT_FTS || dict_index_is_vector(index) ||
+      if (index->type == DICT_FTS || index->is_vector() ||
           !row_upd_changes_ord_field_binary(
               index, node->update, thr, node->row, node->ext,
               (index->is_multi_value() ? &non_mv_upd : nullptr))) {
@@ -1317,6 +1318,34 @@ dberr_t row_undo_mod(undo_node_t *node, /*!< in: row undo node */
       break;
     default:
       ut_error;
+  }
+
+  if (err == DB_SUCCESS) {
+    switch (node->rec_type) {
+      case TRX_UNDO_UPD_EXIST_REC:
+        // row_undo_search_clust_to_pcur constructs both images for UPD_EXIST.
+        // A missing image is an error, never permission to complete clustered
+        // undo and thereby make pending vector work invisible to crash replay.
+        DBUG_EXECUTE_IF("vector_undo_omit_before", {
+          if (node->table->has_vector_index()) {
+            node->undo_row = nullptr;
+          }
+        });
+        err = innobase_vector_on_undo_update(node->table, node->row,
+                                             node->undo_row,
+                                             {node->trx.id, node->roll_ptr});
+        break;
+      case TRX_UNDO_DEL_MARK_REC:
+        err = innobase_vector_on_undo_delete(node->table, node->row,
+                                             {node->trx.id, node->roll_ptr});
+        break;
+      case TRX_UNDO_UPD_DEL_REC:
+        err = innobase_vector_on_undo_insert(node->table, node->row,
+                                             {node->trx.id, node->roll_ptr});
+        break;
+      default:
+        ut_error;
+    }
   }
 
   if (err == DB_SUCCESS) {

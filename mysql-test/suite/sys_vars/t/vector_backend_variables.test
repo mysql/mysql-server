@@ -1,0 +1,32 @@
+# Copyright 2026 Google LLC
+# Adapted to the common vector API controls.
+--echo # Removed vector variable names have no compatibility aliases
+SELECT COUNT(*) INTO @sysvar_assert_count
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME IN ('vector_training_sample_memory','vector_search_postings_limit','vector_search_iterative_filtering','vector_search_auto_expand_probes','vector_search_min_neighbors','vector_search_max_probes','cloudsql_vector','cloudsql_vector_parallel_search','cloudsql_vector_iterative_filtering','cloudsql_vector_iterative_filtering_max_neighbors','cloudsql_vector_max_mem_size','cloudsql_vector_test_mode','innodb_cloudsql_vector_mem_regulation');
+--let $assert_text=Removed vector variable names have no compatibility aliases
+--let $assert_cond= [SELECT @sysvar_assert_count] = 0
+--source include/assert.inc
+--echo # Common query controls exist regardless of the auxiliary backend
+SELECT COUNT(*) INTO @sysvar_assert_count
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME IN ('vector_search_parallel','vector_search_max_expansion_postings','vector_search_max_neighbors','vector_search_probes');
+--let $assert_text=Common query controls exist regardless of the auxiliary backend
+--let $assert_cond= [SELECT @sysvar_assert_count] = 4
+--source include/assert.inc
+# Removed backend-specific tuning must fail explicitly, never silently do nothing.
+--error ER_UNKNOWN_SYSTEM_VARIABLE
+SET SESSION vector_search_postings_limit=1;
+--error ER_UNKNOWN_SYSTEM_VARIABLE
+SET SESSION vector_search_heap_size=10;
+--error ER_UNKNOWN_SYSTEM_VARIABLE
+SET GLOBAL vector_search_heap_size=10;
+SET @tab_compiled=(SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name='INNODB_VECTOR_INDEXES');
+--echo # Auxiliary controls exist exactly when IVF_AUX_TABLE is compiled in
+SELECT COUNT(*) INTO @sysvar_assert_count
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME IN ('innodb_vector_tab_max_mem_size','innodb_vector_tab_mem_regulation','innodb_vector_tab_test_mode');
+--let $assert_text=Auxiliary controls exist exactly when IVF_AUX_TABLE is compiled in
+--let $assert_cond= [SELECT @sysvar_assert_count] = 3*[SELECT @tab_compiled]
+--source include/assert.inc
+--echo vector_backend_variables checks passed.

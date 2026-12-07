@@ -1,0 +1,76 @@
+--source include/have_innodb_16k.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET SESSION cte_max_recursion_depth=1100;
+SET @positive=TO_VECTOR(CONCAT('[',REPEAT('0.25,',2047),'0.25]'));
+SET @negative=TO_VECTOR(CONCAT('[',REPEAT('-0.25,',2047),'-0.25]'));
+# 8192 raw vector bytes cannot fit with the record header in the local half
+# of a 16 KiB clustered page. This exceeds the ordinary 3072-byte prefix cache.
+CREATE TABLE t_tab_ext(id INT PRIMARY KEY, v VECTOR(2048))
+  ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+INSERT INTO t_tab_ext
+  WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1024)
+  SELECT i,@positive FROM seq;
+CREATE VECTOR INDEX vi ON t_tab_ext(v) USING IVF_AUX_TABLE(lists=1);
+SET vector_search_probes=1;
+EXPLAIN FORMAT=JSON INTO @plan SELECT id FROM t_tab_ext FORCE INDEX(vi)
+  WHERE v IS NOT NULL ORDER BY VECTOR_DISTANCE(v,@negative,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= External-vector checks use the IVF_AUX_TABLE distance scan
+--let $_mtr_saved_assert_escape= $assert_escape
+--let $assert_escape= 1
+--let $assert_cond= [SELECT JSON_SEARCH(@plan,'one','index_distance_scan') IS NOT NULL] = 1
+--source include/assert.inc
+--let $assert_escape= $_mtr_saved_assert_escape
+# Changing only a coordinate beyond the ordinary prefix must still schedule
+# vector maintenance and provide the complete new value to the backend.
+SET @tail=TO_VECTOR(CONCAT('[',REPEAT('0.25,',2047),'-0.25]'));
+UPDATE t_tab_ext SET v=@tail WHERE id=2;
+SET @first=NULL;
+SELECT id INTO @first FROM t_tab_ext FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@tail,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= A changed coordinate beyond the prefix is maintained
+--let $assert_cond= [SELECT @first] = 2
+--source include/assert.inc
+START TRANSACTION;
+UPDATE t_tab_ext SET v=@negative WHERE id=1;
+SET @first=NULL;
+SELECT id INTO @first FROM t_tab_ext FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@negative,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= External-vector update reaches the IVF_AUX_TABLE scorer
+--let $assert_cond= [SELECT @first] = 1
+--source include/assert.inc
+SAVEPOINT changed;
+UPDATE t_tab_ext SET id=2000 WHERE id=1;
+SET @first=NULL;
+SELECT id INTO @first FROM t_tab_ext FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@negative,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= PK-only update preserves the complete external vector
+--let $assert_cond= [SELECT @first] = 2000
+--source include/assert.inc
+ROLLBACK TO SAVEPOINT changed;
+SET @first=NULL;
+SELECT id INTO @first FROM t_tab_ext FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@negative,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= Auxiliary undo restores the old PK
+--let $assert_cond= [SELECT @first] = 1
+--source include/assert.inc
+ROLLBACK;
+INSERT INTO t_tab_ext VALUES(2000,@negative);
+SET @first=NULL;
+SELECT id INTO @first FROM t_tab_ext FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@negative,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= External-vector INSERT is searchable
+--let $assert_cond= [SELECT @first] = 2000
+--source include/assert.inc
+START TRANSACTION;
+DELETE FROM t_tab_ext WHERE id=2000;
+ROLLBACK;
+SET @first=NULL;
+SELECT id INTO @first FROM t_tab_ext FORCE INDEX(vi) WHERE v IS NOT NULL
+  ORDER BY VECTOR_DISTANCE(v,@negative,EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= DELETE rollback restores the auxiliary posting
+--let $assert_cond= [SELECT @first] = 2000
+--source include/assert.inc
+DROP TABLE t_tab_ext;
+--echo # Full external vectors survive DML, PK moves and rollback
+--enable_query_log

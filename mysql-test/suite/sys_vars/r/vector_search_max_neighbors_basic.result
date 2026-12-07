@@ -1,0 +1,56 @@
+SET @saved_global=@@global.vector_search_max_neighbors,@saved_session=@@session.vector_search_max_neighbors,@saved_mode=@@sql_mode;
+SET SESSION sql_mode=CONCAT(@@sql_mode,",STRICT_ALL_TABLES");
+SET GLOBAL vector_search_max_neighbors=DEFAULT;
+SET SESSION vector_search_max_neighbors=DEFAULT;
+include/assert.inc [Candidate budget defaults to 500]
+SET vector_search_max_neighbors=1;
+include/assert.inc [Candidate budget accepts boundaries and interior values]
+SET vector_search_max_neighbors=TRUE;
+include/assert.inc [TRUE represents the valid numeric candidate budget one]
+SET vector_search_max_neighbors=15;
+include/assert.inc [Candidate budget accepts boundaries and interior values]
+SET vector_search_max_neighbors=1000;
+include/assert.inc [Candidate budget accepts boundaries and interior values]
+SET SESSION vector_search_max_neighbors=-1;
+ERROR 42000: Variable 'vector_search_max_neighbors' can't be set to the value of '-1'
+SET SESSION vector_search_max_neighbors=0;
+ERROR 42000: Variable 'vector_search_max_neighbors' can't be set to the value of '0'
+SET SESSION vector_search_max_neighbors=4294967296;
+ERROR 42000: Variable 'vector_search_max_neighbors' can't be set to the value of '4294967296'
+SET SESSION vector_search_max_neighbors="T";
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_neighbors'
+SET SESSION vector_search_max_neighbors="Y";
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_neighbors'
+SET SESSION vector_search_max_neighbors=ON;
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_neighbors'
+SET SESSION vector_search_max_neighbors=OFF;
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_neighbors'
+SET SESSION vector_search_max_neighbors='Â¹';
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_neighbors'
+SET SESSION vector_search_max_neighbors=NO;
+ERROR 42000: Incorrect argument type to variable 'vector_search_max_neighbors'
+SELECT session.vector_search_max_neighbors;
+ERROR 42S02: Unknown table 'session' in field list
+SELECT local.vector_search_max_neighbors;
+ERROR 42S02: Unknown table 'local' in field list
+SET GLOBAL vector_search_max_neighbors=100;
+include/assert.inc [Global budget does not change existing session]
+include/assert.inc [New session inherits global budget]
+SELECT /*+ SET_VAR(vector_search_max_neighbors=1) */ @@session.vector_search_max_neighbors INTO @hint_value;
+include/assert.inc [Candidate budget hint is restored afterward]
+# Performance schema exposes candidate budget
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.global_variables
+WHERE VARIABLE_NAME='vector_search_max_neighbors';
+include/assert.inc [Performance schema exposes candidate budget]
+# Performance schema exposes candidate budget
+SELECT COUNT(*), MIN(VARIABLE_VALUE)
+INTO @sysvar_assert_count,@sysvar_assert_value
+FROM performance_schema.session_variables
+WHERE VARIABLE_NAME='vector_search_max_neighbors';
+include/assert.inc [Performance schema exposes candidate budget]
+SET GLOBAL vector_search_max_neighbors=@saved_global;
+SET SESSION vector_search_max_neighbors=@saved_session;
+SET SESSION sql_mode=@saved_mode;
+vector_search_max_neighbors_basic checks passed.

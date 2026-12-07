@@ -1,171 +1,150 @@
 # Copyright 2026 Google LLC
-
---source include/elide_costs.inc
---source include/have_debug.inc
-use test;
-
-delimiter |;
-create procedure fill_vector_table(tname varchar(40), n_rows int)
-begin
-  declare i int default 1;
-  declare d1 float default 1.0;
-  declare d2 float default 2.0;
-  declare d3 float default 3.0;
-  while i <= n_rows do
-    set @s = concat("insert into ", tname, " (id, emb, name, next_id)values (", i , ", string_to_vector('[", d1, ",", d2, ",", d3, "]'), name, ", i+1, ")");
-    prepare stmt from @s;
-    execute stmt;
-    set i = i + 1;
-    set d1 = d1 + 1;
-    set d2 = d2 + 1;
-    set d3 = d3 + 1;
-  end while;
-end |
-delimiter ;|
-
-CREATE TABLE t1(
-  id int, emb vector(3), name VARCHAR(20), next_id int, PRIMARY KEY(id));
-
---disable_query_log
-CALL fill_vector_table('t1', 2000);
+# Check the common optimizer's choice without hard-coding numeric costs.
+# Names contain real values; the old filler inserted the default NULL by
+# referring to the target column itself in VALUES.
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET SESSION vector_search_max_expansion_postings=0;
+SET SESSION vector_search_parallel=OFF;
+SET SESSION vector_search_probes=10;
+SET @q=STRING_TO_VECTOR('[1,2,3]');
+CREATE TABLE t1(id INT PRIMARY KEY,emb VECTOR(3) NOT NULL,name VARCHAR(20),next_id INT);
+INSERT INTO t1 WITH RECURSIVE n(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ SELECT i,STRING_TO_VECTOR(CONCAT('[',i,',',i+1,',',i+2,']')),CONCAT('name',i),i+1 FROM n;
+INSERT INTO t1 SELECT id+1000,STRING_TO_VECTOR(CONCAT('[',id+1000,',',id+1001,',',id+1002,']')),CONCAT('name',id+1000),next_id+1000 FROM t1;
+CREATE VECTOR INDEX vi ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE INDEX i1 ON t1(name);
+CREATE INDEX i2 ON t1(next_id);
+ANALYZE TABLE t1;
+--let $shape_label=Unhinted unrestricted search
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1  ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Selective ordinary secondary key
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id=2 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Selective next_id lookup uses its ordinary secondary index
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AND JSON_SEARCH(@shape_plan,'one','index_lookup') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AS uses_i2,
+       JSON_SEARCH(@shape_plan,'one','index_lookup') IS NOT NULL AS uses_index_lookup;
+--source include/assert.inc
+--let $assert_escape=0
+--let $shape_label=Selective name key
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE name="name2" ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=Selective name lookup uses its ordinary secondary index
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@shape_plan,'one','i1') IS NOT NULL AND JSON_SEARCH(@shape_plan,'one','index_lookup') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@shape_plan,'one','i1') IS NOT NULL AS uses_i1,
+       JSON_SEARCH(@shape_plan,'one','index_lookup') IS NOT NULL AS uses_index_lookup;
+--source include/assert.inc
+--let $assert_escape=0
+--let $shape_label=Two selective ordinary predicates
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id=3 AND name="name2" ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Disjunction of selective indexed predicates
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id=2 OR name="name2" ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Primary key equality
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE id=2 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Primary key equality and another predicate
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE id=2 AND next_id=3 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Small primary key IN list
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE id IN(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15) ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Broad non-sargable name predicate
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE name LIKE "%name%" ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Broad expression predicate
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE LENGTH(name)>0 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Arithmetic predicate
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE id+next_id=10 ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Range with LIMIT 1
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 1 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Range with LIMIT 5
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 5 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Range with LIMIT 20
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 20 ROWS ONLY
+# The two optimizers use different cost models, so their crossover need not
+# occur at the same LIMIT. On this fixture traditional costs the ordinary
+# 99-row range below ANN; hypergraph still prefers ANN. Keep the small-LIMIT
+# ANN and large-LIMIT range assertions below/above this boundary, and separately
+# require that LIMIT 20 really can execute ANN with either optimizer. An absent
+# ANN implementation is not an acceptable explanation for a cost decision.
+--let $shape_ann= `SELECT FIND_IN_SET('hypergraph_optimizer=on',@@optimizer_switch)>0`
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Range with LIMIT 20 explicitly requests available ANN access
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 FORCE INDEX(vi) WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 20 ROWS ONLY
+--let $shape_ann=1
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $shape_label=Range with LIMIT 100
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 100 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=LIMIT 100 selects exact ordinary index range access
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AND JSON_SEARCH(@shape_plan,'one','index_range_scan') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AS uses_i2,
+       JSON_SEARCH(@shape_plan,'one','index_range_scan') IS NOT NULL AS uses_index_range_scan;
+--source include/assert.inc
+--let $assert_escape=0
+--let $shape_label=Range with LIMIT 1000
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 1000 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=LIMIT 1000 selects exact ordinary index range access
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AND JSON_SEARCH(@shape_plan,'one','index_range_scan') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AS uses_i2,
+       JSON_SEARCH(@shape_plan,'one','index_range_scan') IS NOT NULL AS uses_index_range_scan;
+--source include/assert.inc
+--let $assert_escape=0
+--let $shape_label=Range with LIMIT 10000
+--let $shape_query=SELECT id,name,next_id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') AS d FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY d FETCH APPROXIMATE FIRST 10000 ROWS ONLY
+--let $shape_ann=0
+--source suite/vector_index/include/assert_tab_query_shape.inc
+--let $assert_text=LIMIT 10000 selects exact ordinary index range access
+--let $assert_escape=1
+let $assert_cond= [SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AND JSON_SEARCH(@shape_plan,'one','index_range_scan') IS NOT NULL] = 1;
+SELECT JSON_SEARCH(@shape_plan,'one','i2') IS NOT NULL AS uses_i2,
+       JSON_SEARCH(@shape_plan,'one','index_range_scan') IS NOT NULL AS uses_index_range_scan;
+--source include/assert.inc
+--let $assert_escape=0
+--let $assert_text=Selective ordinary index path returns the correct original-float score
+SELECT COUNT(*),MIN(id),MAX(d)
+INTO @ordinary_rows,@ordinary_first_id,@ordinary_max_distance
+FROM (SELECT id,VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') d FROM t1 WHERE name="name2" ORDER BY d FETCH APPROXIMATE FIRST 10 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @ordinary_rows] = 1 AND [SELECT @ordinary_first_id] = 2 AND
+  [SELECT ABS(@ordinary_max_distance-SQRT(3))<1e-10] = 1;
+--source include/assert.inc
+--let $assert_text=Large LIMIT with selective range keeps all qualifying rows
+SELECT COUNT(*),SUM(id) INTO @range_rows,@range_id_sum
+FROM (SELECT id FROM t1 WHERE next_id BETWEEN 2 AND 100 ORDER BY VECTOR_DISTANCE(emb,@q,'EUCLIDEAN') FETCH APPROXIMATE FIRST 10000 ROWS ONLY) hits;
+let $assert_cond=
+  [SELECT @range_rows] = 99 AND [SELECT @range_id_sum] = 4950;
+--source include/assert.inc
+DROP TABLE t1;
+SET SESSION vector_search_probes=DEFAULT,vector_search_parallel=DEFAULT;
+--enable_result_log
 --enable_query_log
-
---echo create vector index
-create vector index vecIndex1 on t1(emb)distance_measure=l2_squared;
-
---echo create secondary indexes
-create index i1 on t1(name);
-create index i2 on t1(next_id);
-
---echo Test 1: Cost tests
---echo Expect Vector Index Scan over full Table Scan
---replace_regex $elide_costs
-explain format=tree
-  select * from t1
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect IndexScan on i2
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id = 2
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect IndexScan on i1
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id = 2 and name = 't1'
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect IndexScan on i1
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where name = 't1'
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect Index Merge on i1 and i2
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id = 2 or name = 't1'
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect PK loopup
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where id = 2
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect IndexScan on PRIMARY
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where id in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect Vector Index Scan over range scan on PRIMARY
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect Vector Index Scan over range scan on i1
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where name like '%t%'
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect Vector Index Scan over range scan on i1
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where length(name)> 10
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect Vector Index Scan over full Table Scan
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where id + next_id = 10
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
---echo Expect IndexScan on PRIMARY
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where id = 2 and next_id = 3
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10;
-
-
---echo Test 2: Limit tests
---echo Expect Vector Index Scan limit 1 < filtered rows 100
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 1;
-
---echo Expect Vector Index Scan limit 2 < filtered rows 100
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 5;
-
---echo Expect Vector Index Scan limit 20 < filtered rows 100
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 20;
-
--- echo Expect Index Range Scan limit 100 = filtered rows 100
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 100;
-
--- echo Expect Index Range Scan limit 1000 > filtered rows 100
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 1000;
-
--- echo Expect Index Range Scan limit 1000 > filtered rows 100
---replace_regex $elide_costs
-explain format=tree
-  select * from t1 where next_id between 2 and 100
-    order by approx_distance(emb, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared')
-    limit 10000;
-
---echo Drop the procedure and the table
-drop procedure fill_vector_table;
-drop table t1;
+--echo # Common optimizer compares ANN with ordinary primary and secondary access paths

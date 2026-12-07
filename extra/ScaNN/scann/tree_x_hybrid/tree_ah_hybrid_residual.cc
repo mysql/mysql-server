@@ -1,4 +1,5 @@
 // Copyright 2026 The Google Research Authors.
+// Modified for MySQL portability; see README.mysql and Git history.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -66,7 +67,7 @@ Status TreeAHHybridResidual::EnableCrowdingImpl(
     ConstSpan<int64_t> datapoint_index_to_crowding_attribute,
     ConstSpan<std::string> crowding_dimension_names) {
   if (leaf_searchers_.empty()) return OkStatus();
-  const size_t num_dimensions = std::max(1UL, crowding_dimension_names.size());
+  const size_t num_dimensions = std::max(size_t{1}, crowding_dimension_names.size());
   for (size_t token = 0; token < leaf_searchers_.size(); ++token) {
     ConstSpan<DatapointIndex> cur_leaf_datapoints = datapoints_by_token_[token];
     vector<int64_t> leaf_datapoint_index_to_crowding_attribute(

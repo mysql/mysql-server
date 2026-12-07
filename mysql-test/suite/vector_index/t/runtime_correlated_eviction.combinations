@@ -1,0 +1,3 @@
+# This fixture explicitly selects the traditional optimizer for its eviction scenario.
+[traditional]
+optimizer-switch=hypergraph_optimizer=off

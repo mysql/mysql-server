@@ -1,79 +1,243 @@
-# Test support for replication of Cloudsql Vector columns
-
+# Common vector-index SQL, row replication and independent local index state.
 --source include/have_debug.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
 --source include/have_binlog_format_row.inc
-
 --source include/rpl/init_source_replica.inc
-
+--connection master
 --let $table_name=t1
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t1
-
 --let $table_name=t2
 --source suite/vector_index/include/vector_data.inc
---echo Initial Data inserted for table t2
-
 --let $binlog_start=query_get_value(SHOW BINARY LOG STATUS, Position, 1)
-
---echo # create vector index
-CREATE VECTOR INDEX vec_index ON t1(j) DISTANCE_MEASURE=cosine;
-CREATE VECTOR INDEX vec_index_2 ON t2(j) DISTANCE_MEASURE=l2_squared;
-
---echo #Test: Basic testing to make sure the index is replicated
+--let $binlog_name=query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $binlog_datadir=`SELECT @@datadir`
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=10);
+CREATE VECTOR INDEX vec_index_2 ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
+CREATE VECTOR INDEX second_index ON t2(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+CREATE VIEW t1_bytes AS SELECT i,HEX(j) AS bytes FROM t1;
+CREATE VIEW t2_bytes AS SELECT i,HEX(j) AS bytes FROM t2;
+SET SESSION binlog_row_image='FULL';
+SET @new_j=STRING_TO_VECTOR('[2,2,2]');
+UPDATE t1 SET j=@new_j WHERE i=1;
+INSERT INTO t1 VALUES(1001,@new_j);
+DELETE FROM t1 WHERE i=2;
+SET SESSION binlog_row_image='MINIMAL';
+UPDATE t2 SET j=STRING_TO_VECTOR('[-1,-2,-3]') WHERE i=1;
+UPDATE t2 SET i=1003 WHERE i=3;
+UPDATE t2 SET j=NULL WHERE i=4;
 --source include/rpl/sync_to_replica.inc
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
---connection master
---echo #Test: Using session variables, do DMLs on the base tables, make sure the data is replicated and inserted and available on index
-SET @new_j = string_to_vector("[2.0, 2.0, 2.0]");
-UPDATE t1 SET j = @new_j WHERE i = 1;
-INSERT INTO t1 values(1001, @new_j);
-
---source include/rpl/sync_to_replica.inc
-SELECT i, vector_to_string(j) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=cosine') LIMIT 3;
-
-SELECT i, vector_to_string(j) FROM t1 WHERE i = 1;
-
-SELECT COUNT(*) FROM t1;
-
---echo #Test: Restart Replica server alone and make sure indexes are reloaded properly
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $assert_text=Replica has both auxiliary indexes and the second IVF_AUX_TABLE index
+--let $rpl_assert_value= `SELECT COUNT(*)=3 FROM information_schema.statistics WHERE table_schema='test' AND index_name IN ('vec_index','vec_index_2','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated update insert and delete preserve vector bytes
+SELECT COUNT(*),
+       SUM(i=2),
+       SUM(i IN (1,1001) AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_changed_vector_count
+FROM t1;
+--let $assert_text=Replicated update insert and delete preserve vector bytes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_changed_vector_count] = 2;
+--source include/assert.inc
+--echo # Minimal-image replication preserves PK and vector changes
+SELECT COUNT(*),
+       SUM(i=3),
+       SUM(i=1003),
+       SUM(i=4 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches
+FROM t2;
+--let $assert_text=Minimal-image replication preserves PK and vector changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1;
+--source include/assert.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index
+--let $rpl_vector_metric=COSINE
+--let $rpl_vector_expected_keys=114,312,929
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=vec_index_2
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=8,35,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $diff_tables=master:t1_bytes,slave:t1_bytes
+--source include/diff_tables.inc
+--let $diff_tables=master:t2_bytes,slave:t2_bytes
+--source include/diff_tables.inc
 --let $rpl_server_number=2
 --source include/rpl/restart_server.inc
-SELECT i, vector_to_string(j) FROM t2 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 3;
-
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
---echo #Test: Test vector creation is binlogged
-# Restart master
+--connection slave
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $assert_text=Replica has both auxiliary indexes and the second IVF_AUX_TABLE index
+--let $rpl_assert_value= `SELECT COUNT(*)=3 FROM information_schema.statistics WHERE table_schema='test' AND index_name IN ('vec_index','vec_index_2','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated update insert and delete preserve vector bytes
+SELECT COUNT(*),
+       SUM(i=2),
+       SUM(i IN (1,1001) AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_changed_vector_count
+FROM t1;
+--let $assert_text=Replicated update insert and delete preserve vector bytes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_changed_vector_count] = 2;
+--source include/assert.inc
+--echo # Minimal-image replication preserves PK and vector changes
+SELECT COUNT(*),
+       SUM(i=3),
+       SUM(i=1003),
+       SUM(i=4 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches
+FROM t2;
+--let $assert_text=Minimal-image replication preserves PK and vector changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1;
+--source include/assert.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index
+--let $rpl_vector_metric=COSINE
+--let $rpl_vector_expected_keys=114,312,929
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=vec_index_2
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=8,35,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 --let $rpl_server_number=1
 --source include/rpl/restart_server.inc
+--connection slave
 --source include/rpl/start_replica.inc
---source include/rpl/connection_source.inc
---source include/rpl/save_binlog_file_position.inc
-
 --connection master
---let $binlog_file= query_get_value(SHOW BINARY LOGS, Log_name, 1)
---source include/rpl/deprecated/show_binlog_events.inc
---let $binlog_start=
---let $binlog_file= query_get_value(SHOW BINARY LOGS, Log_name, 2)
---source include/rpl/deprecated/show_binlog_events.inc
-
---echo # drop vector index
+SET SESSION optimizer_switch='hypergraph_optimizer=on',vector_search_max_expansion_postings=0,vector_search_probes=10;
+--let $assert_text=Replica has both auxiliary indexes and the second IVF_AUX_TABLE index
+--let $rpl_assert_value= `SELECT COUNT(*)=3 FROM information_schema.statistics WHERE table_schema='test' AND index_name IN ('vec_index','vec_index_2','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated update insert and delete preserve vector bytes
+SELECT COUNT(*),
+       SUM(i=2),
+       SUM(i IN (1,1001) AND HEX(j)=HEX(STRING_TO_VECTOR('[2,2,2]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_changed_vector_count
+FROM t1;
+--let $assert_text=Replicated update insert and delete preserve vector bytes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_changed_vector_count] = 2;
+--source include/assert.inc
+--echo # Minimal-image replication preserves PK and vector changes
+SELECT COUNT(*),
+       SUM(i=3),
+       SUM(i=1003),
+       SUM(i=4 AND j IS NULL),
+       SUM(i=1 AND HEX(j)=HEX(STRING_TO_VECTOR('[-1,-2,-3]')))
+INTO @rpl_row_count,@rpl_old_id_count,@rpl_new_id_count,@rpl_null_vector_count,@rpl_id_1_vector_matches
+FROM t2;
+--let $assert_text=Minimal-image replication preserves PK and vector changes
+let $assert_cond=
+  [SELECT @rpl_row_count] = 1000 AND
+  [SELECT @rpl_old_id_count] = 0 AND
+  [SELECT @rpl_new_id_count] = 1 AND
+  [SELECT @rpl_null_vector_count] = 1 AND
+  [SELECT @rpl_id_1_vector_matches] = 1;
+--source include/assert.inc
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index
+--let $rpl_vector_metric=COSINE
+--let $rpl_vector_expected_keys=114,312,929
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=vec_index_2
+--let $rpl_vector_metric=EUCLIDEAN
+--let $rpl_vector_expected_keys=8,35,628
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--let $rpl_vector_table=t2
+--let $rpl_vector_index=second_index
+--let $rpl_vector_metric=EUCLIDEAN
+--source suite/rpl_gtid/include/assert_vector_replica.inc
+--exec $MYSQL_BINLOG --base64-output=DECODE-ROWS -vv --start-position=$binlog_start $binlog_datadir/$binlog_name > $MYSQLTEST_VARDIR/tmp/vector-basic-binlog.txt
+--let $assert_text=All three vector DDLs are binlogged
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector-basic-binlog.txt
+--let $assert_select=CREATE VECTOR INDEX
+--let $assert_count=3
+--source include/assert_grep.inc
+--let $assert_text=Auxiliary rows are not separate binlog row events
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector-basic-binlog.txt
+--let $assert_select=Table_map: .*vector_index_
+--let $assert_count=0
+--source include/assert_grep.inc
+--let $assert_text=Base-table row events are present
+--let $assert_file=$MYSQLTEST_VARDIR/tmp/vector-basic-binlog.txt
+--let $assert_select=Table_map: `test`\.`t[12]`
+--let $assert_count=6
+--source include/assert_grep.inc
 DROP INDEX vec_index ON t1;
 DROP INDEX vec_index_2 ON t2;
-
-
+DROP INDEX second_index ON t2;
 --source include/rpl/sync_to_replica.inc
---echo #Test: On Replica, customers can create indexes directly.
---echo # create vector index
-CREATE VECTOR INDEX vec_index ON t1(j) DISTANCE_MEASURE=cosine;
-SELECT table_name, index_name, index_type, dist_measure, status FROM information_schema.innodb_vector_indexes;
-
-
+--echo # Replicated index drops remove all three definitions
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND index_name IN ('vec_index','vec_index_2','second_index');
+--let $assert_text=Replicated index drops remove all three definitions
+--let $rpl_assert_value= `SELECT COUNT(*)=0 FROM information_schema.statistics WHERE table_schema='test' AND index_name IN ('vec_index','vec_index_2','second_index')`
+--let $assert_cond= $rpl_assert_value = 1
+--source include/assert.inc
+--echo # Replicated drops remove auxiliary tables
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Replicated drops remove auxiliary tables
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+CREATE VECTOR INDEX vec_index ON t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=10);
+--let $rpl_vector_table=t1
+--let $rpl_vector_index=vec_index
+--let $rpl_vector_metric=COSINE
+--let $rpl_vector_expected_keys=114,312,929
+--source suite/rpl_gtid/include/assert_vector_replica.inc
 --connection master
-
---echo # cleanup
-DROP TABLE t1;
-DROP TABLE t2;
-
+--echo # Replica-local creation does not add an index to the source
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.statistics
+WHERE table_schema='test' AND index_name='vec_index';
+--let $assert_text=Replica-local creation does not add an index to the source
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+DROP VIEW t1_bytes,t2_bytes;
+DROP TABLE t1,t2;
+--source include/rpl/sync_to_replica.inc
+--echo # Replicated table drop removes replica-local auxiliary storage
+SELECT COUNT(*) INTO @rpl_assert_count
+FROM information_schema.innodb_tables
+WHERE name LIKE 'test/vector_index_%';
+--let $assert_text=Replicated table drop removes replica-local auxiliary storage
+--let $assert_cond= [SELECT @rpl_assert_count] = 0
+--source include/assert.inc
+--remove_file $MYSQLTEST_VARDIR/tmp/vector-basic-binlog.txt
 --source include/rpl/deinit.inc
+--echo Vector replication, restart, binlog and replica-local index checks passed.

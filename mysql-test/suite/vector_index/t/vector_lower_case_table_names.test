@@ -1,5 +1,7 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 --echo Verify lower_case_table_names=1
 SELECT @@lower_case_table_names;
 
@@ -21,15 +23,33 @@ INSERT INTO t1  (i, j) VALUES (1002, string_to_vector('[0,0,0]'));
 
 INSERT INTO t1  (i, J) VALUES (1003, string_to_vector('[0,0,0]'));
 
-CREATE VECTOR INDEX vec_index on T1(j) DISTANCE_MEASURE=l2_squared;
+# Fix the list count so the two definitions are known to be identical before
+# training. An omitted count is chosen by the backend; after reopening, DD
+# contains its effective value, which is not the same request as automatic
+# selection for a new index. Keep the duplicate warning as part of this test.
+CREATE VECTOR INDEX vec_index on T1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 
---error ER_VECTOR_INDEX_OPERATION_ERROR
-CREATE VECTOR INDEX vec_index2 on t1(j) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index2 on t1(j) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=10);
 
 UPDATE t1 SET J = STRING_TO_VECTOR('[1,2,3]') WHERE i = 1;
 
 --echo Verify we can run ANN queries
-SELECT COUNT(*) FROM t1 ORDER BY APPROX_DISTANCE(j, string_to_vector('[1,2,3]'), 'distance_measure=l2_squared') LIMIT 10;
+--disable_query_log
+EXPLAIN FORMAT=JSON INTO @plan SELECT COUNT(*) FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS nearest;
+--let $include_silent= 1
+--let $assert_text= Case-insensitive table lookup must retain the ANN access path
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+--enable_query_log
+SELECT COUNT(*) FROM (SELECT i FROM t1 FORCE INDEX(vec_index) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS nearest;
+
+--disable_query_log
+EXPLAIN FORMAT=JSON INTO @plan SELECT i FROM T1 FORCE INDEX(vec_index2) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY;
+--let $assert_text= Case-insensitive lookup must preserve the second ANN index
+let $assert_cond= [SELECT JSON_SEARCH(@plan,"one","index_distance_scan") IS NOT NULL] = 1;
+--source include/assert.inc
+--enable_query_log
+SELECT COUNT(*) FROM (SELECT i FROM T1 FORCE INDEX(vec_index2) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[1,2,3]'), 'EUCLIDEAN') FETCH APPROXIMATE FIRST 10 ROWS ONLY) AS nearest;
 
 CHECK TABLE t1;
 CHECK TABLE T1;

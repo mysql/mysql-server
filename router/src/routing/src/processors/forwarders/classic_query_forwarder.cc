@@ -1098,7 +1098,7 @@ class InterceptedStatementsParser : public ShowWarningsParser {
       if (accept(WARNINGS)) {
         stdx::expected<Limit, std::string> limit_res;
 
-        if (accept(LIMIT)) {  // optional limit
+        if (accept(LIMIT_SYM)) {  // optional limit
           limit_res = limit();
         }
 
@@ -1119,7 +1119,7 @@ class InterceptedStatementsParser : public ShowWarningsParser {
       } else if (accept(ERRORS)) {
         stdx::expected<Limit, std::string> limit_res;
 
-        if (accept(LIMIT)) {
+        if (accept(LIMIT_SYM)) {
           limit_res = limit();
         }
 

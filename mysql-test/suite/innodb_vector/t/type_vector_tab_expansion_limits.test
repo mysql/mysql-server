@@ -1,0 +1,3 @@
+--source suite/vector_index/include/have_ivf_aux_table.inc
+--let $capacity_backend=IVF_AUX_TABLE
+--source suite/innodb_vector/include/ann_expansion_limits.inc

@@ -48,6 +48,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #ifndef UNIV_HOTBACKUP
 #include "pars0types.h"
 #include "que0types.h"
+#include "vector0types.h"
 #endif /* !UNIV_HOTBACKUP */
 
 /** Creates an update vector object.
@@ -721,6 +722,8 @@ inline std::ostream &operator<<(std::ostream &out, const Binary_diff_vector &) {
 /* Update node structure which also implements the delete operation
 of a row */
 
+struct row_vector_update_t;
+
 struct upd_node_t {
   que_common_t common; /*!< node type: QUE_NODE_UPDATE */
   bool is_delete;      /* true if delete, false if update */
@@ -796,6 +799,23 @@ struct upd_node_t {
   /** When there is a lock wait error, this remembers current position of
   the multi-value field, before which the values have been updated. */
   uint32_t upd_multi_val_pos;
+
+  /** Exact clustered mutations owning vector-posting changes. A primary-key
+  update creates separate delete and insert undo records, so these identities
+  must not be reconstructed from the transaction's current undo counter. */
+  innobase_vector_mutation_context vector_delete_context;
+  innobase_vector_mutation_context vector_insert_context;
+
+  /** Prepared vector callback inputs, owned by heap and retained across lock
+  waits. With row == nullptr these are a selective capture of vector-only
+  maintenance, not a complete old/new row. */
+  row_vector_update_t *vector_updates;
+
+  /** A current-read UPDATE of a row outside the active snapshot makes that
+  row visible to its writer. Refresh vector posting versions too, including
+  when neither the vector nor the clustered key changes. Retained across
+  secondary-index lock waits. */
+  bool vector_refresh_visibility;
 
   ulint magic_n;
 };

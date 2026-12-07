@@ -89,7 +89,7 @@ DELETE FROM mysql.time_zone_transition      WHERE time_zone_id = @tzid;
 DELETE FROM mysql.time_zone                 WHERE time_zone_id = @tzid;
 ALTER TABLE mysql.time_zone AUTO_INCREMENT = 9;
 SET TIME_ZONE= '+00:00';
-CREATE TABLE t1 (event CHAR(2), dt DATE, offset INT);
+CREATE TABLE t1 (event CHAR(2), dt DATE, `offset` INT);
 INSERT INTO mysql.time_zone VALUES (NULL, 'N');
 SET @tzid= LAST_INSERT_ID();
 SET @now= UNIX_TIMESTAMP();

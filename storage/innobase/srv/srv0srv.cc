@@ -457,7 +457,7 @@ const ulong srv_idle_flush_pct_default = 100;
 ulong srv_idle_flush_pct = srv_idle_flush_pct_default;
 
 /** Switch off vector index memory regulation */
-bool srv_innodb_cloudsql_vector_mem_regulation = true;
+bool srv_vector_tab_mem_regulation = true;
 
 /* This parameter is deprecated. Use srv_n_io_[read|write]_threads
 instead. */

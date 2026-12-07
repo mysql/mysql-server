@@ -165,7 +165,7 @@ SET debug = '+d,skip_dd_table_access_check';
 ########################################################################
 # The actual DD version stored on disk.
 ########################################################################
-DD_VERSION=90200
+DD_VERSION=260700
 ########################################################################
 # List the CREATE TABLE statements for the DD tables.
 # Mask the AUTO INCREMENT counter, which is not
@@ -377,8 +377,8 @@ indexes	CREATE TABLE `indexes` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `table_id` bigint unsigned NOT NULL,
   `name` varchar(64) CHARACTER SET utf8mb3 COLLATE utf8mb3_tolower_ci NOT NULL,
-  `type` enum('PRIMARY','UNIQUE','MULTIPLE','FULLTEXT','SPATIAL') COLLATE utf8mb3_bin NOT NULL,
-  `algorithm` enum('SE_SPECIFIC','BTREE','RTREE','HASH','FULLTEXT') COLLATE utf8mb3_bin NOT NULL,
+  `type` enum('PRIMARY','UNIQUE','MULTIPLE','FULLTEXT','SPATIAL','VECTOR') COLLATE utf8mb3_bin NOT NULL,
+  `algorithm` enum('SE_SPECIFIC','BTREE','RTREE','HASH','FULLTEXT','IVF_AUX_TABLE') COLLATE utf8mb3_bin NOT NULL,
   `is_algorithm_explicit` tinyint(1) NOT NULL,
   `is_visible` tinyint(1) NOT NULL,
   `is_generated` tinyint(1) NOT NULL,
@@ -734,5 +734,5 @@ Warnings:
 Warning	1681	Integer display width is deprecated and will be removed in a future release.
 include/assert.inc [The group concat max length is sufficient.]
 CHECK_STATUS
-The schema checksum corresponds to DD version 90500.
+The schema checksum corresponds to DD version 100000.
 include/assert.inc [The schema checksum corresponds to a known DD version.]

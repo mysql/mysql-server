@@ -32,11 +32,17 @@ this program; if not, write to the Free Software Foundation, Inc.,
 
 #include <assert.h>
 #include <sys/types.h>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
 #include "create_field.h"
 #include "field.h"
 #include "handler.h"
+#include "mem0mem.h"
 #include "mysql/components/services/bulk_data_service.h"
 #include "mysql/components/services/clone_protocol_service.h"
+#include "vector0types.h"
 
 #include "row0pread-adapter.h"
 #include "row0pread-histogram.h"
@@ -104,14 +110,19 @@ class ha_innobase : public handler {
     return HA_KEY_ALG_BTREE;
   }
 
+  bool validate_vector_index_options(THD *thd,
+                                     const KEY_CREATE_INFO &create_info,
+                                     KEY *key_info) const override;
+
+  bool vector_index_scan_is_supported(uint keynr) override;
+
+  void configure_vector_scan(ha_rows nrows, bool might_ask_for_more) override;
+  void column_bitmaps_signal() override;
+  Distance_scan_cost distance_scan_cost(uint keynr, ha_rows limit,
+                                        double rows) override;
+
   /** Check if SE supports specific key algorithm. */
-  bool is_index_algorithm_supported(enum ha_key_alg key_alg) const override {
-    /* This method is never used for FULLTEXT or SPATIAL keys.
-    We rely on handler::ha_table_flags() to check if such keys
-    are supported. */
-    assert(key_alg != HA_KEY_ALG_FULLTEXT && key_alg != HA_KEY_ALG_RTREE);
-    return key_alg == HA_KEY_ALG_BTREE;
-  }
+  bool is_index_algorithm_supported(enum ha_key_alg key_alg) const override;
 
   Table_flags table_flags() const override;
 
@@ -158,6 +169,9 @@ class ha_innobase : public handler {
 
   int index_end() override;
 
+  int index_read_map(uchar *buf, const uchar *key, key_part_map keypart_map,
+                     ha_rkey_function find_flag) override;
+
   int index_read(uchar *buf, const uchar *key, uint key_len,
                  ha_rkey_function find_flag) override;
 
@@ -186,14 +200,6 @@ class ha_innobase : public handler {
 
   int rnd_pos(uchar *buf, uchar *pos) override;
 
-  int cloudsql_vector_ann_search(std::vector<float> &&query,
-                                 VectorSearchOptions search_options,
-                                 VectorSearchResults *results) override;
-
-  int cloudsql_vector_ann_cleanup(int64_t stream_id, void* st_handle) override;
-
-  bool cloudsql_ann_index_usable() override;
-
   int ft_init() override;
 
   void ft_end();
@@ -220,6 +226,8 @@ class ha_innobase : public handler {
   int discard_or_import_tablespace(bool discard, dd::Table *table_def) override;
 
   int extra(ha_extra_function operation) override;
+
+  int finish_copy_build(dd::Table *table_def) override;
 
   int reset() override;
 
@@ -263,8 +271,6 @@ class ha_innobase : public handler {
   @param[in]    lock_type       lock type
   @return 0 or error code */
   int start_stmt(THD *thd, thr_lock_type lock_type) override;
-
-  void position(uchar *record);
 
   int records(ha_rows *num_rows) override;
 
@@ -642,7 +648,18 @@ class ha_innobase : public handler {
  private:
   void update_thd();
 
-  int change_active_index(uint keynr);
+  int change_active_index(uint keynr, bool prepare_row_access = true);
+
+  void clear_nn_scan_state();
+  int prepare_nn_scan(uchar *buf, const uchar *key_ptr, uint key_len);
+  int read_next_nn_candidate(uchar *buf);
+  /** Read an InnoDB search tuple. Optional visible_trx_id is supported only
+  for a full, exact clustered-key, non-locking MVCC lookup with an active read
+  view. It describes the version returned in buf, including undo reconstruction,
+  and is valid only on success. No prefetching is performed when requested.
+  Secondary indexes, intrinsic tables and HANDLER/API reads are unsupported. */
+  int index_read_innodb_tuple(uchar *buf, ha_rkey_function find_flag,
+                              trx_id_t *visible_trx_id = nullptr);
 
   dberr_t innobase_lock_autoinc();
 
@@ -817,6 +834,34 @@ class ha_innobase : public handler {
   etc. */
   ulint m_stored_select_lock_type;
 
+  /** Scan cursor for the current HA_READ_NEAREST_NEIGHBOR query. */
+  innobase_vector_query_cursor m_nn_cursor;
+  using NnKey =
+      std::basic_string<char, std::char_traits<char>, ut::allocator<char>>;
+  /** Visible own-written base keys already offered by this scan. Bounded by
+  tuning.max_neighbors, before SQL filtering; ordinary snapshot rows need no
+  deduplication. Both key bytes and container allocations are instrumented. */
+  std::unordered_set<NnKey, std::hash<std::string_view>, std::equal_to<NnKey>,
+                     ut::allocator<NnKey>>
+      m_nn_seen_own_keys{ut::allocator<NnKey>(mem_key_vector_own_keys)};
+  /** Caller-owned key descriptors; field bytes belong to m_nn_cursor. */
+  std::unique_ptr<mem_heap_t, decltype(&mem_heap_free)> m_nn_key_heap{
+      nullptr, mem_heap_free};
+  dtuple_t *m_nn_key{nullptr};
+  innobase_vector_search_request m_nn_options;
+
+  /** Key number used to build the current NN candidate list. */
+  uint m_nn_query_index{MAX_KEY};
+
+  /** True while serving rows from m_nn_cursor. */
+  bool m_nn_scan_active{false};
+
+  /** The current ANN execution has built its clustered-row template. Vector
+  proposals do not consume a row template, so index switches can retain it.
+  Column/hint changes, template construction and scan/statement reset invalidate
+  this flag. It owns no allocation and never survives a new ANN execution. */
+  bool m_nn_clustered_template_ready{false};
+
   /** If mysql has locked with external_lock() */
   bool m_mysql_has_locked;
 
@@ -844,10 +889,6 @@ extern const struct _ft_vft ft_vft_result;
 @param[in]      thd       Session instance, or nullptr to query the global
                           innodb_parallel_read_threads value. */
 ulong thd_parallel_read_threads(THD *thd);
-
-/** Return true if parallel vector search is enabled for this session.
-@param[in]      thd       Session instance, or nullptr */
-bool thd_parallel_vector_search_enabled(const THD *thd);
 
 /** Structure Returned by ha_innobase::ft_init_ext() */
 typedef struct new_ft_info {
@@ -997,7 +1038,8 @@ class create_table_info_t {
   create_table_info_t(THD *thd, TABLE *form, HA_CREATE_INFO *create_info,
                       char *table_name, char *remote_path, char *tablespace,
                       bool file_per_table, bool skip_strict, uint32_t old_flags,
-                      uint32_t old_flags2, bool is_partition)
+                      uint32_t old_flags2, bool is_partition,
+                      bool copy_build = false)
       : m_thd(thd),
         m_trx(thd_to_trx(thd)),
         m_form(form),
@@ -1009,7 +1051,8 @@ class create_table_info_t {
         m_flags(old_flags),
         m_flags2(old_flags2),
         m_skip_strict(skip_strict),
-        m_partition(is_partition) {}
+        m_partition(is_partition),
+        m_copy_build(copy_build) {}
 
   /** Initialize the object. */
   int initialize();
@@ -1190,6 +1233,9 @@ class create_table_info_t {
 
   /** True if this table is a partition */
   bool m_partition;
+
+  /** Initialize vector indexes for subsequent destination-row copying. */
+  bool m_copy_build;
 };
 
 /** Class of basic DDL implementation, for CREATE/DROP/RENAME TABLE */
@@ -1213,6 +1259,8 @@ class innobase_basic_ddl {
   @param[in]    old_flags2      old Table flags2
   @param[in]    old_dd_table    Table def for old table. Used in truncate or
                                 while adding a new partition
+  @param[in]    copy_build      Destination receives copied rows; prepare its
+                                vector indexes before copying begins
   @return       error number
   @retval       0 on success */
   template <typename Table>
@@ -1220,7 +1268,8 @@ class innobase_basic_ddl {
                          HA_CREATE_INFO *create_info, Table *dd_tab,
                          bool file_per_table, bool evictable, bool skip_strict,
                          uint32_t old_flags, uint32_t old_flags2,
-                         const dd::Table *old_dd_table);
+                         const dd::Table *old_dd_table,
+                         bool copy_build = false);
 
   /** Drop an InnoDB table.
   @tparam               Table           dd::Table or dd::Partition

@@ -1,0 +1,8 @@
+!include ../my.cnf
+
+[mysqld]
+innodb_vector_tab_test_mode=ON
+
+[ENV]
+MASTER_MYPORT= @mysqld.1.port
+REPLICA_MYPORT= @mysqld.2.port

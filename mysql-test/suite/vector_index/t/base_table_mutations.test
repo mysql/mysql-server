@@ -1,16 +1,45 @@
 # Copyright 2026 Google LLC
 
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
 use test;
 
 --disable_query_log
 --source suite/vector_index/include/setup_gloveds_table.inc
 --enable_query_log
 
-CREATE TABLE t1 (id int primary key, name VARCHAR(10), emb vector(3) using varbinary);
-INSERT INTO t1 SELECT id, "name", substr(embeddings,1,12) FROM gloveds;
+CREATE TABLE t1 (id int primary key, name VARCHAR(10), emb vector(3));
+INSERT INTO t1 SELECT id, "name", substr(CAST(embeddings AS BINARY),1,12) FROM gloveds;
 
 --echo # create vector index
-CREATE VECTOR INDEX vec_index ON t1(emb) DISTANCE_MEASURE=l2_squared;
+CREATE VECTOR INDEX vec_index ON t1(emb) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+
+# Confirm the two helper queries exercise distinct access paths under the common
+# syntax, rather than accidentally comparing ANN with itself.
+--disable_query_log
+EXPLAIN FORMAT=JSON INTO @knn_plan
+  SELECT id, vector_to_string(emb) FROM t1 IGNORE INDEX(vec_index)
+  WHERE emb IS NOT NULL
+  ORDER BY vector_distance(emb,string_to_vector('[10,10,10]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= Exhaustive reference must not use a vector distance scan
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT JSON_SEARCH(@knn_plan,'one','index_distance_scan') IS NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+EXPLAIN FORMAT=JSON INTO @ann_plan
+  SELECT id, vector_to_string(emb) FROM t1 FORCE INDEX(vec_index)
+  WHERE emb IS NOT NULL
+  ORDER BY vector_distance(emb,string_to_vector('[10,10,10]'),'EUCLIDEAN') FETCH APPROXIMATE FIRST 1 ROWS ONLY;
+--let $assert_text= ANN mutation checks must exercise the vector distance scan
+--let $_vector_saved_assert_escape=$assert_escape
+--let $assert_escape=1
+let $assert_cond=
+  [SELECT JSON_SEARCH(@ann_plan,'one','index_distance_scan') IS NOT NULL] = 1;
+--source include/assert.inc
+--let $assert_escape=$_vector_saved_assert_escape
+--enable_query_log
 
 
 --echo # Test Case 1: Altering the embedding column in base table.
@@ -119,8 +148,8 @@ SELECT mutations FROM information_schema.innodb_vector_indexes WHERE INDEX_NAME 
 --source suite/vector_index/include/get_closest_vector.inc
 
 SELECT id, vector_to_string(emb),
-       vector_distance(emb, string_to_vector('[10,10,10]')) dist
-FROM t1 WHERE vector_distance(emb, string_to_vector('[10,10,10]')) IS NOT NULL ORDER BY dist LIMIT 1;
+       ROUND(vector_distance(emb, string_to_vector('[10,10,10]')),6) dist
+FROM t1 IGNORE INDEX(vec_index) WHERE vector_distance(emb, string_to_vector('[10,10,10]')) IS NOT NULL ORDER BY dist FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 
 ROLLBACK;
 SET autocommit = 1;
@@ -130,8 +159,8 @@ SELECT mutations FROM information_schema.innodb_vector_indexes WHERE INDEX_NAME 
 --source suite/vector_index/include/get_closest_vector.inc
 
 SELECT id, vector_to_string(emb),
-       vector_distance(emb, string_to_vector('[10,10,10]')) dist
-FROM t1 WHERE vector_distance(emb, string_to_vector('[10,10,10]')) IS NOT NULL ORDER BY dist LIMIT 1;
+       ROUND(vector_distance(emb, string_to_vector('[10,10,10]')),6) dist
+FROM t1 IGNORE INDEX(vec_index) WHERE vector_distance(emb, string_to_vector('[10,10,10]')) IS NOT NULL ORDER BY dist FETCH APPROXIMATE FIRST 1 ROWS ONLY;
 
 
 --echo # Test Case 8: Inserting, altering PK, & deleting NULL vector row with rollback

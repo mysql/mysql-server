@@ -67,9 +67,9 @@ mysqlx_generate_document_id(@@auto_increment_offset, @@auto_increment_increment)
 0000XXXXXXXX0000000000000070
 0000XXXXXXXX0000000000000078
 0000XXXXXXXX0000000000000080
-CREATE PROCEDURE my_procedure(IN offset INT, IN increment INT)
+CREATE PROCEDURE my_procedure(IN `offset` INT, IN increment INT)
 BEGIN
-SELECT mysqlx_generate_document_id(offset, increment) AS document_id;
+SELECT mysqlx_generate_document_id(`offset`, increment) AS document_id;
 END ||
 CALL my_procedure(16, 8);
 document_id

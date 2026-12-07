@@ -1,0 +1,29 @@
+SET @one=REPEAT(UNHEX('0000803F'),768),@zero=REPEAT(UNHEX('00000000'),768),
+@negative=REPEAT(UNHEX('000080BF'),768);
+include/assert.inc [Existing metrics and aliases keep their SQL meaning]
+SET @metric=CONVERT('EUCLIDEAN' USING utf16);
+PREPARE distance_stmt FROM 'SELECT VECTOR_DISTANCE(?,?,?) INTO @score';
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '?) INTO @score' at line 1
+SET @tail=REPEAT(UNHEX('0000803F'),17),@z17=REPEAT(UNHEX('00000000'),17),
+@nan17=CONCAT(UNHEX('0000C07F'),REPEAT(UNHEX('0000803F'),16)),
+@inf17=CONCAT(UNHEX('0000807F'),REPEAT(UNHEX('0000803F'),16));
+include/assert.inc [The block and tail agree and zero norm still takes precedence]
+SELECT VECTOR_DISTANCE(@nan17,@tail,COSINE);
+SELECT VECTOR_DISTANCE(@inf17,@tail,EUCLIDEAN);
+SELECT VECTOR_DISTANCE(@nan17,@tail,DOT);
+SELECT VECTOR_DISTANCE(UNHEX('0102'),@tail,EUCLIDEAN);
+SELECT VECTOR_DISTANCE(@one,@zero,'not-a-metric');
+SET @tiny=REPEAT(UNHEX('01000000'),17),@huge=REPEAT(UNHEX('FFFF7F7F'),17),
+@minus_huge=REPEAT(UNHEX('FFFF7FFF'),17);
+include/assert.inc [Finite float32 extremes do not underflow to zero or overflow double]
+include/assert.inc [Raw binary vectors retain the existing length behavior]
+CREATE TABLE distance_metrics(id INT PRIMARY KEY);
+INSERT INTO distance_metrics VALUES(1),(2);
+SELECT SUM(VECTOR_DISTANCE(@one,@zero,IF(id=1,EUCLIDEAN,DOT)))
+INTO @score FROM distance_metrics;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'IF(id=1,EUCLIDEAN,DOT)))
+INTO @score FROM distance_metrics' at line 1
+DROP TABLE distance_metrics;
+SET @one=NULL,@zero=NULL,@negative=NULL,@metric=NULL,@score=NULL,@tail=NULL,
+@z17=NULL,@nan17=NULL,@inf17=NULL,@tiny=NULL,@huge=NULL,@minus_huge=NULL;
+# CPU-independent distance kernels preserve SQL argument and error semantics
