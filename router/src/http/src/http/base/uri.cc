@@ -27,6 +27,7 @@
 
 #include <string.h>
 
+#include <algorithm>
 #include <deque>
 #include <memory>
 #include <sstream>
@@ -195,9 +196,15 @@ std::string Uri::join() const {
 std::string http_uri_path_canonicalize(const std::string &uri_path) {
   if (uri_path.empty()) return "/";
 
+  // Windows accepts '\' as a directory separator too. Treat it like '/' here,
+  // otherwise a segment like "..\.." is not recognized as "go up" and the
+  // resulting path escapes the directory it is later appended to.
+  std::string path(uri_path);
+  std::replace(path.begin(), path.end(), '\\', '/');
+
   std::deque<std::string> sections;
 
-  std::istringstream ss(uri_path);
+  std::istringstream ss(path);
   for (std::string section; std::getline(ss, section, '/');) {
     if (section == "..") {
       // remove last item on the stack
@@ -209,7 +216,7 @@ std::string http_uri_path_canonicalize(const std::string &uri_path) {
     }
   }
 
-  bool has_trailing_slash = uri_path.back() == '/';
+  bool has_trailing_slash = path.back() == '/';
   if (has_trailing_slash) sections.emplace_back("");
 
   auto out = "/" + mysql_harness::join(sections, "/");

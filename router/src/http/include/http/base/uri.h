@@ -110,6 +110,7 @@ class HTTP_COMMON_EXPORT Uri {
  * /a/../ | /
  * /../a/ | /a/
  * /../a  | /a
+ * /..\a  | /a
  */
 HTTP_COMMON_EXPORT std::string http_uri_path_canonicalize(
     const std::string &uri_path);

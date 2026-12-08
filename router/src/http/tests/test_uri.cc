@@ -74,7 +74,12 @@ INSTANTIATE_TEST_SUITE_P(
         std::make_tuple("single dot", "/./", "/"),
         std::make_tuple("single dot, no trailing slash", "/.", "/"),
         std::make_tuple("one up", "/a/../", "/"),
-        std::make_tuple("same level", "/a/./", "/a/")),
+        std::make_tuple("same level", "/a/./", "/a/"),
+        std::make_tuple("backslash is a separator", "/a\\b/", "/a/b/"),
+        std::make_tuple("no escape root, backslash", "/..\\a", "/a"),
+        std::make_tuple("one up, backslash", "/a\\..\\b", "/b"),
+        std::make_tuple("no escape root, mixed separators", "/a/..\\..\\b",
+                        "/b")),
     [](testing::TestParamInfo<ConanicalizeTestParam> param_info) {
       return sanitise(std::get<0>(param_info.param));
     });
