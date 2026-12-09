@@ -1,0 +1,26 @@
+CREATE TABLE cold_registry (id INT PRIMARY KEY, v VECTOR(3) NOT NULL);
+INSERT INTO cold_registry WITH RECURSIVE n(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+SELECT i, TO_VECTOR(CONCAT('[',i,',',MOD(i,17),',1]')) FROM n;
+CREATE VECTOR INDEX vi ON cold_registry(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN);
+# restart
+SET DEBUG_SYNC='ivf_aux_table_provisional_open SIGNAL provisional WAIT_FOR resume_open';
+SELECT COUNT(*) AS base_rows FROM cold_registry;
+SET DEBUG_SYNC='now WAIT_FOR provisional';
+SELECT COUNT(*) INTO @during FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.cold_registry' AND index_name='vi';
+SET @winner=NULL;
+SELECT COUNT(*) INTO @dd_rows FROM information_schema.innodb_indexes
+WHERE name='vi';
+SELECT COUNT(*) INTO @winner FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.cold_registry' AND index_name='vi';
+SET DEBUG_SYNC='now SIGNAL resume_open';
+base_rows
+1000
+SELECT COUNT(*) INTO @after FROM information_schema.innodb_vector_indexes
+WHERE table_name='test.cold_registry' AND index_name='vi';
+SET DEBUG_SYNC='RESET';
+DROP TABLE cold_registry;
+SELECT @during AS provisional_entries, @winner AS winner_entries, @after AS surviving_entries;
+provisional_entries	winner_entries	surviving_entries
+0	1	1

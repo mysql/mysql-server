@@ -151,7 +151,7 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
   ut_a(vec_info->sub_table_id() != 0);
   ut_a(vec_info->index() == nullptr);
   vec_info->set_index(kmeans_index);
-  index_registry->register_persistent_index(index->id, vec_info);
+  index_registry->register_persistent_index(*vec_info);
   ib::info() << "Step 2: Complete: Generating vector index object";
 
   if (trx_is_interrupted(trx)) {

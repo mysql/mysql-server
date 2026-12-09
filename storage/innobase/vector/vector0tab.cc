@@ -88,6 +88,9 @@ class innobase_vector_ivf_aux_table_index final : public innobase_vector_index {
     auto *index = owner();
     ut_ad(dict_sys_mutex_own());
     ut_ad(m_info && m_info->index());
+    // Concurrent opens construct independent runtimes. Only the descriptor
+    // selected for the dictionary cache may publish its runtime to I_S.
+    ib_vector::index_registry->register_persistent_index(*m_info);
     m_info->mark_unusable_if_needed(index);
   }
   void set_storage_dd_properties(dd::Properties *) const override;
@@ -632,6 +635,7 @@ bool innobase_vector_ivf_aux_table_index::open_from_dd(
   }
   m_info->read_from_dd(metadata, index);
   m_info->mark_unusable_if_needed(index, false);
+  DEBUG_SYNC_C("ivf_aux_table_provisional_open");
   // Preserve Google's ability to open a table with an unusable vector index.
   // ANN/DML check the runtime state; ordinary access and DROP remain possible.
   return true;

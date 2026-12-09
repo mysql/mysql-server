@@ -9,13 +9,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
 
 #include "kmeans0index.h"
+#include "ut0lst.h"
 #include "vector-common/vector_constants.h"
 #include "vector0persist.h"
 #include "vector0tab_service.h"
@@ -64,6 +63,9 @@ class VectorIndexInfo : private ut::Non_copyable {
   // IndexRegistry needs to access the per-index latch, but we don't want to
   // expose this latch to the general public.
   friend class IndexRegistry;
+  /** Link in IndexRegistry::m_indexes. After construction, hold the registry
+  S- or X-latch to read these links and its X-latch to change them. */
+  UT_LIST_NODE_T(VectorIndexInfo) m_registry_node{};
   friend class KMeansIndex;
 
  public:
@@ -272,79 +274,34 @@ class IndexRegistry {
   void i_s_info(std::vector<VectorIndexStats> &vector_info);
   void i_s_memory_info(VectorIndexMemoryInfo &info);
 
-  /** Register a persistent index
-  @param[in]    index_id     dict_index_t::id of vector index
-  @param[in]    info         vector index info
-  @return true on success */
-  bool register_persistent_index(space_index_t index_id,
-                                 std::shared_ptr<VectorIndexInfo> info) {
+  /** Publish a descriptor for memory regulation and I_S. The dictionary
+  owner keeps it alive until unregister_persistent_index() returns. */
+  void register_persistent_index(VectorIndexInfo &info) {
     rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-    auto ret = m_persistent_index_map.insert({index_id, info});
-    m_index_lrd.push_back(index_id);
-    if (info->is_ready()) {
-      auto size = info->tree_size();
+    ut_ad(!is_registered(info));
+    UT_LIST_ADD_LAST(m_indexes, &info);
+    if (info.is_ready()) {
+      auto size = info.tree_size();
       DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_index_size;);
       m_index_memory.fetch_add(size);
     }
     rw_lock_x_unlock(&m_latch);
-    return ret.second;
   }
 
-  /** Unregister a persistent index
-  @param[in]    index_id     dict_index_t::id of vector index
-  @return true on success */
-  bool unregister_persistent_index(space_index_t index_id) {
+  /** A discarded provisional descriptor has no registration to release. */
+  void unregister_persistent_index(VectorIndexInfo &info) {
     rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-
-    size_t freed = 0;
-
-    {
-      auto to_remove = m_persistent_index_map.find(index_id);
-
-      if (to_remove == m_persistent_index_map.end()) {
-        rw_lock_x_unlock(&m_latch);
-        ib::warn() << "Vector index already unregistered";
-        return true;
-      }
-
-      // must obtain an X-latch to delete an index, or else we may race with
-      // another thread that is using this index.
-      rw_lock_x_lock(&to_remove->second->m_latch, UT_LOCATION_HERE);
-      rw_lock_x_unlock(&to_remove->second->m_latch);
-
-      // since index_registry is still under X-latch, nobody can visit this
-      // to_remove index, even it is unlocked from index level
-
-      if (to_remove->second->is_ready() &&
-          to_remove->second->index()->releasable()) {
-        freed = to_remove->second->tree_size();
+    if (is_registered(info)) {
+      rw_lock_x_lock(&info.m_latch, UT_LOCATION_HERE);
+      if (info.is_ready() && info.index()->releasable()) {
+        auto freed = info.tree_size();
         DBUG_EXECUTE_IF("vector_mem_mgmt_test", freed = m_fake_index_size;);
+        m_index_memory.fetch_sub(freed);
       }
+      UT_LIST_REMOVE(m_indexes, &info);
+      rw_lock_x_unlock(&info.m_latch);
     }
-
-    // by now the to_remove is already out-of-scope
-
-    auto ret = m_persistent_index_map.erase(index_id);
-    auto itr = std::find(m_index_lrd.begin(), m_index_lrd.end(), index_id);
-    ut_a(itr != m_index_lrd.end());
-    m_index_lrd.erase(itr);
-    m_index_memory.fetch_sub(freed);
-
-    // by now, there are no traces for that index left, even phantom ones
-
     rw_lock_x_unlock(&m_latch);
-
-    return ret == 1;
-  }
-
-  /** Check if a persistent index is registered
-  @param[in]    index_id     dict_index_t::id of vector index
-  @return true if index is registered */
-  bool persistent_index_registered(space_index_t index_id) {
-    rw_lock_s_lock(&m_latch, UT_LOCATION_HERE);
-    auto ret = m_persistent_index_map.contains(index_id);
-    rw_lock_s_unlock(&m_latch);
-    return ret;
   }
 
   /** Request some index memory to inflate a vector index
@@ -409,12 +366,22 @@ class IndexRegistry {
     rw_lock_t m_latch;
   };
 
-  /** Map of persistent vector indexes */
-  std::unordered_map<space_index_t, std::shared_ptr<VectorIndexInfo>>
-      m_persistent_index_map;
+  /** Whether this descriptor's runtime is published for memory regulation
+  and INFORMATION_SCHEMA. A cold open that loses the dictionary cache race
+  discards its provisional runtime without registering it.
+  @pre The caller holds the registry X-latch. */
+  bool is_registered(const VectorIndexInfo &info) const {
+    ut_ad(rw_lock_own(&m_latch, RW_LOCK_X));
+    // A member is either the head (possibly a singleton) or has a predecessor.
+    // UT_LIST_REMOVE clears both links.
+    return UT_LIST_GET_FIRST(m_indexes) == &info ||
+           info.m_registry_node.prev != nullptr;
+  }
 
-  /** List of all vector indexes roughly in the recently deflated order */
-  std::list<space_index_t> m_index_lrd;
+  /** Registered runtimes in roughly the order of their last deflation. Hold
+  m_latch in S or X mode to traverse, and in X mode to insert, move or remove
+  a runtime. */
+  UT_LIST_BASE_NODE_T(VectorIndexInfo, m_registry_node) m_indexes;
 
   /** A backdoor flag to allow disabling memory regulator. This can only be set
   to true once. Once it is set, it cannot be reset. This imples that we can read

@@ -281,8 +281,6 @@ void VectorIndexInfo::read_from_dd(const dd::Properties &p,
 
   auto table_name = index->table->name.m_name;
   auto index_name = index->name();
-  /* Shared pointer to self. */
-  auto vec_info = tab_index_info(index);
 
   DBUG_EXECUTE_IF("simulate_dd_vector_read_error", return;);
 
@@ -352,7 +350,6 @@ void VectorIndexInfo::read_from_dd(const dd::Properties &p,
   ut_d(m_index->debug_bind_owner(this));
   m_index->set_state(INDEX_PENDING_LOAD);
   m_index->set_pk_fixed_len(get_pk_fixed_len(index->table->first_index()));
-  index_registry->register_persistent_index(index->id, vec_info);
 }
 
 void VectorIndexInfo::mark_unusable_if_needed(dict_index_t *index,
@@ -360,12 +357,10 @@ void VectorIndexInfo::mark_unusable_if_needed(dict_index_t *index,
   if (m_index == nullptr) {
     /** We haven't even created the m_index object yet. This can happen, for
     example, when we are trying to read from the DD and an error is encountered.
-    We maintain the invariant that m_index is always non-null and any vector
-    index that we try to read from DD is registered in index_registry. */
+    Create a placeholder so that, if this descriptor wins the cold open,
+    the registry can report the unusable index. */
     auto table_name = index->table->name.m_name;
     auto index_name = index->name();
-    /* Shared pointer to self. */
-    auto vec_info = tab_index_info(index);
 
     VectorCfg dummy_cfg;
 
@@ -376,10 +371,6 @@ void VectorIndexInfo::mark_unusable_if_needed(dict_index_t *index,
         new KMeansIndex(index_name, table_name, std::move(dummy_cfg)));
     ut_d(m_index->debug_bind_owner(this));
     m_index->set_unusable();
-
-    // this is a dummy index, it always has false releasable() return value
-
-    index_registry->register_persistent_index(index->id, vec_info);
   }
 
   /* dict_set_corrupted() persists dynamic metadata. An unpublished table has
@@ -402,7 +393,6 @@ void VectorIndexInfo::mark_unusable_if_needed(dict_index_t *index,
     successfully reading it from DD. This can happen, for example, if we fail
     loading index tree or CHECK TABLE marks the index corrupt or index was
     marked corrupt in dynamic metadata etc. */
-    ut_a(index_registry->persistent_index_registered(index->id));
 
     if (m_index->state() == INDEX_READY_TO_USE ||
         m_index->state() == INDEX_PENDING_LOAD) {
@@ -514,11 +504,10 @@ IndexRegistry::IndexRegistry(size_t total_mem)
 }
 
 IndexRegistry::~IndexRegistry() {
-  if (!m_persistent_index_map.empty()) {
-    ib::error() << "Persistent vector index map is not empty: size: "
-                << m_persistent_index_map.size();
+  if (UT_LIST_GET_LEN(m_indexes) != 0) {
+    ib::error() << "Vector registry is not empty: size: "
+                << UT_LIST_GET_LEN(m_indexes);
   }
-  m_persistent_index_map.clear();
 
   rw_lock_free(&m_latch);
 }
@@ -526,7 +515,7 @@ IndexRegistry::~IndexRegistry() {
 void IndexRegistry::i_s_info(std::vector<VectorIndexStats> &vector_info) {
   vector_info.clear();
   rw_lock_s_lock(&m_latch, UT_LOCATION_HERE);
-  for (const auto &[index_id, index_info] : m_persistent_index_map) {
+  for (const auto *index_info : m_indexes) {
     vector_info.push_back(index_info->fill_i_s_info());
   }
   rw_lock_s_unlock(&m_latch);
@@ -538,7 +527,7 @@ void IndexRegistry::i_s_memory_info(VectorIndexMemoryInfo &info) {
   info.total_memory_ = m_total_memory;
   info.index_memory_ = m_index_memory.load();
   info.training_memory_ = m_training_memory.load();
-  for (const auto &[index_id, index_info] : m_persistent_index_map) {
+  for (const auto *index_info : m_indexes) {
     if (index_info->is_ready()) {
       info.num_loaded_indexes_++;
     }
@@ -687,10 +676,13 @@ bool IndexRegistry::free_up_memory(size_t requested) {
   ut_ad(rw_lock_own(&m_latch, RW_LOCK_X));
 
   size_t released = 0;
-  for (auto itr = m_index_lrd.begin();
-       released < requested && itr != m_index_lrd.end();) {
-    auto index_id = *itr;
-    auto to_deflate = m_persistent_index_map[index_id];
+  // Deflated runtimes move to the tail. End the pass at the original tail
+  // so each runtime gets one turn, even when the request cannot be met.
+  const auto *last = UT_LIST_GET_LAST(m_indexes);
+  for (auto *to_deflate : m_indexes.removable()) {
+    if (released >= requested) {
+      break;
+    }
     // only deflate those in READY_TO_USE state
     if (to_deflate->is_ready()) {
       auto size = to_deflate->tree_size();
@@ -698,15 +690,16 @@ bool IndexRegistry::free_up_memory(size_t requested) {
       DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_index_size;);
       released += size;
       m_index_memory.fetch_sub(size);
-      itr = m_index_lrd.erase(itr);
-      m_index_lrd.push_back(index_id);
+      UT_LIST_REMOVE(m_indexes, to_deflate);
+      UT_LIST_ADD_LAST(m_indexes, to_deflate);
 
       rw_lock_x_lock(&to_deflate->m_latch, UT_LOCATION_HERE);
       // this set_state() will deflate the to_deflate
       to_deflate->index()->set_state(INDEX_PENDING_LOAD);
       rw_lock_x_unlock(&to_deflate->m_latch);
-    } else {
-      ++itr;
+    }
+    if (to_deflate == last) {
+      break;
     }
   }
 
@@ -774,10 +767,8 @@ void index_vector_cleanup(dict_index_t *index) {
   }
 
   // Failed DDL may not have installed runtime state.
-  if (tab_index_info(index) != nullptr &&
-      tab_index_info(index)->index() != nullptr && index_registry != nullptr &&
-      index_registry->persistent_index_registered(index->id)) {
-    index_registry->unregister_persistent_index(index->id);
+  if (tab_index_info(index) != nullptr && index_registry != nullptr) {
+    index_registry->unregister_persistent_index(*tab_index_info(index));
   }
   tab_index_info(index).reset();
 }
