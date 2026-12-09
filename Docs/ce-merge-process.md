@@ -9,10 +9,9 @@ One GitHub Actions run does three things:
 1. **Prepare:** validate the maintainer and source review, then prepare local
    candidates for the source version and every later version. A conflict fails
    this job before any version branch changes.
-2. **Test:** run every affected version in parallel using the ordinary shared
-   `scripts/ci` commands: GCC/Clang debug builds, four MTR shards, unit tests,
-   and formatting. All jobs must succeed. There are no demo shortcuts or CI
-   reuse rules.
+2. **Demo check:** acknowledge each affected version and report that CI was
+   skipped. Revert the demo commit to restore build, MTR, unit, and formatting
+   checks before using this workflow for regular integration.
 3. **Publish:** preserve the original PR commits in a merge commit on the
    target branch, then carry that commit through the newer branches. Push the
    exact tested commits in one atomic Git transaction. Each update requires the

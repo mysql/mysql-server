@@ -167,9 +167,9 @@ def publish(github, policy, plan, directory):
 
     links = [f'- `{step["branch"]}` [`{step["after"][:12]}`]'
              f'(https://github.com/{policy["repository"]}/commit/{step["after"]})' for step in steps]
-    summary = 'Published all tested commits in one atomic push.\n\n' + '\n'.join(links)
+    summary = 'Published all demo candidates in one atomic push. Version CI was skipped.\n\n' + '\n'.join(links)
     github.summary(summary)
-    github.status(pr, 'Merge check', 'success', 'All version jobs passed and the tested commits were published')
+    github.status(pr, 'Merge check', 'success', 'Demo only: version CI skipped; candidates published')
     github.comment(pr, 'publication', summary)
 
 
@@ -188,7 +188,7 @@ def main():
         github.comment(github.pull(number), 'pipeline',
                        'Integration pipeline: ' + os.environ['GITHUB_SERVER_URL'] + '/'
                        + policy['repository'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID']
-                       + '\nAll affected versions must pass before merging. Conflicts or moved branches stop the run.')
+                       + '\nDemo only: version CI is skipped. Review, conflicts, and moved-branch checks still apply.')
         directory.mkdir(parents=True, exist_ok=True)
         steps = prepare(github, policy, number, directory, actor, resolutions)
         with open(os.environ['GITHUB_OUTPUT'], 'a') as output:

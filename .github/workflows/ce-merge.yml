@@ -75,7 +75,7 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           merge-multiple: true
           path: pipeline
-      - name: Publish the tested versions atomically
+      - name: Publish the demo candidates atomically
         env:
           CE_MERGE_TOKEN: ${{ secrets.CE_MERGE_TOKEN }}
         run: python3 -m scripts.ce_merge.pipeline publish
