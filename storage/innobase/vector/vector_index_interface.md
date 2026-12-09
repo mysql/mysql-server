@@ -582,6 +582,9 @@ own_row_changes_upper_bound
 tuning
 ```
 
+The `limit` member holds the requested survivor count `K` from
+`FETCH APPROXIMATE FIRST K ROWS ONLY`.
+
 The `tuning` member, an `innobase_vector_search_tuning`, contains the resolved
 probe settings, expansion-posting allowance,
 candidate cap, and parallel-search settings. The handler obtains these from
@@ -599,7 +602,7 @@ operates.
 
 IVF_AUX_TABLE uses the common `innobase_vector_ivf_capacity()` helper.
 Filtered searches use the candidate cap; unfiltered searches use
-`LIMIT + own-change allowance`, capped safely. The abstract interface does not
+`K + own-change allowance`, capped safely. The abstract interface does not
 expose a heap or require a particular heap implementation; a future backend
 may interpret the search request using its own internal structures.
 

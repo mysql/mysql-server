@@ -15,10 +15,12 @@ before offering that group's candidates to InnoDB and Server. If SQL still
 needs results after consuming those candidates, the scan may search another
 group under the conditions below.
 
-ANN can return fewer rows than the SQL `LIMIT`. It must not report the same
+Request approximate retrieval with `FETCH APPROXIMATE FIRST K ROWS ONLY`.
+An ordinary `LIMIT K` does not enable ANN. An ANN scan can return fewer than
+`K` rows. It must not report the same
 visible base row repeatedly because its index contains multiple postings.
 A join may legitimately produce multiple SQL output rows for one base row;
-those output rows count individually toward the SQL `LIMIT`.
+those output rows count individually toward `K`.
 
 @section ivf_aux_table_tunables_settings_defaults_and_ranges Settings, defaults, and ranges
 
@@ -58,14 +60,14 @@ SET SESSION vector_search_max_expansion_postings = 10000;
 SET SESSION vector_search_parallel = ON;
 SET SESSION innodb_parallel_read_threads = 4;
 
--- Statement-local settings, assuming vectors(v) has a usable vector index:
+-- Statement-local settings for a Euclidean index on vectors(v):
 SELECT /*+ SET_VAR(vector_search_probes=3)
            SET_VAR(vector_search_max_neighbors=1000)
            SET_VAR(vector_search_max_expansion_postings=10000) */ id
 FROM vectors
 WHERE MOD(id, 2) = 0
-ORDER BY VECTOR_DISTANCE(v, @q, 'EUCLIDEAN')
-LIMIT 10;
+ORDER BY VECTOR_DISTANCE(v, @q, EUCLIDEAN)
+FETCH APPROXIMATE FIRST 10 ROWS ONLY;
 ```
 
 A hint supplies settings; it does not by itself force the optimizer to use ANN.
@@ -104,7 +106,7 @@ The following notation defines the values used in the formulas below:
 
 | Symbol | Definition |
 | --- | --- |
-| `K` | Positive, finite SQL survivor limit passed to the ANN scan. Join output rows count individually toward this limit. |
+| `K` | Positive, finite row count in `FETCH APPROXIMATE FIRST K ROWS ONLY`, passed to the ANN scan. Join output rows count individually toward this limit. |
 | `U` | Conservative upper bound on the querying transaction's own changes, supplied by InnoDB. Currently the transaction's undo count when it has modified this table, otherwise `0`. It can overestimate the number of distinct modified rows. |
 | `post_filter` | Whether subsequent SQL filtering or joins may discard a base-row candidate. |
 | `L` | Number of centroid lists in the index. |
@@ -141,7 +143,7 @@ post_filter == false: H = min(N, K + U)
 post_filter == true:  H = N
 ```
 
-`K + U` is computed without arithmetic overflow. Neither a large SQL `LIMIT`
+`K + U` is computed without arithmetic overflow. Neither a large `K`
 nor a large transaction undo count can make `H` exceed `N`. Filtered scans use
 `N` independently of any numeric selectivity estimate.
 
@@ -310,7 +312,7 @@ These examples assume the configured values are within the startup ceilings.
 | The initial group overflows and every retained candidate fails WHERE | Return no survivors. A positive `vector_search_max_expansion_postings` does not permit expansion after overflow. |
 | The initial group is underfilled and SQL still needs rows | Expand if effective `vector_search_max_expansion_postings` is positive and the centroid schedule has more lists. |
 | An expansion group contains many invisible postings | Those postings consume the expansion allowance without occupying collector slots. |
-| SQL `LIMIT` exceeds effective `vector_search_max_neighbors`, and a dense unfiltered group overflows | Retain at most effective `vector_search_max_neighbors` candidates. After delivering them, stop; fewer than `LIMIT` rows can result. |
+| `K` exceeds effective `vector_search_max_neighbors`, and a dense unfiltered group overflows | Retain at most effective `vector_search_max_neighbors` candidates. After delivering them, stop; fewer than `K` rows can result. |
 | Own-written keys fill the admission set but fail WHERE | Omit further own-written proposals. Expansion does not reset the admission set. |
 
 @section ivf_aux_table_tunables_resource_bounds_and_tuning_implications Resource bounds and tuning implications

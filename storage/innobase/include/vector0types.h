@@ -178,7 +178,7 @@ struct innobase_vector_search_tuning {
 
 /** Query facts captured once per cursor, independent of backend collectors. */
 struct innobase_vector_search_request {
-  /** Positive finite SQL LIMIT. Vector indexes offer bounded ANN only. */
+  /** Positive, finite row count requested by FETCH APPROXIMATE. */
   uint64_t limit{0};
   /** SQL filters or joins may reject candidates. No selectivity estimate is
   used: filtered searches use the full candidate capacity. */

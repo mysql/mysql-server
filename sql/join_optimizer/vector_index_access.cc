@@ -43,7 +43,7 @@
 Use the optimizer's NULL-rejecting table information only when the indexed
 field is the sole referenced column of its table. Otherwise that information
 could be explained by a different column, for example in
-COALESCE(DISTANCE(vec, query, 'EUCLIDEAN'), 0) + other_column > 0.
+COALESCE(VECTOR_DISTANCE(vec, query, EUCLIDEAN), 0) + other_column > 0.
 
 @param[in] condition  Resolved predicate with updated table dependencies.
 @param[in] field      Indexed vector field whose NULL rows would be omitted.
@@ -198,8 +198,8 @@ AccessPath *NewAnnSurvivorLimit(THD *thd, AccessPath *child, ha_rows limit) {
   // WHERE or find no matching inner row, so limiting at the scan could return
   // too few results even when more useful proposals are available. Conversely,
   // one base row may produce several legitimate joined rows; each counts
-  // toward the SQL LIMIT. Both optimizers put this node above the supported
-  // streaming filters/joins and below the final distance sort.
+  // toward the requested row count. Both optimizers put this node above
+  // the supported streaming filters/joins and below the final distance sort.
   //
   // Sorting first would drain the candidate stream before this limit could
   // stop it. The selected survivors still need that sort: posting scores may

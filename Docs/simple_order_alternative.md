@@ -94,10 +94,10 @@ flowchart TD
 ```
 
 Edges show parent-to-child pull dependencies and the calls into InnoDB and
-the vector engine. There is no admission-feedback edge from LIMIT to the scan.
+the vector engine. There is no admission-feedback edge from the survivor limit to the scan.
 Some predicates are
 attached within the join subtree rather than in one top-level FilterIterator.
-The diagram omits any redundant outer SQL LIMIT and other wrappers that do
+The diagram omits any redundant outer row-limit iterator and other wrappers that do
 not change this ordering.
 
 This placement matters for three separate reasons:
@@ -105,7 +105,7 @@ This placement matters for three separate reasons:
 1. **Filtering:** limiting raw proposals can underfill the result because some
    proposals fail WHERE or have no qualifying inner match.
 2. **Join fanout:** a document with three qualifying tags contributes three
-   SQL rows. All three count toward LIMIT. Deduplicating these joined rows by
+   SQL rows. All three count toward K. Deduplicating these joined rows by
    document PK would be wrong.
 3. **Early stopping:** sorting below the survivor limit would drain its input
    before the limit could stop candidate production. InnoDB deduplication does
@@ -149,12 +149,12 @@ can have zero, one or several rows per document:
 
 ```sql
 SELECT d.id, t.id AS tag_id, t.label,
-       VECTOR_DISTANCE(d.embedding, @q, 'EUCLIDEAN') AS distance
+       VECTOR_DISTANCE(d.embedding, @q, EUCLIDEAN) AS distance
 FROM documents AS d FORCE INDEX (vi)
 STRAIGHT_JOIN tags AS t ON t.document_id = d.id
 WHERE t.enabled = 1
 ORDER BY distance, t.id
-LIMIT 5;
+FETCH APPROXIMATE FIRST 5 ROWS ONLY;
 ```
 
 `STRAIGHT_JOIN` is used here only to make the driving-table relationship
@@ -169,7 +169,7 @@ tables. A separately materialized intermediate table is not inherently
 necessary for that supported shape.
 
 For example, if the first surviving document produces three enabled tags and
-the next produces three, LIMIT 5 admits three rows from the first visit and
+the next produces three, the survivor limit of five admits three rows from the first visit and
 two from the second. Sorting orders those five rows. Later duplicate ANN
 proposals for the same own-written document are rejected inside InnoDB before
 Server can repeat its join fanout; the remaining rows of the current visit
@@ -255,7 +255,7 @@ is run by both IVF and IVF_AUX_TABLE wrappers, under both optimizers. It checks:
   without an expression-preservation stage.
 - Direct RAND and stored-function tiebreakers retain ANN with preservation,
   including deterministic stored functions, joined output and prepared queries.
-- With more eligible rows than LIMIT, expression evaluation is limited to K
+- With more than K eligible rows, expression evaluation is limited to K
   survivors. Joined fanout counts as SQL rows, not distinct vector-table PKs.
 - Ordinary-access controls check expression values independently of ANN.
 
@@ -272,8 +272,8 @@ ORDER BY. Correct preservation displays -3,-2,-1 and makes three calls.
 
 Use a disposable schema on a build supporting IVF_AUX_TABLE. The fixture
 loads enough rows to train the index, then restricts the example to the three
-equal-distance rows. The ordinary-scan control can also be run by replacing
-`FORCE INDEX(vi)` with `IGNORE INDEX(vi)`.
+equal-distance rows. For an exact control, replace only
+`FETCH APPROXIMATE FIRST 3 ROWS ONLY` with `LIMIT 3`.
 Run the SELECT under both optimizer settings, resetting `@calls` each time.
 Creating a stored function requires the usual privileges and, where binary
 logging is enabled, the applicable stored-function creation policy.
@@ -301,14 +301,14 @@ SET vector_search_probes=1, vector_search_max_neighbors=1000,
     vector_search_max_expansion_postings=0;
 SET optimizer_switch='hypergraph_optimizer=off';
 SET @calls=0;
-SELECT id, DISTANCE(v,@q,'EUCLIDEAN') AS d, audit_seq(id) AS s
-FROM t FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s LIMIT 3;
+SELECT id, VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d, audit_seq(id) AS s
+FROM t FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS ONLY;
 SELECT @calls;
 
 SET optimizer_switch='hypergraph_optimizer=on';
 SET @calls=0;
-SELECT id, DISTANCE(v,@q,'EUCLIDEAN') AS d, audit_seq(id) AS s
-FROM t FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s LIMIT 3;
+SELECT id, VECTOR_DISTANCE(v,@q,EUCLIDEAN) AS d, audit_seq(id) AS s
+FROM t FORCE INDEX(vi) WHERE id<=3 ORDER BY d,s FETCH APPROXIMATE FIRST 3 ROWS ONLY;
 SELECT @calls;
 
 DROP DATABASE ann_sort_probe;
@@ -344,7 +344,7 @@ saved evaluation of a nondeterministic expression.
 The advantage is a small eligibility check, without changes to ANN's sort
 placement. The cost is losing ANN for the affected queries: ordinary access
 may require scanning the entire table and computing exact distances for all
-qualifying rows, even with a small LIMIT. It can also select a different set of
+qualifying rows, even with a small requested row count. It can also select a different set of
 rows, since it is no longer choosing from a bounded ANN candidate stream.
 
 The preservation route described in this document instead retains ANN, stops

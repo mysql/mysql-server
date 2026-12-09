@@ -3280,9 +3280,9 @@ AccessPath *JOIN::create_root_access_path_for_join() {
     // Use this boundary for both single-table and joined ANN, regardless of
     // whether ORDER BY expressions need their evaluated values preserved.
     // In particular, place the limit before the temporary-row stage below:
-    // SELECT ..., sequence_function() AS s ORDER BY distance, s LIMIT K must
-    // evaluate s for these K survivors, not for every candidate the index can
-    // produce. QEP_TAB::access_path() deliberately leaves ANN's local sort
+    // With ORDER BY distance, s FETCH APPROXIMATE FIRST K ROWS ONLY,
+    // evaluate a projected sequence_function() AS s for the K survivors.
+    // QEP_TAB::access_path() deliberately leaves ANN's local sort
     // unattached so it cannot consume candidates before this limit is in place.
     if (path->type != AccessPath::ZERO_ROWS) {
       assert(FindAnnSurvivorScan(path) == m_vector_access_path);
