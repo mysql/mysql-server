@@ -83,7 +83,9 @@ CI reports completion or actionable failures after the build and MTR run finish.
 ## Merge changes across versions
 
 Target the oldest applicable version: `8.4`, `9.7`, or `trunk`.
-A configured maintainer comments `/integrate` on an approved, OCA-verified PR.
+A collaborator with Write access or higher comments `/integrate` on an
+approved PR. The collaborator who applied `OCA Verified` must also have
+Write access or higher.
 One Actions pipeline prepares the complete forward chain, runs the full build,
 MTR, unit, and format jobs for every affected version, then publishes the tested
 commits in one atomic push. The original contributor commits are preserved in

@@ -36,7 +36,7 @@ def load(path):
     require(branches and len(set(branches)) == len(branches), "Invalid branch chain")
     for branch in branches:
         branch_name(branch)
-    require(policy["forbidden_paths"] and policy["maintainers"], "Missing merge policy")
+    require(policy["forbidden_paths"], "Missing forbidden paths in merge policy")
     require(type(policy.get("bot_user_id")) is int and policy["bot_user_id"] > 0,
             "Configure bot_user_id with the automation account's GitHub ID")
     profiles = policy.get('ci_suites', {})

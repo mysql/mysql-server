@@ -51,7 +51,7 @@ def authorize(github, policy, event):
             'Integration comment changed')
     require(live['issue_url'].endswith(f'/repos/{policy["repository"]}/issues/{event["issue"]["number"]}'),
             'Wrong PR comment')
-    require(github.can_integrate(live['user']['login']), 'Only a configured maintainer may integrate')
+    require(github.can_integrate(live['user']['login']), 'Only a collaborator with Write, Maintain, or Admin access may integrate')
     return int(event['issue']['number']), live['user']['login'], resolutions
 
 

@@ -5,11 +5,6 @@
     "9.7",
     "trunk"
   ],
-  "maintainers": [
-    "seemasundara",
-    "gopshank",
-    "RidhaOracle"
-  ],
   "oca_label": "OCA Verified",
   "forbidden_paths": [
     "internal",

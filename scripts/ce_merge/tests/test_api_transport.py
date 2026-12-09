@@ -12,7 +12,7 @@ from scripts.ce_merge.policy import Blocked
 
 class TransportTests(unittest.TestCase):
     def setUp(self):
-        self.api = GitHub({'repository': 'example/ce', 'maintainers': ['owner']})
+        self.api = GitHub({'repository': 'example/ce'})
         self.api.token = lambda: 'test-token'
         self.sleep = patch('scripts.ce_merge.github.time.sleep').start()
         self.addCleanup(patch.stopall)
@@ -20,7 +20,7 @@ class TransportTests(unittest.TestCase):
     def test_disconnected_permission_read_recovers(self):
         with patch('scripts.ce_merge.github.urllib.request.urlopen', side_effect=[
                 http.client.RemoteDisconnected('connection closed'),
-                io.BytesIO(b'{"permission":"admin"}')]) as opened:
+                io.BytesIO(b'{"permission":"admin","role_name":"admin"}')]) as opened:
             self.assertTrue(self.api.can_integrate('owner'))
         self.assertEqual(opened.call_count, 2)
         self.sleep.assert_called_once_with(1)

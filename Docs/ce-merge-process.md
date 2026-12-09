@@ -1,6 +1,8 @@
 # Merge pipeline
 
-A configured maintainer comments `/integrate` on an approved, OCA-verified PR.
+A collaborator with Write access or higher comments `/integrate` on an
+approved PR. The collaborator who applied `OCA Verified` must also have
+Write access or higher.
 The PR must target `8.4`, `9.7`, or `trunk`. Target the oldest applicable version;
 the pipeline always continues through trunk.
 
@@ -79,7 +81,7 @@ comment are recorded separately from the branch updates.
 ## Configuration and cutover
 
 `.github/ce-merge-policy.json` supplies the repository, ordered branch chain,
-maintainers, OCA label, automation account ID, private-content restrictions,
+OCA label, automation account ID, private-content restrictions,
 and optional per-version MTR suite lists. The fixed job structure lives in
 `.github/workflows/ce-merge.yml` and `merge-version-tests.yml`.
 

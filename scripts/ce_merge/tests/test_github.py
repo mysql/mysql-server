@@ -18,7 +18,7 @@ class ReviewTests(unittest.TestCase):
         self.role = "maintain"
         self.reviews = [{"user": {"login": "owner"}, "state": "APPROVED", "commit_id": "b" * 40}]
         self.events = [{"event": "labeled", "label": {"name": "OCA Verified"}, "actor": {"login": "owner"}}]
-        self.api = GitHub({"repository": "org/ce", "maintainers": ["owner"], "oca_label": "OCA Verified"})
+        self.api = GitHub({"repository": "org/ce", "oca_label": "OCA Verified"})
         self.api.repo = self.repo
         self.api.pages = lambda suffix: self.reviews if suffix.endswith("/reviews") else self.events
         self.api.request = self.request
@@ -114,21 +114,21 @@ class ReviewTests(unittest.TestCase):
         self.role, self.permission = "admin", "admin"
         self.api.reviewed(self.pr)
 
-    def test_write_collaborator_review_passes_without_integration_permission(self):
-        self.role = "write"
-        self.api.policy["maintainers"] = ["someone-else"]
-        self.api.reviewed(self.pr)
-        self.assertFalse(self.api.can_integrate("owner"))
+    def test_integration_requires_write_access_or_higher(self):
+        for role in ("write", "maintain", "admin"):
+            self.role = role
+            with self.subTest(role=role):
+                self.assertTrue(self.api.can_integrate("collaborator"))
+        for role in ("triage", "read", "none", None):
+            self.role = role
+            with self.subTest(role=role):
+                self.assertFalse(self.api.can_integrate("collaborator"))
 
     def test_read_only_or_missing_role_cannot_approve(self):
         for role in ("triage", "read", "none", None):
             self.role = role
             with self.subTest(role=role), self.assertRaises(Blocked):
                 self.api.reviewed(self.pr)
-
-    def test_approval_does_not_require_integration_allowlist_membership(self):
-        self.api.policy["maintainers"] = ["someone-else"]
-        self.api.reviewed(self.pr)
 
     def test_current_role_is_rechecked(self):
         self.api.reviewed(self.pr)
@@ -153,10 +153,13 @@ class ReviewTests(unittest.TestCase):
         self.api.reviewed(self.pr)
 
     def test_oca_label_requires_latest_trusted_verification(self):
-        self.events[0]["actor"]["login"] = "contributor"
+        self.events[0]["actor"]["login"] = "collaborator"
+        self.role = "write"
+        self.api.oca(self.pr)
+        self.role = "read"
         with self.assertRaises(Blocked):
             self.api.oca(self.pr)
-        self.events[0]["actor"]["login"] = "owner"
+        self.role = "write"
         self.events.append(dict(self.events[0], event="unlabeled"))
         with self.assertRaises(Blocked):
             self.api.oca(self.pr)

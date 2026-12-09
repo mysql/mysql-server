@@ -92,9 +92,8 @@ class GitHub:
         return self.repo("/branches/" + urllib.parse.quote(branch, safe=""))["commit"]["sha"]
 
     def can_integrate(self, login):
-        return login in self.policy["maintainers"] and self.repo(
-            "/collaborators/" + urllib.parse.quote(login, safe="") + "/permission")["permission"] in (
-                "admin", "maintain", "write")
+        access = self.repo("/collaborators/" + urllib.parse.quote(login, safe="") + "/permission")
+        return access.get("role_name") in ("write", "maintain", "admin")
 
     def reviewed(self, pr, require_approval=True):
         """Check approval of the current PR head and outstanding review objections."""
@@ -120,9 +119,7 @@ class GitHub:
         for login, review in latest.items():
             if review["state"] not in ("APPROVED", "CHANGES_REQUESTED"):
                 continue
-            access = self.repo("/collaborators/" + urllib.parse.quote(login, safe="") + "/permission")
-            # Personal-repository collaborators have the Write role.
-            if access.get("role_name") not in ("write", "maintain", "admin"):
+            if not self.can_integrate(login):
                 continue
             require(review["state"] != "CHANGES_REQUESTED", "A reviewer with Write, Maintain, or Admin access has requested changes")
             approved |= review["commit_id"] == head

@@ -6,7 +6,7 @@ from scripts.ce_merge.policy import Blocked
 
 POLICY = {
     "repository": "example/ce", "branches": ["lts", "trunk"],
-    "maintainers": ["owner"], "bot_user_id": 42,
+    "bot_user_id": 42,
     "oca_label": "OCA Verified", "forbidden_paths": ["internal", "internal-sec"],
     "forbidden_metadata_patterns": ["PRIVATE-123"],
 }
