@@ -10,7 +10,9 @@ concurrency:
   queue: max
 jobs:
   prepare:
-    if: github.event.issue.pull_request && (github.event.comment.body == '/integrate' || startsWith(github.event.comment.body, '/integrate #'))
+    if: >-
+      github.event.issue.pull_request &&
+      (github.event.comment.body == '/integrate' || startsWith(github.event.comment.body, '/integrate #'))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
