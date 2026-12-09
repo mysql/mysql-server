@@ -1,0 +1,43 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+CREATE TABLE t1 (id INT AUTO_INCREMENT, tag VARCHAR(8) PRIMARY KEY, KEY(id)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (-1, 'dup');
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (100, 'b'), (NULL, 'c')
+ON DUPLICATE KEY UPDATE id=1000;
+SELECT id = IF(@@innodb_autoinc_lock_mode = 0, 1001, 101) AS correct_id FROM t1 WHERE tag='c';
+correct_id
+1
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:t1,slave:t1]
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (-1, 'dup');
+SET SESSION auto_increment_increment=3, auto_increment_offset=2;
+START TRANSACTION;
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (NULL, 'reuse'), (100, 'b'), (NULL, 'c')
+ON DUPLICATE KEY UPDATE id=1001;
+INSERT INTO t1 VALUES (2000, 'z');
+COMMIT;
+SELECT id FROM t1 WHERE tag='reuse';
+id
+5
+SELECT id = IF(@@innodb_autoinc_lock_mode = 0, 1004, 101) AS correct_id FROM t1 WHERE tag='c';
+correct_id
+1
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:t1,slave:t1]
+ALTER TABLE t1 PARTITION BY KEY(tag) PARTITIONS 2;
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (-1, 'dup');
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (100, 'b'), (NULL, 'c')
+ON DUPLICATE KEY UPDATE id=1001;
+SELECT id FROM t1 WHERE tag='c';
+id
+1004
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:t1,slave:t1]
+SET SESSION auto_increment_increment=1, auto_increment_offset=1;
+DROP TABLE t1;
+include/rpl/deinit.inc

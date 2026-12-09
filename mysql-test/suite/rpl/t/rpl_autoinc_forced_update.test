@@ -1,0 +1,50 @@
+--source include/have_binlog_format_statement.inc
+--source include/rpl/init_source_replica.inc
+
+# A duplicate-key update advances InnoDB's counter to 1001. Traditional
+# locking reads it on refill. Consecutive locking continues from 101.
+CREATE TABLE t1 (id INT AUTO_INCREMENT, tag VARCHAR(8) PRIMARY KEY, KEY(id)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (-1, 'dup');
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (100, 'b'), (NULL, 'c')
+  ON DUPLICATE KEY UPDATE id=1000;
+SELECT id = IF(@@innodb_autoinc_lock_mode = 0, 1001, 101) AS correct_id FROM t1 WHERE tag='c';
+--source include/rpl/sync_to_replica.inc
+--let $diff_tables=master:t1,slave:t1
+--source include/diff_tables.inc
+
+# The next row still in the first reservation reuses its generated ID. A
+# later reservation must honor this statement's update and session increment
+# even if a transaction with a much larger ID is replayed first.
+--connection master
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (-1, 'dup');
+SET SESSION auto_increment_increment=3, auto_increment_offset=2;
+START TRANSACTION;
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (NULL, 'reuse'), (100, 'b'), (NULL, 'c')
+  ON DUPLICATE KEY UPDATE id=1001;
+--connection master1
+INSERT INTO t1 VALUES (2000, 'z');
+--connection master
+COMMIT;
+SELECT id FROM t1 WHERE tag='reuse';
+SELECT id = IF(@@innodb_autoinc_lock_mode = 0, 1004, 101) AS correct_id FROM t1 WHERE tag='c';
+--source include/rpl/sync_to_replica.inc
+--let $diff_tables=master:t1,slave:t1
+--source include/diff_tables.inc
+
+--connection master
+# Partitioned InnoDB tables use their own counter in both lock modes.
+ALTER TABLE t1 PARTITION BY KEY(tag) PARTITIONS 2;
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (-1, 'dup');
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (100, 'b'), (NULL, 'c')
+  ON DUPLICATE KEY UPDATE id=1001;
+SELECT id FROM t1 WHERE tag='c';
+--source include/rpl/sync_to_replica.inc
+--let $diff_tables=master:t1,slave:t1
+--source include/diff_tables.inc
+
+--connection master
+SET SESSION auto_increment_increment=1, auto_increment_offset=1;
+DROP TABLE t1;
+--source include/rpl/deinit.inc

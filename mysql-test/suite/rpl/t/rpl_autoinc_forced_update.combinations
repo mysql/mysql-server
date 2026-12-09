@@ -1,0 +1,9 @@
+[traditional]
+binlog-format=statement
+innodb-autoinc-lock-mode=0
+replica-parallel-workers=1
+
+[consecutive]
+binlog-format=statement
+innodb-autoinc-lock-mode=1
+replica-parallel-workers=1
