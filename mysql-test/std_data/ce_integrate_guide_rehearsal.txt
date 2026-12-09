@@ -1,0 +1,1 @@
+Rehearsal marker for the GitHub PR integration guide. This file is demo data only.
