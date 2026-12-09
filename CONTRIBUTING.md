@@ -65,7 +65,11 @@ scripts/ci/mtr.sh --suite=innodb     # pass MTR args straight through
 
 ## 6. Open the pull request
 
-Push your branch and open a PR against `trunk`. The
+Push your branch to a personal fork or, if you have push access, to this repository.
+Both use the same contribution checks. Select the oldest applicable supported
+branch as the PR **base**. The published CE policy lists supported targets; the
+checked-in fork configuration uses `8.4`, `9.7`, and `trunk` with MTR rehearsal coverage. A fix needed in an LTS
+and Innovation starts at that LTS. The
 [pull request template](.github/PULL_REQUEST_TEMPLATE.md) prompts for the few
 things reviewers always need. On open, CI automatically:
 
@@ -75,6 +79,24 @@ things reviewers always need. On open, CI automatically:
 - auto-labels the affected area and assigns a reviewer.
 
 CI reports completion or actionable failures after the build and MTR run finish.
+
+## Merge changes across versions
+
+Target the oldest applicable version: `8.4`, `9.7`, or `trunk`.
+A configured maintainer comments `/integrate` on an approved, OCA-verified PR.
+One Actions pipeline prepares the complete forward chain, runs the full build,
+MTR, unit, and format jobs for every affected version, then publishes the tested
+commits in one atomic push. The original contributor commits are preserved in
+the target branch and carried forward through trunk.
+
+For a conflict on a later version, prepare a reviewed resolution PR and
+comment `/integrate #<resolution-PR>` on the original PR. A moved branch
+requires a new integration run. A rejected atomic push leaves every branch
+unchanged. If the push response is lost, compare the remote branch tips with
+the tested commits before retrying.
+See the [merge pipeline](Docs/ce-merge-process.md) for configuration and cutover.
+Undisclosed security code and tests must remain private, including in forks and
+PR descriptions.
 
 ## What to expect from us (triage SLAs)
 
