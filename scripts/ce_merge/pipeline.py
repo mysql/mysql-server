@@ -30,7 +30,7 @@ def source(github, policy, number, identity=None):
     require(not re.search(r'^\s*(?:Resolution-PR|Merge-Through|Merge-Reason|Upmerge[^:]*|Backport[^:]*):',
                           body, re.M | re.I), 'Remove obsolete merge metadata; this pipeline uses only the fixed branch chain')
     github.oca(pr)
-    github.reviewed(pr)
+    github.reviewed(pr, require_approval=False)
     return pr
 
 
@@ -61,7 +61,7 @@ def reviewed_resolution(github, policy, number):
             f'Resolution PR #{number} targets another repository')
     require(pr['state'] == 'open' and not pr['draft'],
             f'Resolution PR #{number} must be open and ready for review')
-    github.reviewed(pr)
+    github.reviewed(pr, require_approval=False)
     return dict(number=number, branch=pr['base']['ref'], head=sha(pr['head']['sha']),
                 identity=authorization_identity(pr))
 
@@ -80,14 +80,14 @@ def build_candidates(graph, github, number, head, steps, resolutions, directory)
                            f'and the second must be `{previous}`.\n\n')
                 details += ''.join(f'    {json.dumps(path)}\n' for path in conflict.paths[:50])
                 if index == 0:
-                    details += '\nResolve the conflict on the original PR and get it approved again.'
+                    details += '\nResolve the conflict on the original PR and rerun /integrate.'
                 else:
                     graph.export_candidates(steps[:index], directory / 'conflict.bundle')
                     details += (
                         f'\nDownload the `merge-conflict` artifact and extract `conflict.bundle`. '
                         f'Fetch `refs/ce-candidates/{index - 1}` from the bundle. Start a temporary '
                         f'branch at `{base}`, merge `{previous}` into it, and open a resolution PR '
-                        f'targeting `{branch}`. After approval, comment `/integrate #<resolution-PR>` '
+                        f'targeting `{branch}`. Then comment `/integrate #<resolution-PR>` '
                         'on the original PR and include any earlier resolution PRs.')
                 if resolution:
                     details += f'\n\nResolution PR #{resolution["number"]} has different parents.'
@@ -144,7 +144,7 @@ def publish(github, policy, plan, directory):
     steps = plan['steps']
     require([step['branch'] for step in steps] == chain[chain.index(pr['base']['ref']):],
             'Test plan does not match the release branches')
-    require(plan['head'] == pr['head']['sha'], 'Test plan does not match the reviewed PR head')
+    require(plan['head'] == pr['head']['sha'], 'Test plan does not match the source PR head')
     with PublicGraph(policy) as graph:
         graph.restore_candidates(steps, directory / 'candidates.bundle')
         previous = plan['head']

@@ -1,8 +1,10 @@
 # Merge pipeline
 
 A collaborator with Write access or higher comments `/integrate` on an
-approved PR. The collaborator who applied `OCA Verified` must also have
-Write access or higher.
+open PR. During pipeline iteration, approval is optional for source and
+conflict-resolution PRs. Unresolved review conversations and change requests
+from collaborators with Write access or higher still block integration.
+The collaborator who applied `OCA Verified` must also have Write access or higher.
 The PR must target `8.4`, `9.7`, or `trunk`. Target the oldest applicable version;
 the pipeline always continues through trunk.
 
@@ -41,7 +43,7 @@ is a fast-forward and uses the original tested tip as an explicit lease.
 ## Resolve a merge conflict
 
 If the conflict is on the original PR's target, resolve it on the original PR
-and get the new head approved. For a conflict on a later branch, the failed
+and rerun `/integrate`. For a conflict on a later branch, the failed
 run's summary lists the files, the destination tip, the proposed incoming
 commit, and the ref to fetch from the `merge-conflict` artifact.
 
@@ -58,7 +60,7 @@ git commit
 git push -u origin resolve/123-9.7
 ```
 
-Open a PR from the temporary branch into `9.7` and get its head approved.
+Open a PR from the temporary branch into `9.7`.
 Keep it open for `/integrate` to use. On the **original** PR, comment
 `/integrate #456`, where `456` is the resolution PR number. If a later
 merge also conflicts, create another resolution PR and pass both numbers,
@@ -67,15 +69,15 @@ for example `/integrate #456 #457`.
 The resolution commit must have exactly two parents in order. The first
 must be the destination tip and the second must be the proposed incoming
 commit. If either input changes, use the new inputs from the failed run to
-refresh the resolution and obtain a fresh review. The pipeline rechecks
-the resolution reviews before publishing all tested commits together.
+refresh the resolution. The pipeline rechecks the resolution PRs for review
+objections before publishing all tested commits together.
 
 ## Failure handling
 
 A test failure or preparation conflict leaves all release branches unchanged.
 A changed branch tip or a rejected ref update rejects the entire atomic push.
-After a fix, rerun `/integrate` with any reviewed resolution PR numbers. If a push response is lost, compare every remote tip with the tested
-plan before restarting. GitHub's PR status and the workflow's publication
+After a fix, rerun `/integrate` with any resolution PR numbers. If a push
+response is lost, compare every remote tip with the tested plan before restarting. GitHub's PR status and the workflow's publication
 comment are recorded separately from the branch updates.
 
 ## Configuration and cutover
@@ -90,8 +92,9 @@ secret. The account needs direct-push permission to the version branches and
 access to read PRs, reviews, and issue events and to publish PR comments and
 commit statuses. Configure the rulesets so only the automation account can
 update these branches and the rules allow its atomic fast-forward push. The
-workflow still verifies human approval, OCA, and CI before publishing. Test
-jobs receive no secret. The workflow leaves ruleset configuration to repository
+workflow checks for review objections, OCA, and the configured test jobs
+before publishing. Restore required reviewer approval before production
+by reverting the temporary approval change. Test jobs receive no secret. The workflow leaves ruleset configuration to repository
 administrators.
 Every supported version must contain the trusted shared `scripts/ci` commands.
 
