@@ -291,8 +291,7 @@ static dberr_t row_sel_sec_rec_is_for_clust_rec(
     }
 
     if (ifield->prefix_len == 0 && sec_len != UNIV_SQL_NULL &&
-        !col->is_virtual() && !col->is_multi_value() &&
-        !dict_index_is_spatial(sec_index) &&
+        !col->is_virtual() && !dict_index_is_spatial(sec_index) &&
         rec_offs_nth_extern(clust_index, clust_offs, clust_pos)) {
       /* A fully indexed column can also be stored off-page in the clustered
       record. Compare its value, not the local external-field reference. */

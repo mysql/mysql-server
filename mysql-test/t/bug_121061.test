@@ -1,3 +1,5 @@
+--source include/have_innodb_16k.inc
+
 --echo #
 --echo # Bug#121061 Regression coverage
 --echo #
