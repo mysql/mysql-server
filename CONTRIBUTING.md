@@ -84,14 +84,14 @@ CI reports completion or actionable failures after the build and MTR run finish.
 
 Target the oldest applicable version: `8.4`, `9.7`, or `trunk`.
 A collaborator with Write access or higher comments `/integrate` on an
-approved PR. The collaborator who applied `OCA Verified` must also have
-Write access or higher.
+open PR. During pipeline iteration, reviewer approval is optional. The
+collaborator who applied `OCA Verified` must also have Write access or higher.
 One Actions pipeline prepares the complete forward chain, runs the full build,
 MTR, unit, and format jobs for every affected version, then publishes the tested
 commits in one atomic push. The original contributor commits are preserved in
 the target branch and carried forward through trunk.
 
-For a conflict on a later version, prepare a reviewed resolution PR and
+For a conflict on a later version, prepare a resolution PR and
 comment `/integrate #<resolution-PR>` on the original PR. A moved branch
 requires a new integration run. A rejected atomic push leaves every branch
 unchanged. If the push response is lost, compare the remote branch tips with

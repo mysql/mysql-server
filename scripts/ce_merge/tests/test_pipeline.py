@@ -93,7 +93,7 @@ class PipelineTests(unittest.TestCase):
             publish(self.api, self.policy, plan, self.directory)
         self.assertEqual(self.api.branch('lts'), self.repo.base)
 
-    def test_changed_source_or_revoked_approval_stops_publication(self):
+    def test_changed_source_or_review_objection_stops_publication(self):
         plan = self.plan()
         for change in ('body', 'head', 'review', 'oca', 'maintainer'):
             self.api = FakeGitHub(self)
@@ -102,7 +102,7 @@ class PipelineTests(unittest.TestCase):
             elif change == 'head':
                 self.api.pulls[1]['head']['sha'] = 'f' * 40
             elif change == 'review':
-                self.api.approved = False
+                self.api.requested_changes.add(1)
             elif change == 'oca':
                 self.api.oca_ok = False
             else:
@@ -176,7 +176,7 @@ class PipelineTests(unittest.TestCase):
         self.api.add_pull(number, resolved, branch, 'example/ce')
         return incoming, resolved
 
-    def test_two_forward_conflicts_require_both_reviews_before_atomic_publication(self):
+    def test_resolution_prs_without_approval_are_published_atomically(self):
         self.repo.git('checkout', 'innovation')
         innovation_tip = self.repo.commit('fix.cc', 'int innovation;\n')
         self.repo.git('checkout', 'trunk')
@@ -195,11 +195,6 @@ class PipelineTests(unittest.TestCase):
         lts_candidate, innovation_resolution = self.open_resolution_pull(
             2, 'innovation', 0, 'int fix, innovation;\n')
         self.api.missing_review.add(2)
-        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
-            self.plan(2)
-        self.assertEqual(branch_tips(), original_tips)
-
-        self.api.missing_review.remove(2)
         with self.assertRaisesRegex(Blocked, 'Conflict in trunk'):
             self.plan(2)
         self.assertEqual(branch_tips(), original_tips)
@@ -207,11 +202,7 @@ class PipelineTests(unittest.TestCase):
             3, 'trunk', 1, 'int fix, innovation, trunk;\n')
         self.assertEqual(trunk_incoming, innovation_resolution)
         self.api.missing_review.add(3)
-        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
-            self.plan(2, 3)
-        self.assertEqual(branch_tips(), original_tips)
-
-        self.api.missing_review.remove(3)
+        self.api.missing_review.add(1)
         plan = self.plan(2, 3)
         candidates = [lts_candidate, innovation_resolution, trunk_resolution]
         self.assertEqual([step['branch'] for step in plan['steps']], branches)
@@ -228,12 +219,12 @@ class PipelineTests(unittest.TestCase):
                     self.assertEqual(branch_tips(), original_tips)
 
         for number in (2, 3):
-            with self.subTest(revoked_review=number):
-                self.api.missing_review.add(number)
-                with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+            with self.subTest(change_request_on=number):
+                self.api.requested_changes.add(number)
+                with self.assertRaisesRegex(Blocked, 'A reviewer requested changes'):
                     publish(self.api, self.policy, plan, self.directory)
                 self.assertEqual(branch_tips(), original_tips)
-                self.api.missing_review.remove(number)
+                self.api.requested_changes.remove(number)
 
         publish(self.api, self.policy, plan, self.directory)
         self.assertEqual(branch_tips(), candidates)
@@ -274,18 +265,14 @@ class PipelineTests(unittest.TestCase):
         self.assertIn(moved, summary.call_args.args[0])
         self.assertIn('different parents', summary.call_args.args[0])
 
-    def test_resolution_review_and_head_must_still_match_at_publication(self):
+    def test_resolution_change_request_blocks_preparation_and_head_change_blocks_publication(self):
         _, resolved, target = self.resolution_pull()
-        self.api.missing_review.add(2)
-        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
+        self.api.requested_changes.add(2)
+        with self.assertRaisesRegex(Blocked, 'A reviewer requested changes'):
             self.plan(2)
-        self.api.missing_review.clear()
+        self.api.requested_changes.clear()
         plan = self.plan(2)
 
-        self.api.missing_review.add(2)
-        with self.assertRaisesRegex(Blocked, 'Missing current maintainer review'):
-            publish(self.api, self.policy, plan, self.directory)
-        self.api.missing_review.clear()
         self.api.pulls[2]['head']['sha'] = self.head
         with self.assertRaisesRegex(Blocked, 'Resolution PR #2 changed'):
             publish(self.api, self.policy, plan, self.directory)
