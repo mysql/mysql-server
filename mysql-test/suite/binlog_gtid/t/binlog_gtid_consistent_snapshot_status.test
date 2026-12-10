@@ -1,0 +1,114 @@
+# ==== Purpose ====
+#
+# Verify the status variables Binlog_snapshot_file,
+# Binlog_snapshot_position and Binlog_snapshot_gtid_executed, which give
+# the values of @@binlog_snapshot_file, @@binlog_snapshot_position and
+# @@binlog_snapshot_gtid_executed through SHOW STATUS.
+#
+# ==== Requirements ====
+#
+# R1. Outside a consistent snapshot they are empty, empty and 0.
+# R2. They are session only: SHOW GLOBAL STATUS does not list them.
+# R3. In a consistent snapshot they match the session variables.
+# R4. Other sessions see the empty values
+#     (performance_schema.status_by_thread).
+# R5. They are cleared when the transaction ends.
+# R6. A GTID set longer than SHOW_VAR_FUNC_BUFF_SIZE (1024) is cut in
+#     SHOW STATUS; the session variable keeps the full set.
+#
+# ==== Implementation ====
+#
+# Compare SHOW STATUS and performance_schema.session_status with the
+# session variables, inside and outside a snapshot.
+
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+--source include/count_sessions.inc
+
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1);
+
+--let $status_file = SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Binlog_snapshot_file'
+--let $status_pos = SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Binlog_snapshot_position'
+--let $status_gtids = SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Binlog_snapshot_gtid_executed'
+
+--echo #
+--echo # R1: outside a snapshot
+--echo #
+SHOW SESSION STATUS LIKE 'Binlog_snapshot%';
+
+--echo #
+--echo # R2: session only
+--echo #
+SHOW GLOBAL STATUS LIKE 'Binlog_snapshot%';
+
+--echo #
+--echo # R3: in a snapshot, the same values as the session variables
+--echo #
+--let $file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $pos = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+--replace_result $pos POS
+SHOW SESSION STATUS LIKE 'Binlog_snapshot%';
+--let $sf = `$status_file`
+--let $sp = `$status_pos`
+--let $sg = `$status_gtids`
+--let $assert_text = R3: Binlog_snapshot_file = @@binlog_snapshot_file
+--let $assert_cond = "$sf" = @@binlog_snapshot_file AND @@binlog_snapshot_file = "$file"
+--source include/assert.inc
+--let $assert_text = R3: Binlog_snapshot_position = @@binlog_snapshot_position
+--let $assert_cond = $sp = @@binlog_snapshot_position AND @@binlog_snapshot_position = $pos
+--source include/assert.inc
+--let $assert_text = R3: Binlog_snapshot_gtid_executed = @@binlog_snapshot_gtid_executed
+--let $assert_cond = "$sg" = @@binlog_snapshot_gtid_executed
+--source include/assert.inc
+
+--echo #
+--echo # R4: other sessions see the empty values
+--echo #
+--let $thread_id = `SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID = CONNECTION_ID()`
+--connect (con1,localhost,root,,)
+--replace_result $thread_id THREAD_ID
+--eval SELECT VARIABLE_NAME, VARIABLE_VALUE FROM performance_schema.status_by_thread WHERE THREAD_ID = $thread_id AND VARIABLE_NAME LIKE 'Binlog_snapshot%' ORDER BY VARIABLE_NAME
+--disconnect con1
+--connection default
+
+--echo #
+--echo # R5: cleared when the transaction ends
+--echo #
+COMMIT;
+SHOW SESSION STATUS LIKE 'Binlog_snapshot%';
+
+--echo #
+--echo # R6: a GTID set longer than 1024 characters
+--echo #
+--disable_query_log
+--let $i = 40
+while ($i)
+{
+  --let $uuid = `SELECT CONCAT(LPAD(HEX($i), 8, '0'), '-0000-0000-0000-000000000000')`
+  --eval SET GTID_NEXT = '$uuid:1'
+  BEGIN;
+  COMMIT;
+  --dec $i
+}
+SET GTID_NEXT = 'AUTOMATIC';
+--enable_query_log
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+--let $assert_text = R6: the set is longer than 1024 characters
+--let $assert_cond = LENGTH(@@binlog_snapshot_gtid_executed) > 1024
+--source include/assert.inc
+--let $assert_text = R6: the session variable has the full set
+--let $assert_cond = @@binlog_snapshot_gtid_executed = @@GLOBAL.gtid_executed
+--source include/assert.inc
+--let $sg = `$status_gtids`
+--let $assert_text = R6: the status variable has the first 1024 characters
+--let $assert_cond = "$sg" = LEFT(@@binlog_snapshot_gtid_executed, 1024)
+--source include/assert.inc
+COMMIT;
+
+# Cleanup
+DROP TABLE t1;
+RESET BINARY LOGS AND GTIDS;
+--source include/wait_until_count_sessions.inc

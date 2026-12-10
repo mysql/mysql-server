@@ -1,0 +1,81 @@
+# ==== Purpose ====
+#
+# Pin down a known limitation of START TRANSACTION WITH CONSISTENT
+# SNAPSHOT (see MYSQL_BIN_LOG::start_consistent_snapshot()): an XA
+# transaction between XA PREPARE and XA COMMIT.
+#
+# ==== Requirements ====
+#
+# R1. The GTID of XA PREPARE is in @@binlog_snapshot_gtid_executed.
+# R2. The XA PREPARE events are before @@binlog_snapshot_position.
+# R3. The changes of the prepared transaction are not visible.
+# R4. XA COMMIT does not change the snapshot values, and its changes stay
+#     invisible to the snapshot.
+#
+# ==== Implementation ====
+#
+# Prepare an XA transaction, take the snapshot and check the values. Then
+# commit the XA transaction and check again.
+
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+--source include/count_sessions.inc
+
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+
+--connect (con1,localhost,root,,)
+--connect (con2,localhost,root,,)
+
+--connection con1
+XA START 'xa1';
+INSERT INTO t1 VALUES (1);
+XA END 'xa1';
+XA PREPARE 'xa1';
+
+--connection con2
+--let $file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $pos = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+
+--echo #
+--echo # R1: must show GTID:1-2 (CREATE TABLE and XA PREPARE)
+--echo #
+SELECT @@binlog_snapshot_gtid_executed;
+
+--let $assert_text = R2: the file is the current binary log
+--let $assert_cond = @@binlog_snapshot_file = "$file"
+--source include/assert.inc
+--let $assert_text = R2: the position is after the XA PREPARE events
+--let $assert_cond = @@binlog_snapshot_position = $pos
+--source include/assert.inc
+
+--echo #
+--echo # R3: the prepared row is not visible
+--echo #
+SELECT * FROM t1;
+
+--connection con1
+XA COMMIT 'xa1';
+
+--connection con2
+--echo #
+--echo # R4: the values do not change and the row stays invisible
+--echo #
+SELECT @@binlog_snapshot_gtid_executed;
+--let $assert_text = R4: the position does not change
+--let $assert_cond = @@binlog_snapshot_position = $pos
+--source include/assert.inc
+SELECT * FROM t1;
+COMMIT;
+
+--echo # After the snapshot ends, the row is visible
+SELECT * FROM t1;
+
+# Cleanup
+--connection default
+--disconnect con1
+--disconnect con2
+DROP TABLE t1;
+RESET BINARY LOGS AND GTIDS;
+--source include/wait_until_count_sessions.inc

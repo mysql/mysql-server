@@ -1,0 +1,37 @@
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE=InnoDB;
+XA START 'xa1';
+INSERT INTO t1 VALUES (1);
+XA END 'xa1';
+XA PREPARE 'xa1';
+START TRANSACTION WITH CONSISTENT SNAPSHOT;
+#
+# R1: must show GTID:1-2 (CREATE TABLE and XA PREPARE)
+#
+SELECT @@binlog_snapshot_gtid_executed;
+@@binlog_snapshot_gtid_executed
+00000000-1111-0000-1111-000000000000:1-2
+include/assert.inc [R2: the file is the current binary log]
+include/assert.inc [R2: the position is after the XA PREPARE events]
+#
+# R3: the prepared row is not visible
+#
+SELECT * FROM t1;
+c1
+XA COMMIT 'xa1';
+#
+# R4: the values do not change and the row stays invisible
+#
+SELECT @@binlog_snapshot_gtid_executed;
+@@binlog_snapshot_gtid_executed
+00000000-1111-0000-1111-000000000000:1-2
+include/assert.inc [R4: the position does not change]
+SELECT * FROM t1;
+c1
+COMMIT;
+# After the snapshot ends, the row is visible
+SELECT * FROM t1;
+c1
+1
+DROP TABLE t1;
+RESET BINARY LOGS AND GTIDS;
