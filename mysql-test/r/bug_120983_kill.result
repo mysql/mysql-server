@@ -1,0 +1,20 @@
+CREATE TABLE t1 (k BIT(2) NOT NULL);
+CREATE TABLE t2 (k BIT(2));
+INSERT INTO t1 VALUES (b'00');
+INSERT INTO t2 VALUES (b'01'), (b'10');
+SET optimizer_switch =
+'materialization=on,subquery_materialization_cost_based=off,semijoin=off';
+PREPARE scan_stmt FROM 'SELECT k IN (SELECT k FROM t2) AS present FROM t1';
+SET DEBUG_SYNC = 'hash_materialized_null_scan_row SIGNAL null_scan_started
+                  WAIT_FOR continue_null_scan EXECUTE 1 HIT_LIMIT 2';
+EXECUTE scan_stmt;
+SET DEBUG_SYNC = 'now WAIT_FOR null_scan_started';
+KILL QUERY scanner_id;
+ERROR 70100: Query execution was interrupted
+SET DEBUG_SYNC = 'RESET';
+EXECUTE scan_stmt;
+present
+0
+DEALLOCATE PREPARE scan_stmt;
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1, t2;
