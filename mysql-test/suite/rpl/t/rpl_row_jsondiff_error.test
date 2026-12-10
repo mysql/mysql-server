@@ -3,7 +3,7 @@
 # The following situations should result in errors:
 #
 # E1. A JSON path exists on the master but not on slave, and is
-#     updated/deleted on teh master.
+#     updated/deleted on the master.
 #
 # E2. A JSON path exists on the slave but not on the master, and is
 #     inserted on the master.
