@@ -3998,6 +3998,11 @@ bool subselect_hash_sj_engine::exec(THD *thd) {
           if (scan.Init()) return true;
           int read_result;
           while ((read_result = scan.Read()) == 0) {
+            DEBUG_SYNC(thd, "hash_materialized_null_scan_row");
+            if (thd->killed) {
+              thd->send_kill_message();
+              return true;
+            }
             if (table->visible_field_ptr()[0]->is_null()) {
               has_null = true;
               break;
