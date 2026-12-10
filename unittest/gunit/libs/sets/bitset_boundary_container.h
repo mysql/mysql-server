@@ -203,7 +203,7 @@ class Bitset_boundary_container_impl {
   /// Construct a new container from the given bitmap.
   explicit Bitset_boundary_container_impl(Bitset_storage bits) : m_bits(bits) {}
 
-  /// Construct a new container as teh copy of the other one.
+  /// Construct a new container as the copy of the other one.
   explicit Bitset_boundary_container_impl(
       const mysql::sets::Is_boundary_set_over_traits<Set_traits_t> auto &source,
       const Memory_resource_t & = Memory_resource_t()) {
