@@ -319,12 +319,4 @@ close_sub_table_and_exit:
   return ret;
 }
 
-/* Mark a vector index as unusable if needed. */
-void mark_unusable_if_needed(dict_index_t *index) {
-  ut_a(is_table_index(index));
-  ut_a(index->is_corrupted());
-  auto vec_info = tab_index_info(index);
-  ut_a(vec_info);
-  vec_info->mark_unusable_if_needed(index);
-}
 } /* namespace ib_vector */

@@ -1,0 +1,33 @@
+SET @saved_limit=@@GLOBAL.innodb_vector_tab_max_mem_size;
+CREATE TABLE training_victim(id INT PRIMARY KEY,v VECTOR(16) NOT NULL);
+INSERT INTO training_victim WITH RECURSIVE seq(i) AS
+(SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+SELECT i,TO_VECTOR(CONCAT('[',i,REPEAT(',1',15),']')) FROM seq;
+CREATE VECTOR INDEX vi ON training_victim(v)
+USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100,encoding=SQ8);
+CREATE TABLE training_source(id INT PRIMARY KEY,v VECTOR(1) NOT NULL);
+INSERT INTO training_source
+SELECT a.id+1000*b.n,TO_VECTOR(CONCAT('[',a.id,']'))
+FROM training_victim a CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) b;
+INSERT INTO training_source VALUES(3001,TO_VECTOR('[0]'));
+SELECT index_memory+15999 INTO @test_limit FROM information_schema.innodb_vector_indexes_memory;
+include/assert.inc [The training quota admits four chunks after eviction]
+SET GLOBAL innodb_vector_tab_max_mem_size=@test_limit;
+Warnings:
+Warning	1292	Truncated incorrect innodb_vector_tab_max_mem_size value: '30732'
+SET SESSION innodb_ddl_threads=4;
+SET DEBUG_SYNC='ivf_aux_table_before_training_metadata SIGNAL samples_ready WAIT_FOR inspect_done TIMEOUT 60';
+CREATE VECTOR INDEX vi ON training_source(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8);
+SET DEBUG_SYNC='now WAIT_FOR samples_ready TIMEOUT 60';
+include/assert.inc [3001 samples charge four chunks and unload the victim]
+SET SESSION lock_wait_timeout=1;
+DELETE FROM training_source WHERE id=1;
+ERROR HY000: Lock wait timeout exceeded; try restarting transaction
+SET SESSION lock_wait_timeout=DEFAULT;
+SET DEBUG_SYNC='now SIGNAL inspect_done';
+GET DIAGNOSTICS @conditions=NUMBER;
+include/assert.inc [Training completed without a sync timeout]
+include/assert.inc [Successful DDL returned its training reservation]
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_limit;
+DROP TABLE training_source,training_victim;
+SET DEBUG_SYNC='RESET';

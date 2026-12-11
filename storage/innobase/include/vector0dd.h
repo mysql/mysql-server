@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 
@@ -59,10 +60,12 @@ static inline bool valid_dimensions(uint32_t dim) {
 /** This class holds all the information needed to perform operations on a
 vector index. The main operations are DML and ANN. We hold the sub_table_id to
 be able to open it. We also hold the pointer to the actual vector index. */
-class VectorIndexInfo : private ut::Non_copyable {
+class VectorIndexInfo final
+    : public std::enable_shared_from_this<VectorIndexInfo> {
   // IndexRegistry needs to access the per-index latch, but we don't want to
   // expose this latch to the general public.
   friend class IndexRegistry;
+  friend class Scoped_vector_eviction_wait;
   /** Link in IndexRegistry::m_indexes. After construction, hold the registry
   S- or X-latch to read these links and its X-latch to change them. */
   UT_LIST_NODE_T(VectorIndexInfo) m_registry_node{};
@@ -75,11 +78,16 @@ class VectorIndexInfo : private ut::Non_copyable {
   }
 
   /** Destructor */
-  virtual ~VectorIndexInfo() { rw_lock_free(&m_latch); }
+  ~VectorIndexInfo() { rw_lock_free(&m_latch); }
+
+  VectorIndexInfo(const VectorIndexInfo &) = delete;
+  VectorIndexInfo &operator=(const VectorIndexInfo &) = delete;
 
   table_id_t sub_table_id() const { return m_sub_table_id; }
   std::shared_ptr<KMeansIndex> index() const { return m_index; }
-  uint64_t tree_size() const { return m_tree_size; }
+  uint64_t tree_size() const {
+    return m_tree_size.load(std::memory_order_relaxed);
+  }
 
   /** Set the sub table id. When creating an index the sub_table id is known
   before the index is created.
@@ -105,7 +113,7 @@ class VectorIndexInfo : private ut::Non_copyable {
   @param[in]    tree_size   size of the tree */
   void set_tree_size(uint64_t tree_size) {
     ut_ad(m_index != nullptr);
-    m_tree_size = tree_size;
+    m_tree_size.store(tree_size, std::memory_order_relaxed);
   }
 
   /** Write the information to DD mysql.indexes.se_private_data
@@ -208,7 +216,7 @@ class VectorIndexInfo : private ut::Non_copyable {
 
  private:
   bool ready_for_write_to_dd() const {
-    return m_sub_table_id != 0 && m_index != nullptr && m_tree_size != 0;
+    return m_sub_table_id != 0 && m_index != nullptr && tree_size() != 0;
   }
 
   /** id of the sub table that we'll use to open the sub table. */
@@ -219,9 +227,11 @@ class VectorIndexInfo : private ut::Non_copyable {
   We need this information to confirm that we have enough memory to load the
   tree. Note that this is the size of the BLOB field we stored when writing
   the tree to disk. We should add some slack for other memory overhead. */
-  uint64_t m_tree_size{0};
+  // I_S can read this size while CREATE is still serializing the partitioner.
+  std::atomic<uint64_t> m_tree_size{0};
 
-  /** Latch to protect the access of m_index */
+  /** Hold S while using a loaded partitioner. X serializes reload, eviction
+  and invalidation so the partitioner stays usable throughout an S hold. */
   // rw_lock_create/free explicitly construct and destroy the latch (including
   // Performance Schema instrumentation). Union storage prevents an additional
   // automatic rw_lock_t destruction when this owner is destroyed.
@@ -288,18 +298,19 @@ class IndexRegistry {
     rw_lock_x_unlock(&m_latch);
   }
 
-  /** A discarded provisional descriptor has no registration to release. */
+  /** The dictionary owner has finished using the descriptor. A pinned eviction
+  victim can outlive removal. Eviction rechecks membership under registry X
+  before touching the runtime or its memory charge. */
   void unregister_persistent_index(VectorIndexInfo &info) {
     rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
+    // A discarded provisional descriptor may never have been published.
     if (is_registered(info)) {
-      rw_lock_x_lock(&info.m_latch, UT_LOCATION_HERE);
       if (info.is_ready() && info.index()->releasable()) {
         auto freed = info.tree_size();
         DBUG_EXECUTE_IF("vector_mem_mgmt_test", freed = m_fake_index_size;);
         m_index_memory.fetch_sub(freed);
       }
       UT_LIST_REMOVE(m_indexes, &info);
-      rw_lock_x_unlock(&info.m_latch);
     }
     rw_lock_x_unlock(&m_latch);
   }
@@ -348,14 +359,20 @@ class IndexRegistry {
   }
 
  protected:
-  /** Try free up the vector index memory
-  @return true if the requested memory is reserved
-  @remarks The caller must have acquired the X-latch on the index registry.
-           The caller should try to do some calculation first to  ensure
-           (best-effort) that there is enough memory left to satisfy the
-           request. This function involves locking individual indexes so
-           efficiency is vital. */
-  bool free_up_memory(size_t requested);
+  /** Evict loaded runtimes until the requested headroom is available.
+  @param[in] bytes_to_reserve Additional bytes the caller intends to charge.
+  @param[in] requester Runtime whose X latch the caller holds for reload or
+  build completion. With a requester, new_limit must be absent.
+  @param[in] new_limit Proposed total budget. Changing the limit requires a
+  null requester and zero bytes_to_reserve. With both requester and new_limit
+  absent, the request is for training and must also fit the training quota.
+  @pre The caller holds registry X.
+  @post The caller holds registry X, including after a wait for a victim.
+  @return true if current usage plus bytes_to_reserve fits the applicable
+  budget. The caller can now charge the appropriate counter or publish the
+  new limit before releasing registry X. */
+  bool make_room(size_t bytes_to_reserve, const VectorIndexInfo *requester,
+                 std::optional<size_t> new_limit = {});
 
  private:
   /* Latch protecting all fields. */
@@ -407,7 +424,7 @@ class IndexRegistry {
     build : 80
     index : 20
   We will also hard-code the requested & released value, right before the
-  call reaches request_memory(), release_memory() and free_up_memory(),
+  call reaches request_memory(), release_memory() and eviction,
   regardless of the real tree_size() value.
 
   This way, the memory management operates based on a mocked index size but the
@@ -447,9 +464,5 @@ inline std::ostream &operator<<(std::ostream &os,
 }
 
 extern std::unique_ptr<IndexRegistry> index_registry;
-
-/** Cleanup vector index when the index is removed from the dictionary cache.
-@param[in]    index        dict_index_t of the vector index */
-void index_vector_cleanup(dict_index_t *index);
 
 } /* namespace ib_vector */

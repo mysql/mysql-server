@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -81,19 +82,6 @@ index_err_t KMeansIndex::append_to_dataset(Vector &vector) {
   due to some error. */
   if (m_training_err != SUCCESS) {
     return m_training_err;
-  }
-
-  // incrementally preallocate training dataset, by m_dataset_step size
-  if (m_dataset->size() % m_dataset_chunk_size == 0) {
-    // pre-allocate 1K dataset beforehand, a possible overkill
-    size_t incr_training_mem_size = m_dataset_chunk_size * dims() * 4;
-    if (!index_registry->request_memory(incr_training_mem_size)) {
-      // let the caller to decide if continue or not
-      m_training_err = NOT_ENOUGH_MEMORY;
-      return m_training_err;
-    } else {
-      m_training_mem_size += incr_training_mem_size;
-    }
   }
 
   auto res = m_dataset->Append(dp);
@@ -373,6 +361,18 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t *vector_index,
   // since there is not enough memory. The scanning should go on, though,
   // to get an accurate row count.
   std::atomic<bool> stop_collecting{false};
+  /** Serialize the decision to reserve another chunk while m_mutex must be
+  released for a potentially blocking registry call. m_mutex protects every
+  access to reserved_samples and the dataset. growth_mutex lets one worker
+  recheck capacity, reserve, and publish the increase before another worker
+  attempts the same reservation. Ordinary appends need only m_mutex.
+  To grow, release m_mutex and save the cursor before taking growth_mutex.
+  When both are needed, acquire growth_mutex first. Release both before
+  restoring the cursor and reacquiring the leaf-page latch. */
+  std::mutex growth_mutex;
+  size_t reserved_samples = 0;  // Protected by m_mutex.
+  const size_t chunk_bytes =
+      size_t{m_dataset_chunk_size} * dims() * sizeof(float);
 
   // Capture the session's debug setting before entering parallel workers.
   // This simulates an invalid row missed by training's sampling, so the
@@ -420,9 +420,41 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t *vector_index,
     Counter::inc(n_processed, id);
     index_err_t result = SUCCESS;
 
-    // scoped region for exclusive m_dataset access
+    bool saved = false;
+    auto restore = create_scope_guard([&] {
+      if (saved) {
+        ctx->thread_ctx()->restore_to_last_processed_user_record();
+      }
+    });
     {
-      absl::WriterMutexLock lock(m_mutex);
+      std::unique_lock lock(m_mutex);
+      if (!stop_collecting.load() && m_training_err == SUCCESS &&
+          m_dataset->size() == reserved_samples) {
+        lock.unlock();
+        // The embedding is already copied. CREATE VECTOR INDEX holds a
+        // write-excluding metadata lock on the base table. This scan reads
+        // current clustered records and skips delete-marked ones. No writer
+        // can delete this live row, so purge can move it but cannot remove it
+        // while we wait. restore_to_last_processed_user_record() can find it.
+        ctx->thread_ctx()->save_current_user_record_as_last_processed();
+        saved = true;
+        const std::lock_guard grow(growth_mutex);
+        lock.lock();
+        // Another worker may have supplied the chunk while we saved our
+        // cursor. Recheck capacity before charging the registry.
+        if (!stop_collecting.load() && m_training_err == SUCCESS &&
+            m_dataset->size() == reserved_samples) {
+          lock.unlock();
+          const bool reserved = index_registry->request_memory(chunk_bytes);
+          lock.lock();
+          if (reserved) {
+            reserved_samples += m_dataset_chunk_size;
+            m_training_mem_size += chunk_bytes;
+          } else {
+            m_training_err = NOT_ENOUGH_MEMORY;
+          }
+        }
+      }
       result = stop_collecting.load() ? SUCCESS : append_to_dataset(emb);
 
       if (result == NOT_ENOUGH_MEMORY) {

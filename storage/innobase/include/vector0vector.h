@@ -99,10 +99,4 @@ vector index.
 dberr_t scan_sub_table_recs(dict_index_t *index, trx_t *trx, size_t max_threads,
                             bool check_keys, ulint *n_rows);
 
-/** This is called during CHECK TABLE path. This function mark a vector index as
-unusable if needed..
-@param[in]     index               exact logical vector index
-*/
-void mark_unusable_if_needed(dict_index_t *index);
-
 } /* namespace ib_vector */

@@ -521,6 +521,7 @@ LatchDebug::LatchDebug() {
   LEVEL_MAP_INSERT(SYNC_TRX_UNDO);
   LEVEL_MAP_INSERT(SYNC_PURGE_LATCH);
   LEVEL_MAP_INSERT(SYNC_TREE_NODE);
+  LEVEL_MAP_INSERT(SYNC_VECTOR_INDEX_REGISTRY);
   LEVEL_MAP_INSERT(SYNC_TREE_NODE_FROM_HASH);
   LEVEL_MAP_INSERT(SYNC_TREE_NODE_NEW);
   LEVEL_MAP_INSERT(SYNC_INDEX_TREE);
@@ -534,6 +535,7 @@ LatchDebug::LatchDebug() {
   LEVEL_MAP_INSERT(SYNC_STATS_AUTO_RECALC);
   LEVEL_MAP_INSERT(SYNC_DICT_AUTOINC_MUTEX);
   LEVEL_MAP_INSERT(SYNC_DICT);
+  LEVEL_MAP_INSERT(SYNC_VECTOR_INDEX);
   LEVEL_MAP_INSERT(SYNC_AHI_ENABLED);
   LEVEL_MAP_INSERT(SYNC_PARSER);
   LEVEL_MAP_INSERT(SYNC_FTS_CACHE);
@@ -766,12 +768,28 @@ Latches *LatchDebug::check_order(const latch_t *latch,
     case SYNC_TEMP_POOL_MANAGER:
     case SYNC_PARSER:
     case SYNC_DICT:
+    case SYNC_VECTOR_INDEX_REGISTRY:
     case SYNC_AHI_ENABLED:
     case SYNC_ALTER_STAGE:
     case SYNC_PAGE_ZIP_STAT:
     case SYNC_TABLE_STATS_COMPUTE:
 
       /* This is the most typical case, in which we expect requested<held. */
+      assert_requested_is_lower_than_held(level, latches);
+      break;
+
+    case SYNC_VECTOR_INDEX:
+#ifdef WITH_IVF_AUX_TABLE
+      if (const auto *requester = ib_vector::eviction_requester_for(latch)) {
+        ut_a(find(latches, level) == requester);
+        ut_a(std::count_if(latches->begin(), latches->end(),
+                           [level](const Latched &held) {
+                             return held.get_level() == level;
+                           }) == 1);
+        assert_requested_is_lower_or_equal_to_held(level, latches);
+        break;
+      }
+#endif
       assert_requested_is_lower_than_held(level, latches);
       break;
 
@@ -1495,10 +1513,10 @@ static void sync_latch_meta_init() UNIV_NOTHROW {
 
   LATCH_ADD_MUTEX(DBLWR, SYNC_DBLWR, dblwr_mutex_key);
 
-  LATCH_ADD_RWLOCK(VECTOR_INDEX_REGISTRY, SYNC_NO_ORDER_CHECK,
+  LATCH_ADD_RWLOCK(VECTOR_INDEX_REGISTRY, SYNC_VECTOR_INDEX_REGISTRY,
                    vector_index_registry_key);
 
-  LATCH_ADD_RWLOCK(VECTOR_INDEX, SYNC_NO_ORDER_CHECK, vector_index_key);
+  LATCH_ADD_RWLOCK(VECTOR_INDEX, SYNC_VECTOR_INDEX, vector_index_key);
 
   LATCH_ADD_MUTEX(TEST_MUTEX, SYNC_NO_ORDER_CHECK, PFS_NOT_INSTRUMENTED);
 

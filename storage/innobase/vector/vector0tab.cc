@@ -88,17 +88,35 @@ class innobase_vector_ivf_aux_table_index final : public innobase_vector_index {
     auto *index = owner();
     ut_ad(dict_sys_mutex_own());
     ut_ad(m_info && m_info->index());
-    // Concurrent opens construct independent runtimes. Only the descriptor
-    // selected for the dictionary cache may publish its runtime to I_S.
+    // Dynamic metadata has been restored. Until we publish this descriptor,
+    // the dictionary mutex excludes table users and the registry cannot see it.
+    // Reconcile corruption here while the partitioner is still unloaded.
+    auto &runtime = *m_info->index();
+    if (runtime.state() == ib_vector::INDEX_NOT_USABLE) {
+      // A DD read error left a placeholder. Persist the flag on the winner.
+      if (!index->is_corrupted()) {
+        ib::warn() << "Vector index marked corrupted. " << index->name()
+                   << " index id: " << index->id;
+        dict_set_corrupted(index);
+      }
+    } else {
+      ut_ad(runtime.state() == ib_vector::INDEX_PENDING_LOAD);
+      if (index->is_corrupted()) {
+        runtime.set_unusable();
+      }
+    }
     ib_vector::index_registry->register_persistent_index(*m_info);
-    m_info->mark_unusable_if_needed(index);
   }
   void set_storage_dd_properties(dd::Properties *) const override;
   void set_effective_dd_options(dd::Properties *) const override;
   bool create_empty_index(trx_t *) const override;
   bool finish_build(trx_t *, bool) const override { return false; }
   bool drop_index(trx_t *, bool) const override;
-  void on_index_free() const noexcept override;
+  void on_index_free() const noexcept override {
+    if (m_info && ib_vector::index_registry) {
+      ib_vector::index_registry->unregister_persistent_index(*m_info);
+    }
+  }
 
   bool uses_own_build_scan() const override { return true; }
   dberr_t build_with_scan(const innobase_vector_build_context &) const override;
@@ -708,7 +726,7 @@ dberr_t innobase_vector_ivf_aux_table_index::check_index(
     if (!index->is_corrupted()) {
       dict_set_corrupted(index);
     }
-    ib_vector::mark_unusable_if_needed(index);
+    m_info->mark_unusable_if_needed(index);
   };
 
   // Keep the contribution's structural check, timeout allowance and QUICK
@@ -780,11 +798,6 @@ bool innobase_vector_ivf_aux_table_index::debug_validate() const {
       index, check_trx_exists(current_thd));
 }
 #endif
-
-void innobase_vector_ivf_aux_table_index::on_index_free() const noexcept {
-  auto *index = owner();
-  ib_vector::index_vector_cleanup(const_cast<dict_index_t *>(index));
-}
 
 /** Keep the contribution's primary-key contract local to IVF_AUX_TABLE. Other
 backends may use different row-reference representations and limits. */

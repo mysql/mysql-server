@@ -1,0 +1,40 @@
+--source include/have_debug_sync.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+SET @saved_memory=@@global.innodb_vector_tab_max_mem_size;
+CREATE TABLE busy_docs(id INT PRIMARY KEY,v VECTOR(3) NOT NULL);
+INSERT INTO busy_docs WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,',0,1]')) FROM seq;
+CREATE VECTOR INDEX vi ON busy_docs(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100,encoding=SQ8);
+--connect(reader,localhost,root,,test)
+SET DEBUG_SYNC='vector_runtime_s_acquired SIGNAL victim_pinned WAIT_FOR release_victim TIMEOUT 60 EXECUTE 1';
+--send SELECT id INTO @id FROM busy_docs FORCE INDEX(vi) ORDER BY VECTOR_DISTANCE(v,TO_VECTOR('[9,0,1]'),EUCLIDEAN) FETCH APPROXIMATE FIRST 1 ROW ONLY
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR victim_pinned TIMEOUT 60';
+--connect(shrinker,localhost,root,,test)
+SET DEBUG_SYNC='vector_eviction_before_victim_x SIGNAL victim_selected EXECUTE 1';
+--send SET GLOBAL innodb_vector_tab_max_mem_size=1024
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR victim_selected TIMEOUT 60';
+--let $assert_text=Registry readers see the pinned READY victim during eviction
+let $assert_cond= [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name="test.busy_docs" AND state="INDEX_READY_TO_USE"] = 1;
+--source include/assert.inc
+SET DEBUG_SYNC='now SIGNAL release_victim';
+--connection reader
+--reap
+GET DIAGNOSTICS @conditions=NUMBER;
+--let $assert_text=Reader released its latch without a debug-sync timeout
+let $assert_cond= [SELECT @conditions] = 0;
+--source include/assert.inc
+--connection shrinker
+--reap
+--connection default
+--let $assert_text=The original limit reduction reclaimed the busy victim
+let $assert_cond= [SELECT @@global.innodb_vector_tab_max_mem_size] = 1024 AND [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name="test.busy_docs" AND state="INDEX_PENDING_LOAD"] = 1;
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_memory;
+--disconnect shrinker
+--disconnect reader
+DROP TABLE busy_docs;
+SET DEBUG_SYNC='RESET';

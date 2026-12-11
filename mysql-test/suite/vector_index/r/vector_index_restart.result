@@ -117,6 +117,10 @@ i
 SELECT count(*) FROM information_schema.innodb_all_vector_indexes where corrupted = 1;
 count(*)
 1
+SELECT index_name, state FROM information_schema.innodb_vector_indexes
+WHERE table_name = 'test.t2' AND index_name = 'vectorIndext2';
+index_name	state
+vectorIndext2	INDEX_NOT_USABLE
 SELECT i FROM t2 FORCE INDEX(vectorIndext2) WHERE j IS NOT NULL ORDER BY VECTOR_DISTANCE(j, string_to_vector('[0.389,0.873,0.689]'), DOT),i FETCH APPROXIMATE FIRST 10 ROWS ONLY;
 i
 35

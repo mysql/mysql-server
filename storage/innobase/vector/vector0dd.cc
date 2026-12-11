@@ -58,6 +58,62 @@ thread_local const KMeansIndex *scan_runtime = nullptr;
 }  // namespace
 thread_local bool vector_runtime_scan_worker = false;
 
+/** Explain one same-rank X-latch acquisition to the sync checker.
+
+A loader holds its requester's X latch while choosing a victim in state
+INDEX_READY_TO_USE under registry X. Waiting for a busy victim lets the request
+make progress when all reclaimable runtimes are temporarily in use. The
+registry latch is released before the wait so the victim's owner can finish.
+
+Consider the first requester in a hypothetical cycle to acquire its X latch.
+Its index is in INDEX_PENDING_LOAD or INDEX_PENDING_BUILD and stays in that
+state until its reservation finishes. Every other requester in the cycle
+selects its victim later. None can select that first requester because only
+INDEX_READY_TO_USE indexes qualify. Therefore no edge can close the cycle.
+The victim can change state after selection. Eviction rechecks its state under
+victim X before reclaiming memory.
+
+The thread-local pointer carries both identities down the ordinary rw-lock
+call to check_order(). A latch pointer alone cannot recover its enclosing
+VectorIndexInfo or the earlier observation of READY. The annotation lasts
+only through this acquisition. */
+class Scoped_vector_eviction_wait : private ut::Non_copyable {
+ public:
+  Scoped_vector_eviction_wait(const VectorIndexInfo &requester,
+                              const VectorIndexInfo &victim)
+      : m_requester(requester), m_victim(victim) {
+    ut_ad(current == nullptr && &requester != &victim);
+    ut_ad(rw_lock_own(&requester.m_latch, RW_LOCK_X));
+    const auto state = requester.index()->state();
+    // These are the two reservation paths. Both exclude INDEX_READY_TO_USE,
+    // so the requester cannot itself be selected during this wait.
+    ut_ad(state == INDEX_PENDING_LOAD || state == INDEX_PENDING_BUILD);
+    // The selection loop observed READY. Invalidation can change it even
+    // before we release registry X. Only the requester is stable under X.
+    current = this;
+  }
+  ~Scoped_vector_eviction_wait() {
+    ut_ad(current == this);
+    current = nullptr;
+  }
+
+  static const latch_t *requester_for(const latch_t *victim) {
+    if (current != nullptr && victim == &current->m_victim.m_latch) {
+      return &current->m_requester.m_latch;
+    }
+    return nullptr;
+  }
+
+ private:
+  static inline thread_local const Scoped_vector_eviction_wait *current{};
+  const VectorIndexInfo &m_requester;
+  const VectorIndexInfo &m_victim;
+};
+
+const latch_t *eviction_requester_for(const latch_t *victim) {
+  return Scoped_vector_eviction_wait::requester_for(victim);
+}
+
 void KMeansIndex::debug_assert_runtime_readable() const {
   ut_ad(!vector_runtime_scan_worker);
   // During training/build, the DDL operation and its workers own the search
@@ -253,7 +309,7 @@ void VectorIndexInfo::write_to_dd(dd::Properties &p, const dict_index_t *) {
   // comes from DD options; version 1 was a development-only private envelope.
   p.set("ivf_aux_table_version", 2);
   p.set("ivf_aux_table_sub_table_id", m_sub_table_id);
-  p.set("ivf_aux_table_tree_size", m_tree_size);
+  p.set("ivf_aux_table_tree_size", tree_size());
   // Construction history, not a stored SELECT default. It lets the runtime
   // derive the same built-in heuristic after reopen without today's row count.
   p.set("ivf_aux_table_build_rows", m_index->initial_size());
@@ -266,7 +322,7 @@ void VectorIndexInfo::read_from_dd(const dd::Properties &p,
                                    const dict_index_t *index) {
   ut_ad(m_sub_table_id == 0);
   ut_ad(m_index == nullptr);
-  ut_ad(m_tree_size == 0);
+  ut_ad(tree_size() == 0);
 
   uint32_t version{};
   table_id_t sub_table_id{};
@@ -316,7 +372,7 @@ void VectorIndexInfo::read_from_dd(const dd::Properties &p,
   }
 
   m_sub_table_id = sub_table_id;
-  m_tree_size = tree_size;
+  m_tree_size.store(tree_size, std::memory_order_relaxed);
 
   /* Load the table in memory and pin it in InnoDB cache. As we are loading
   it for the first time, we do need to get MDL lock or else global DD will
@@ -396,10 +452,9 @@ void VectorIndexInfo::mark_unusable_if_needed(dict_index_t *index,
 
     if (m_index->state() == INDEX_READY_TO_USE ||
         m_index->state() == INDEX_PENDING_LOAD) {
-      bool releasable = m_index->releasable();
-
       rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-      if (releasable) {
+      // Eviction may have unloaded the runtime before we acquired X.
+      if (m_index->releasable()) {
         index_registry->release_memory(*this);
       }
       m_index->set_unusable();
@@ -416,6 +471,7 @@ bool VectorIndexInfo::acquire_runtime(dict_index_t *index) {
     return false;
   }
   if (is_available() && load_and_lock_index(index) == DB_SUCCESS) {
+    DEBUG_SYNC_C("vector_runtime_s_acquired");
     ut_a(is_ready());
     return true;
   }
@@ -480,7 +536,7 @@ VectorIndexStats VectorIndexInfo::fill_i_s_info() const {
   m_index->fill_i_s_info(info);
   uint64_t queries = m_queries;
   uint64_t mutations = m_mutations;
-  uint64_t tree_size = m_tree_size;
+  uint64_t tree_size = this->tree_size();
   // Exercise both the statistics snapshot and SQL field widths without
   // changing live counters or allocating a multi-gigabyte partitioner.
   DBUG_EXECUTE_IF("ivf_aux_table_i_s_large_stats", {
@@ -548,10 +604,7 @@ bool IndexRegistry::request_memory(const VectorIndexInfo &requester) {
         // has already loaded the partitioner before requesting memory
         requester.index()->state() == INDEX_PENDING_BUILD);
 
-  bool reserved = false;
-
-  // this latch is held very shortly, worst case waiting for all indexes to
-  // finish their ongoing queries
+  // Keep the reservation and any eviction charges under the same latch.
   rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
 
   // index can use as much memory as needed, as long as the overall quota
@@ -559,21 +612,9 @@ bool IndexRegistry::request_memory(const VectorIndexInfo &requester) {
   auto requested = requester.tree_size();
   DBUG_EXECUTE_IF("vector_mem_mgmt_test", requested = m_fake_index_size;);
 
-  auto avail_memory =
-      m_total_memory - m_training_memory.load() - m_index_memory.load();
-  if (requested <= avail_memory) {
+  const bool reserved = make_room(requested, &requester);
+  if (reserved) {
     m_index_memory.fetch_add(requested);
-    reserved = true;
-  } else {
-    bool squeezable = (m_total_memory - m_training_memory.load()) >= requested;
-    if (squeezable) {
-      auto to_squeeze = m_index_memory.load() + m_training_memory.load() +
-                        requested - m_total_memory;
-      if (free_up_memory(to_squeeze)) {
-        m_index_memory.fetch_add(requested);
-        reserved = true;
-      }
-    }
   }
 
   if (!reserved) {
@@ -590,38 +631,13 @@ bool IndexRegistry::request_memory(size_t size) {
     return true;
   }
 
-  bool allocated = false;
-
   DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_training_size;);
 
-  // similar to requesting index memory, the worst case is to wait for all
-  // indexes to finish their ongoing queries
   rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
 
-  // training memory is capped at 80% (m_training_memory_ratio) of the
-  // overall size, regardless how many trainings are active together
-  auto total_training_memory = m_total_memory * m_training_memory_ratio;
-  auto avail_training_memory = total_training_memory - m_training_memory.load();
-
-  if ((size <= avail_training_memory) &&
-      (size + m_index_memory.load() + m_training_memory.load() <=
-       m_total_memory)) {
+  const bool allocated = make_room(size, nullptr);
+  if (allocated) {
     m_training_memory.fetch_add(size);
-    allocated = true;
-  } else {
-    bool squeezable =
-        // remaining training memory plus index memory is enough to cover
-        ((m_index_memory.load() + avail_training_memory) >= size) &&
-        // all training memory is below the cap
-        ((m_training_memory.load() + size) <= total_training_memory);
-    if (squeezable) {
-      size_t to_squeeze = m_index_memory.load() + m_training_memory.load() +
-                          size - m_total_memory;
-      if (free_up_memory(to_squeeze)) {
-        m_training_memory.fetch_add(size);
-        allocated = true;
-      }
-    }
   }
 
   if (!allocated) {
@@ -667,45 +683,72 @@ void IndexRegistry::release_memory(size_t size) {
   rw_lock_x_unlock(&m_latch);
 }
 
-bool IndexRegistry::free_up_memory(size_t requested) {
-  if (m_disabled) {
-    return true;
-  }
-
-  // make sure the caller had acquired X-latch on the memory region
+bool IndexRegistry::make_room(size_t bytes_to_reserve,
+                              const VectorIndexInfo *requester,
+                              std::optional<size_t> new_limit) {
   ut_ad(rw_lock_own(&m_latch, RW_LOCK_X));
-
-  size_t released = 0;
-  // Deflated runtimes move to the tail. End the pass at the original tail
-  // so each runtime gets one turn, even when the request cannot be met.
-  const auto *last = UT_LIST_GET_LAST(m_indexes);
-  for (auto *to_deflate : m_indexes.removable()) {
-    if (released >= requested) {
-      break;
+  ut_ad(!new_limit || (bytes_to_reserve == 0 && requester == nullptr));
+  enum class Room { available, evict, impossible };
+  const auto room = [&]() {
+    const auto limit = new_limit.value_or(m_total_memory);
+    const auto training = m_training_memory.load();
+    if (training > limit || bytes_to_reserve > limit - training) {
+      return Room::impossible;
     }
-    // only deflate those in READY_TO_USE state
-    if (to_deflate->is_ready()) {
-      auto size = to_deflate->tree_size();
+    const size_t training_limit = m_total_memory * m_training_memory_ratio;
+    if (requester == nullptr && !new_limit &&
+        training + bytes_to_reserve > training_limit) {
+      return Room::impossible;
+    }
+    return m_index_memory.load() <= limit - training - bytes_to_reserve
+               ? Room::available
+               : Room::evict;
+  };
+
+  for (;;) {
+    const auto needed = room();
+    if (needed != Room::evict) {
+      return needed == Room::available;
+    }
+
+    std::shared_ptr<VectorIndexInfo> victim;
+    for (auto *info : m_indexes) {
+      if (info->is_ready()) {
+        victim = info->shared_from_this();
+        break;
+      }
+    }
+    if (!victim) {
+      return false;
+    }
+
+    {
+#ifdef UNIV_DEBUG
+      std::optional<Scoped_vector_eviction_wait> wait;
+      if (requester != nullptr) {
+        wait.emplace(*requester, *victim);
+      }
+#endif
+      rw_lock_x_unlock(&m_latch);
+      DEBUG_SYNC_C("vector_eviction_before_victim_x");
+      ut_ad(requester != victim.get());
+      rw_lock_x_lock(&victim->m_latch, UT_LOCATION_HERE);
+    }
+    rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
+    // DROP, another eviction or a reservation can win the registry latch
+    // during the wait. Only deflate a still-charged runtime we still need.
+    if (is_registered(*victim) && victim->is_ready() && room() == Room::evict) {
+      auto size = victim->tree_size();
       ut_a(size > 0);
       DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_index_size;);
-      released += size;
+      victim->index()->set_state(INDEX_PENDING_LOAD);
+      ut_a(m_index_memory.load() >= size);
       m_index_memory.fetch_sub(size);
-      UT_LIST_REMOVE(m_indexes, to_deflate);
-      UT_LIST_ADD_LAST(m_indexes, to_deflate);
-
-      rw_lock_x_lock(&to_deflate->m_latch, UT_LOCATION_HERE);
-      // this set_state() will deflate the to_deflate
-      to_deflate->index()->set_state(INDEX_PENDING_LOAD);
-      rw_lock_x_unlock(&to_deflate->m_latch);
+      UT_LIST_REMOVE(m_indexes, victim.get());
+      UT_LIST_ADD_LAST(m_indexes, victim.get());
     }
-    if (to_deflate == last) {
-      break;
-    }
+    rw_lock_x_unlock(&victim->m_latch);
   }
-
-  // worst case it releases bunch of indexes but still ends w/ insufficient
-  // amount, too bad
-  return released >= requested;
 }
 
 void IndexRegistry::update_max_mem_size() {
@@ -715,24 +758,7 @@ void IndexRegistry::update_max_mem_size() {
 
   rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
   auto new_limit = srv_vector_tab_max_mem_size;
-  if (m_total_memory <= new_limit) {
-    /* We are increasing the memory limit. */
-    m_total_memory = new_limit;
-    rw_lock_x_unlock(&m_latch);
-    return;
-  }
-
-  auto in_use = m_training_memory.load() + m_index_memory.load();
-  if (in_use <= new_limit) {
-    /* We are decreasing the memory limit and we have enough memory to do so. */
-    m_total_memory = new_limit;
-    rw_lock_x_unlock(&m_latch);
-    return;
-  }
-
-  /* We need to deflate some indexes to make room for the new limit. */
-  auto needed = in_use - new_limit;
-  if (free_up_memory(needed)) {
+  if (make_room(0, nullptr, new_limit)) {
     m_total_memory = new_limit;
     rw_lock_x_unlock(&m_latch);
     return;
@@ -759,18 +785,6 @@ void update_vector_max_mem_size() {
   }
   ut_a(index_registry != nullptr);
   index_registry->update_max_mem_size();
-}
-
-void index_vector_cleanup(dict_index_t *index) {
-  if (!is_table_index(index)) {
-    return;
-  }
-
-  // Failed DDL may not have installed runtime state.
-  if (tab_index_info(index) != nullptr && index_registry != nullptr) {
-    index_registry->unregister_persistent_index(*tab_index_info(index));
-  }
-  tab_index_info(index).reset();
 }
 
 bool process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,

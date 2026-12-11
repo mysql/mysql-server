@@ -61,6 +61,13 @@ void sync_check_enable();
 @param[in]      latch   latch type */
 void sync_check_lock_validate(const latch_t *latch);
 
+#ifdef WITH_IVF_AUX_TABLE
+namespace ib_vector {
+/** Return the pending requester for this thread's selected victim, if any. */
+const latch_t *eviction_requester_for(const latch_t *victim);
+}  // namespace ib_vector
+#endif
+
 /** Note that the lock has been granted
 @param[in]      latch   latch type */
 void sync_check_lock_granted(const latch_t *latch);

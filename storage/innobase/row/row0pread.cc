@@ -421,15 +421,15 @@ void PCursor::restore_to_last_processed_user_record() noexcept {
   /* If the cursor was pointing to the user record then 'PAGE_CUR_LE' mode
   used by the btr_pcur_t::restore_position() restores the cursor to a record
   lower than the original one if it was removed, and in particular, if all
-  smaller ones were removed, cur could be on infimum now. This would be fine,
-  as our next step will be to advance the cursor, anyway.
-  However, right now the only usage of this method is in the bulk inserter
-  for a B-Tree. which only calls it when the current row was visible to the
-  scan, and thus can't be purged. So, we know it can't happen, unless someone
-  reuses this function in a new context, in which case they should probably
-  repeat the proof of correctness. The purpose of following debug assert is
-  to show the limited the scope of this method, and thus how risky it
-  is to use it in new context: */
+  smaller ones were removed, cur could be on infimum now.
+
+  Neither current caller has to decide where to resume after a deletion.
+  The DDL bulk inserter saves a visible record protected from purge.
+  IVF_AUX_TABLE training saves a live record while DDL prevents writes.
+  TODO: If a caller can lose the saved record, define where traversal should
+  resume and verify its next cursor advance against that contract. Until
+  then, this assertion flags uses for which we have not settled that question.
+*/
   ut_ad(same_row);
 }
 

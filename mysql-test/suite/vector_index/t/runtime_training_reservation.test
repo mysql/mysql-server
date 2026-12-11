@@ -1,0 +1,52 @@
+--source include/have_debug_sync.inc
+--source suite/vector_index/include/have_ivf_aux_table.inc
+
+SET @saved_limit=@@GLOBAL.innodb_vector_tab_max_mem_size;
+CREATE TABLE training_victim(id INT PRIMARY KEY,v VECTOR(16) NOT NULL);
+INSERT INTO training_victim WITH RECURSIVE seq(i) AS
+ (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+ SELECT i,TO_VECTOR(CONCAT('[',i,REPEAT(',1',15),']')) FROM seq;
+CREATE VECTOR INDEX vi ON training_victim(v)
+ USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=100,encoding=SQ8);
+CREATE TABLE training_source(id INT PRIMARY KEY,v VECTOR(1) NOT NULL);
+INSERT INTO training_source
+ SELECT a.id+1000*b.n,TO_VECTOR(CONCAT('[',a.id,']'))
+ FROM training_victim a CROSS JOIN (SELECT 0 n UNION ALL SELECT 1 UNION ALL SELECT 2) b;
+INSERT INTO training_source VALUES(3001,TO_VECTOR('[0]'));
+
+# The first three 4000-byte chunks fit alongside the victim. The fourth fits
+# only after eviction. Keep it within the regulator's 80% training quota.
+SELECT index_memory+15999 INTO @test_limit FROM information_schema.innodb_vector_indexes_memory;
+--let $assert_text=The training quota admits four chunks after eviction
+let $assert_cond= [SELECT @test_limit] >= 20000;
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_max_mem_size=@test_limit;
+--connect(builder,localhost,root,,test)
+SET SESSION innodb_ddl_threads=4;
+SET DEBUG_SYNC='ivf_aux_table_before_training_metadata SIGNAL samples_ready WAIT_FOR inspect_done TIMEOUT 60';
+--send CREATE VECTOR INDEX vi ON training_source(v) USING IVF_AUX_TABLE(distance=EUCLIDEAN,lists=8)
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR samples_ready TIMEOUT 60';
+--let $assert_text=3001 samples charge four chunks and unload the victim
+let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = 16000 AND [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name="test.training_victim" AND state="INDEX_PENDING_LOAD"] = 1;
+--source include/assert.inc
+# CREATE retains its write-excluding metadata lock throughout training.
+SET SESSION lock_wait_timeout=1;
+--error ER_LOCK_WAIT_TIMEOUT
+DELETE FROM training_source WHERE id=1;
+SET SESSION lock_wait_timeout=DEFAULT;
+SET DEBUG_SYNC='now SIGNAL inspect_done';
+--connection builder
+--reap
+GET DIAGNOSTICS @conditions=NUMBER;
+--let $assert_text=Training completed without a sync timeout
+let $assert_cond= [SELECT @conditions] = 0;
+--source include/assert.inc
+--disconnect builder
+--connection default
+--let $assert_text=Successful DDL returned its training reservation
+let $assert_cond= [SELECT training_memory FROM information_schema.innodb_vector_indexes_memory] = 0 AND [SELECT COUNT(*) FROM information_schema.innodb_vector_indexes WHERE table_name="test.training_source" AND state="INDEX_READY_TO_USE"] = 1;
+--source include/assert.inc
+SET GLOBAL innodb_vector_tab_max_mem_size=@saved_limit;
+DROP TABLE training_source,training_victim;
+SET DEBUG_SYNC='RESET';
