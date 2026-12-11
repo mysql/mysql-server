@@ -49,7 +49,6 @@ inline bool is_table_index(const dict_index_t *index) {
 reference remains valid while this dictionary descriptor is alive; a query which
 needs shared runtime ownership copies the shared_ptr explicitly. */
 class VectorIndexInfo;
-std::shared_ptr<VectorIndexInfo> &tab_index_info(dict_index_t *index);
 const std::shared_ptr<VectorIndexInfo> &tab_index_info(
     const dict_index_t *index);
 

@@ -244,7 +244,7 @@ class innobase_vector_index {
   not usable yet. A self-scanning backend then receives build_with_scan(); a
   row-supplied backend receives append_build_entry() and finish_build().
   False aborts the DDL; partial preparation must remain cleanable. */
-  virtual bool prepare_build(trx_t *trx) const = 0;
+  virtual bool prepare_build(trx_t *trx) = 0;
 
   /** Release DDL-loader preparation resources before an unpublished index is
   removed or marked aborted. Called under the dictionary mutex and DDL operation
@@ -257,7 +257,7 @@ class innobase_vector_index {
   /** Reopen backend-owned metadata after the native index identity is decoded.
   Called without the dictionary mutex. No query or bulk-build work occurs here.
 */
-  virtual bool open_from_dd(const dd::Properties & /*metadata*/) const {
+  virtual bool open_from_dd(const dd::Properties & /*metadata*/) {
     return true;
   }
 

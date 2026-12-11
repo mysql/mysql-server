@@ -51,9 +51,9 @@ namespace {
 
 /** Use the dictionary allocator/deleter: a plain stack dict_index_t would
 destroy an rw-lock that was never initialized by dictionary cache insertion. */
-std::unique_ptr<dict_index_t, decltype(&dict_mem_index_free)>
-make_test_index() {
-  return {dict_mem_index_create("test/vector", "vector_index", 0, 0, 0),
+std::unique_ptr<dict_index_t, decltype(&dict_mem_index_free)> make_test_index(
+    ulint n_fields = 0) {
+  return {dict_mem_index_create("test/vector", "vector_index", 0, 0, n_fields),
           dict_mem_index_free};
 }
 
@@ -154,7 +154,7 @@ class skeletal_vector_index final : public innobase_vector_index {
   }
   bool create_empty_index(trx_t *) const override { return true; }
   bool finish_build(trx_t *, bool) const override { return true; }
-  bool prepare_build(trx_t *) const override { return true; }
+  bool prepare_build(trx_t *) override { return true; }
   bool append_build_entry(const dtuple_t *) const override { return true; }
   bool drop_index(trx_t *, bool dict_locked) const override {
     EXPECT_TRUE(dict_locked);  // This fixture exercises table-drop dispatch.
@@ -365,6 +365,8 @@ TEST(vector0interface, tab_transfer_preserves_info_and_isolates_sibling) {
   // VectorIndexInfo owns a real InnoDB rw-lock. Keep its infrastructure alive
   // until all descriptors and shared runtime references have been destroyed,
   // including when an ASSERT exits this test early.
+  my_testing::Server_initializer server;
+  server.SetUp();
   struct latch_environment {
     latch_environment() {
       os_event_global_init();
@@ -378,7 +380,10 @@ TEST(vector0interface, tab_transfer_preserves_info_and_isolates_sibling) {
   // Exercise the registry's independently owned embedded latch as well.
   ib_vector::IndexRegistry registry(1024);
   dict_table_t table{};
-  auto source = make_test_index(), destination = make_test_index();
+  char table_name[] = "test/vector";
+  table.name.m_name = table_name;
+  dd::Index_impl persisted;
+  auto source = make_test_index(1), destination = make_test_index(1);
   source->type |= DICT_VECTOR;
   destination->type |= DICT_VECTOR;
   const innobase_vector_metadata definition{
@@ -393,16 +398,19 @@ TEST(vector0interface, tab_transfer_preserves_info_and_isolates_sibling) {
       innobase_vector_ivf_aux_table_backend()->create_index_state(source.get(),
                                                                   definition);
   ASSERT_NE(nullptr, source->vector_index);
-  auto &info = ib_vector::tab_index_info(source.get());
-  info = std::make_shared<ib_vector::VectorIndexInfo>();
+  // Empty private metadata opens an unusable index with its own runtime.
+  ASSERT_TRUE(source->vector_index->open_from_dd(persisted.se_private_data()));
+  const auto &info = ib_vector::tab_index_info(source.get());
+  ASSERT_NE(nullptr, info);
   auto *original_info = info.get();
   std::weak_ptr<ib_vector::VectorIndexInfo> lifetime = info;
-  auto sibling = make_test_index();
+  auto sibling = make_test_index(1);
   sibling->type |= DICT_VECTOR;
   sibling->table = &table;
   ASSERT_TRUE(innobase_vector_create_instance(sibling.get(), definition));
-  auto &sibling_info = ib_vector::tab_index_info(sibling.get());
-  sibling_info = std::make_shared<ib_vector::VectorIndexInfo>();
+  ASSERT_TRUE(sibling->vector_index->open_from_dd(persisted.se_private_data()));
+  const auto &sibling_info = ib_vector::tab_index_info(sibling.get());
+  ASSERT_NE(nullptr, sibling_info);
   auto *original_sibling_info = sibling_info.get();
   EXPECT_NE(original_info, original_sibling_info);
   ASSERT_EQ(DB_SUCCESS, source->vector_index->transfer_to(destination.get()));

@@ -306,9 +306,7 @@ dberr_t KMeansTable::backfill() {
   accordingly after successful return from ddl::Context::build().  */
   dberr_t err = DB_SUCCESS;
 
-  auto vec_info = tab_index_info(m_create_info->m_vector_index);
-  ut_a(vec_info != nullptr);
-  auto st_handle = vec_info->open_sub_table();
+  auto st_handle = m_create_info->m_info.open_sub_table();
   /** We have just created the sub_table and pinned it in memory. This open
   call should never fail.  */
   ut_a(st_handle != nullptr);
@@ -386,7 +384,7 @@ dberr_t KMeansTable::backfill() {
     ib::info() << "restoring the mutate partitioner to its default";
     m_index->restore_mutate_partitioner();
   }
-  vec_info->close_sub_table(st_handle);
+  m_create_info->m_info.close_sub_table(st_handle);
   return err;
 }
 
@@ -930,9 +928,7 @@ dberr_t KMeansTable::insert_non_leaf_row(dict_table_t *sub_table,
           dfield_set_data(field, serialized_partitioner, len);
 
           /** Update the tree_size in the vector index info */
-          auto info = tab_index_info(m_create_info->m_vector_index);
-          ut_a(info != nullptr);
-          info->set_tree_size(len);
+          m_create_info->m_info.set_tree_size(len);
         } else {
           auto multipliers = m_index->multipliers();
           auto len = multipliers.size() * sizeof(VectorDataT);

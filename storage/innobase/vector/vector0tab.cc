@@ -55,7 +55,6 @@ class innobase_vector_ivf_aux_table_index final : public innobase_vector_index {
       dict_index_t *index, const innobase_vector_metadata &definition)
       : innobase_vector_index(index, definition) {}
 
-  std::shared_ptr<ib_vector::VectorIndexInfo> &info() { return m_info; }
   const std::shared_ptr<ib_vector::VectorIndexInfo> &info() const {
     return m_info;
   }
@@ -81,9 +80,9 @@ class innobase_vector_ivf_aux_table_index final : public innobase_vector_index {
     }
   }
 
-  bool prepare_build(trx_t *) const override;
+  bool prepare_build(trx_t *) override;
   void abort_build() const noexcept override;
-  bool open_from_dd(const dd::Properties &) const override;
+  bool open_from_dd(const dd::Properties &) override;
   void on_index_open_complete() const override {
     auto *index = owner();
     ut_ad(dict_sys_mutex_own());
@@ -184,6 +183,7 @@ class innobase_vector_ivf_aux_table_index final : public innobase_vector_index {
                   const innobase_vector_scan_context &) const override;
 
  private:
+  bool initialize_runtime();
   std::shared_ptr<ib_vector::VectorIndexInfo> m_info;
 
   innobase_vector_op_result mutate(
@@ -256,10 +256,10 @@ returning rows to Server. SQL/MDL and the auxiliary handle protect the logical
 index/table lifetime independently of the disposable runtime cache. */
 class ivf_aux_table_scan final : public innobase_vector_scan_source {
  public:
-  ivf_aux_table_scan(dict_index_t *index, trx_t *trx,
-                     const innobase_vector_search_request &options)
-      : m_logical(index),
-        m_info(ib_vector::tab_index_info(index)),
+  ivf_aux_table_scan(const innobase_vector_ivf_aux_table_index &index,
+                     trx_t *trx, const innobase_vector_search_request &options)
+      : m_logical(index.owner()),
+        m_info(index.info()),
         m_trx(trx),
         m_capacity(innobase_vector_ivf_capacity(
             options, options.own_row_changes_upper_bound)) {
@@ -536,15 +536,14 @@ bool innobase_vector_ivf_aux_table_index::begin_scan(
     innobase_vector_query_cursor *cursor,
     const innobase_vector_scan_context &execution) const try {
   auto *index = owner();
-  auto *table = owner()->table;
-  if (!table || !index || index->table != table || !query || !cursor ||
-      !m_info || options.limit == 0 || !execution.trx || !execution.read_view ||
+  if (!index || !index->table || !query || !cursor || !m_info ||
+      options.limit == 0 || !execution.trx || !execution.read_view ||
       execution.trx->read_view != execution.read_view ||
       !trx_sys->mvcc->is_view_open(execution.trx->read_view)) {
     return false;
   }
-  auto source = std::make_unique<ivf_aux_table_scan>(
-      const_cast<dict_index_t *>(index), execution.trx, options);
+  auto source =
+      std::make_unique<ivf_aux_table_scan>(*this, execution.trx, options);
   if (!source->initialize(query, length)) {
     return false;
   }
@@ -558,23 +557,23 @@ bool innobase_vector_ivf_aux_table_index::begin_scan(
 }
 
 /** Initialize only this descriptor's disposable runtime state. */
-bool initialize_index_runtime(dict_index_t *index) {
+bool innobase_vector_ivf_aux_table_index::initialize_runtime() {
+  auto *index = owner();
   if (!index || !index->table || index->n_fields == 0) {
     return false;
   }
-  const auto bytes = index->vector_index->metadata().byte_length();
+  const auto bytes = metadata().byte_length();
   if (bytes % sizeof(float) != 0 ||
       !ib_vector::valid_dimensions(bytes / sizeof(float))) {
     return false;
   }
-  if (ib_vector::tab_index_info(index) == nullptr) {
-    ib_vector::tab_index_info(index) =
-        std::make_shared<ib_vector::VectorIndexInfo>();
+  if (!m_info) {
+    m_info = std::make_shared<ib_vector::VectorIndexInfo>();
   }
   return true;
 }
 
-bool innobase_vector_ivf_aux_table_index::prepare_build(trx_t *trx) const try {
+bool innobase_vector_ivf_aux_table_index::prepare_build(trx_t *trx) try {
   auto *index = owner();
   auto *table = owner()->table;
   ut_ad(!dict_sys_mutex_own());
@@ -586,7 +585,7 @@ bool innobase_vector_ivf_aux_table_index::prepare_build(trx_t *trx) const try {
              "IVF_AUX_TABLE on a partitioned table");
     return false;
   }
-  if (!initialize_index_runtime(index)) {
+  if (!initialize_runtime()) {
     return false;
   }
   if (m_info->sub_table_id() != 0) {
@@ -646,9 +645,9 @@ void innobase_vector_ivf_aux_table_index::abort_build() const noexcept {
 }
 
 bool innobase_vector_ivf_aux_table_index::open_from_dd(
-    const dd::Properties &metadata) const try {
+    const dd::Properties &metadata) try {
   auto *index = owner();
-  if (!initialize_index_runtime(index)) {
+  if (!initialize_runtime()) {
     return false;
   }
   m_info->read_from_dd(metadata, index);
@@ -733,7 +732,7 @@ dberr_t innobase_vector_ivf_aux_table_index::check_index(
   // behavior. The common caller must not interpret auxiliary rows as postings.
   if (!quick && !index->is_corrupted()) {
     srv_fatal_semaphore_wait_extend.fetch_add(1);
-    const bool valid = ib_vector::validate_sub_table_index_btree(index, trx);
+    const bool valid = ib_vector::validate_sub_table_index_btree(*m_info, trx);
     srv_fatal_semaphore_wait_extend.fetch_sub(1);
     if (trx_is_interrupted(trx)) {
       return DB_INTERRUPTED;
@@ -761,7 +760,7 @@ dberr_t innobase_vector_ivf_aux_table_index::check_index(
 
   ulint rows = visible_base_rows;
   const auto error =
-      ib_vector::scan_sub_table_recs(index, trx, max_threads, true, &rows);
+      ib_vector::scan_sub_table_recs(*m_info, trx, max_threads, &rows);
   if (error == DB_INTERRUPTED || trx_is_interrupted(trx)) {
     return DB_INTERRUPTED;
   }
@@ -790,12 +789,11 @@ dberr_t innobase_vector_ivf_aux_table_index::check_index(
 #ifdef UNIV_DEBUG
 bool innobase_vector_ivf_aux_table_index::debug_validate() const {
   auto *index = owner();
-  auto *table = owner()->table;
-  if (!table || !index || index->table != table || !m_info || !current_thd) {
+  if (!index || !index->table || !m_info || !current_thd) {
     return false;
   }
   return ib_vector::validate_sub_table_index_btree(
-      index, check_trx_exists(current_thd));
+      *m_info, check_trx_exists(current_thd));
 }
 #endif
 
@@ -870,9 +868,9 @@ dberr_t innobase_vector_ivf_aux_table_index::build_with_scan(
     return DB_UNSUPPORTED;
   }
   ib_vector::CreateVectorIndexInfo build(execution.trx, execution.mysql_table,
-                                         execution.key_number, table, index,
+                                         execution.key_number, index, *m_info,
                                          execution.stage);
-  const auto error = ib_vector::create_persistent_vector_index(&build);
+  const auto error = build.build_index();
   if (error == DB_SUCCESS) {
     // This callback completes the backend-owned build before DDL publication.
     if (!m_info->is_ready()) {
@@ -953,13 +951,6 @@ const innobase_vector_ivf_aux_table_backend_impl tab_backend;
 }  // namespace
 
 namespace ib_vector {
-std::shared_ptr<VectorIndexInfo> &tab_index_info(dict_index_t *index) {
-  ut_ad(index != nullptr && is_table_index(index));
-  ut_ad(index->vector_index != nullptr);
-  return static_cast<innobase_vector_ivf_aux_table_index *>(index->vector_index)
-      ->info();
-}
-
 const std::shared_ptr<VectorIndexInfo> &tab_index_info(
     const dict_index_t *index) {
   ut_ad(index != nullptr && is_table_index(index));

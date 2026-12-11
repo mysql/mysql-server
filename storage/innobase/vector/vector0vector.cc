@@ -27,37 +27,6 @@
 
 namespace ib_vector {
 
-/** Creates an index object. This does not put the object in index registry
-or perform any training or building steps.
-@param[in]     index      exact logical vector index
-@param[in]     index_cfg  validated configuration, including column dimensions
-@param[out]    err_msg    filled with output
-@return pointer to index object or nullptr on failure */
-static std::shared_ptr<KMeansIndex> create_index_object(dict_index_t *index,
-                                                        VectorCfg &index_cfg,
-                                                        std::string &err_msg) {
-  ut_a(is_table_index(index));
-
-  auto index_name = index->name();
-  auto base_table = index->table->name.m_name;
-  std::shared_ptr<KMeansIndex> vector_index = nullptr;
-  IndexType idx_type = index_cfg[Options::INDEX_TYPE];
-  switch (idx_type) {
-    case IndexType::TREE_SQ:
-      vector_index = std::shared_ptr<KMeansIndex>(
-          new KMeansIndex(index_name, base_table, std::move(index_cfg)));
-      break;
-    default:
-      err_msg += "Failed: invalid index type";
-      break;
-  }
-
-  if (!vector_index) {
-    err_msg += "Failed: index create";
-  }
-  return vector_index;
-}
-
 bool CreateVectorIndexInfo::validate() const {
   ut_a(m_mysql_table);
   ut_a(m_table);
@@ -67,7 +36,6 @@ bool CreateVectorIndexInfo::validate() const {
 
   ut_a(is_table_index(m_vector_index));
   ut_a(m_vector_index->table == m_table);
-  ut_a(tab_index_info(m_vector_index) != nullptr);
 
   return true;
 }
@@ -101,18 +69,16 @@ dberr_t get_vector_index_config(const dict_index_t *index, VectorCfg &cfg) {
   return DB_SUCCESS;
 }
 
-dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
+dberr_t CreateVectorIndexInfo::build_index() {
   dberr_t err = DB_SUCCESS;
 
   std::shared_ptr<KMeansIndex> kmeans_index{nullptr};
-  std::shared_ptr<VectorIndexInfo> vec_info{nullptr};
   index_err_t index_err;
   VectorCfg cfg;
-  std::string err_msg;
 
-  auto index = cr_info->m_vector_index;
-  auto table = cr_info->m_table;
-  auto trx = cr_info->m_trx;
+  auto index = m_vector_index;
+  auto table = m_table;
+  auto trx = m_trx;
   // This operation owns the training reservation until mark_ready converts it
   // to loaded-index accounting. Cover failures between the individual stages,
   // including interruption and persistence failure, not only training errors.
@@ -141,17 +107,15 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
 
   /* Step 2: Create a vector index object */
   ib::info() << "Step 2: Generating vector index object";
-  kmeans_index = create_index_object(index, cfg, err_msg);
-  ut_a(kmeans_index);
+  kmeans_index = std::make_shared<KMeansIndex>(
+      index->name(), table->name.m_name, std::move(cfg));
   kmeans_index->set_pk_fixed_len(get_pk_fixed_len(table->first_index()));
 
   /* Initialize vector index info and register the index. */
-  vec_info = tab_index_info(index);
-  ut_a(vec_info != nullptr);
-  ut_a(vec_info->sub_table_id() != 0);
-  ut_a(vec_info->index() == nullptr);
-  vec_info->set_index(kmeans_index);
-  index_registry->register_persistent_index(*vec_info);
+  ut_a(m_info.sub_table_id() != 0);
+  ut_a(m_info.index() == nullptr);
+  m_info.set_index(kmeans_index);
+  index_registry->register_persistent_index(m_info);
   ib::info() << "Step 2: Complete: Generating vector index object";
 
   if (trx_is_interrupted(trx)) {
@@ -165,7 +129,7 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
   DBUG_EXECUTE_IF("vector_index_scan_err", err = DB_IO_ERROR;);
   DBUG_EXECUTE_IF("vector_index_scan_crash", DBUG_SUICIDE(););
   if (err != DB_SUCCESS) {
-    ib::error() << "Failed to scan table and build index: " << err_msg;
+    ib::error() << "Failed to scan table and build index: " << err;
     if (err != DB_INTERRUPTED && err != DB_VEC_INDEX_OUT_OF_MEMORY) {
       err = DB_VEC_INDEX_BUILD_FAILED;
     }
@@ -201,8 +165,8 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
 
   /* Step 4: Persist the index to the sub_table. */
   ib::info() << "Step 4: Persisting vector index";
-  cr_info->m_mem_size = kmeans_index->training_memory_size();
-  err = kmeans_index->persist(ib_vector::PersistType::PAGED, nullptr, cr_info);
+  m_mem_size = kmeans_index->training_memory_size();
+  err = kmeans_index->persist(ib_vector::PersistType::PAGED, nullptr, this);
   if (err != DB_SUCCESS) {
     ib::error() << "Failed to persist vector index: " << index->name();
     goto err_exit;
@@ -211,9 +175,9 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
 
   /* Step 5: Mark the index as ready to use. */
   ib::info() << "Step 5: Marking vector index as ready to use";
-  vec_info->mark_ready();
+  m_info.mark_ready();
   release_training.release();
-  ut_a(vec_info->is_ready());
+  ut_a(m_info.is_ready());
   ib::info() << "Step 5: Complete: Marking vector index as ready to use";
 
   return DB_SUCCESS;
@@ -227,14 +191,10 @@ err_exit:
   return err;
 }
 
-bool validate_sub_table_index_btree(dict_index_t *vector_index, trx_t *trx) {
-  ut_a(is_table_index(vector_index));
-
+bool validate_sub_table_index_btree(VectorIndexInfo &info, trx_t *trx) {
   bool ret = true;
   dict_index_t *index;
-  auto vec_info = tab_index_info(vector_index);
-  ut_a(vec_info);
-  auto sub_table = vec_info->open_sub_table();
+  auto sub_table = info.open_sub_table();
   if (sub_table == nullptr) {
     ib::info() << "Check table: sub table is null";
     return false;
@@ -264,19 +224,15 @@ bool validate_sub_table_index_btree(dict_index_t *vector_index, trx_t *trx) {
         "dict_set_sub_table_index_corrupted",
         if (!index->is_clustered()) { ret = false; });
   }
-  vec_info->close_sub_table(sub_table);
+  info.close_sub_table(sub_table);
 
   return ret;
 }
 
-dberr_t scan_sub_table_recs(dict_index_t *vector_index, trx_t *trx,
-                            size_t max_threads, bool, ulint *n_rows) {
-  ut_a(is_table_index(vector_index));
-
+dberr_t scan_sub_table_recs(VectorIndexInfo &info, trx_t *trx,
+                            size_t max_threads, ulint *n_rows) {
   dberr_t ret = DB_SUCCESS;
-  auto vec_info = tab_index_info(vector_index);
-  ut_a(vec_info);
-  auto sub_table = vec_info->open_sub_table();
+  auto sub_table = info.open_sub_table();
   if (sub_table == nullptr) {
     ib::info() << "Check table: sub table is null";
     return DB_INDEX_CORRUPT;
@@ -315,7 +271,7 @@ dberr_t scan_sub_table_recs(dict_index_t *vector_index, trx_t *trx,
   }
 close_sub_table_and_exit:
   // close sub_table
-  vec_info->close_sub_table(sub_table);
+  info.close_sub_table(sub_table);
   return ret;
 }
 

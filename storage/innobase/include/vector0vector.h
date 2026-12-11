@@ -16,7 +16,7 @@ extern bool opt_initialize;
 namespace ib_vector {
 
 /* Forward declaration */
-class KMeansIndex;
+class VectorIndexInfo;
 
 class VectorCfg;
 
@@ -24,21 +24,33 @@ class VectorCfg;
 The destination may also contain internal model settings from private data. */
 dberr_t get_vector_index_config(const dict_index_t *index, VectorCfg &cfg);
 
-/** Struct to carray information CREATE VECTOR INDEX */
+/** Build context for an IVF_AUX_TABLE index. */
 struct CreateVectorIndexInfo {
   CreateVectorIndexInfo(trx_t *trx, TABLE *mysql_table, ulint key_num,
-                        dict_table_t *table, dict_index_t *index,
+                        dict_index_t *index, VectorIndexInfo &info,
                         Alter_stage *stage)
       : m_trx(trx),
         m_mysql_table(mysql_table),
         m_key_num(key_num),
-        m_table(table),
+        m_table(index->table),
         m_vector_index(index),
+        m_info(info),
         m_stage(stage) {
     ut_a(validate());
   }
 
   bool validate() const;
+
+  /** Build the IVF_AUX_TABLE index during CREATE VECTOR INDEX.
+
+  1. Derive the training configuration from the logical index definition.
+  2. Create the KMeansIndex and register its runtime.
+  3. Collect training samples from the base table and train the index.
+  4. Persist the trained index in the auxiliary table.
+  5. Mark the runtime ready for use after persistence succeeds.
+
+  @return DB_SUCCESS on success, or the InnoDB error for the failed build. */
+  dberr_t build_index();
 
   /* Transaction handle */
   trx_t *m_trx{nullptr};
@@ -55,6 +67,9 @@ struct CreateVectorIndexInfo {
   /* InnoDB index handle for vector index */
   dict_index_t *m_vector_index{nullptr};
 
+  /** Runtime owned by the logical index for the duration of this build. */
+  VectorIndexInfo &m_info;
+
   /* Alter stage */
   Alter_stage *m_stage{nullptr};
 
@@ -65,38 +80,22 @@ struct CreateVectorIndexInfo {
   bool m_build_error{false};
 };
 
-/** This is called during CREATE VECTOR INDEX path. This function is responsible
-for creating the vector index object, training the index and persisting the
-index into the sub_table. Specifically, this function does the following:
-1. Generate vector index config
-2. Create vector index object
-3. Train the index
-4. Persist the index to the sub_table
-5. Mark the index as ready to use.
-@param[in]    cr_info        struct containing information about the CREATE
-                             VECTOR INDEX operation
-@return DB_SUCCESS on success or error code on failure */
-dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info);
+/** Check the structure of every B-tree in the auxiliary table.
+Used by CHECK TABLE and by Debug index validation.
+@param[in] info  Runtime of the IVF_AUX_TABLE index being checked.
+@param[in] trx   Transaction performing the check.
+@return true if the table opens and all its indexes pass validation,
+false if the table cannot be opened or any index is corrupt. */
+bool validate_sub_table_index_btree(VectorIndexInfo &info, trx_t *trx);
 
-/** This is called during CHECK TABLE path. This function is responsible
-for validating consistency of the btree of the indexes in the sub_table
-corresponding to the vector index.
-@param[in]    index    exact logical vector index
-@param[in]    trx      the transaction handle
-@return true if validation succeeds, false on error */
-bool validate_sub_table_index_btree(dict_index_t *index, trx_t *trx);
-
-/** This is called during CHECK TABLE path. This function is responsible
-for validating consistency of the  indexes in the sub_table corresponding to the
-vector index.
-
-@param[in]     index               exact logical vector index
-@param[in]     trx                 the transaction handle
-@param[in]     max_threads         Number of threads to use for the scan
-@param[in]     check_keys          True if called form check table.
-@param[out]    n_rows              Number of entries seen in consistent read.
-@return DB_SUCCESS or other error */
-dberr_t scan_sub_table_recs(dict_index_t *index, trx_t *trx, size_t max_threads,
-                            bool check_keys, ulint *n_rows);
+/** Scan the auxiliary table's clustered index for CHECK TABLE.
+@param[in]  info         Runtime of the IVF_AUX_TABLE index being checked.
+@param[in]  trx          Transaction whose read view is used for the scan.
+@param[in]  max_threads  Maximum number of scan workers. Zero runs the scan
+                         synchronously in the calling thread.
+@param[out] n_rows       Number of visible auxiliary rows on success.
+@return DB_SUCCESS on success, or an InnoDB error if the check fails. */
+dberr_t scan_sub_table_recs(VectorIndexInfo &info, trx_t *trx,
+                            size_t max_threads, ulint *n_rows);
 
 } /* namespace ib_vector */
