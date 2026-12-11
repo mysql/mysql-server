@@ -444,7 +444,7 @@ void Ha_innopart_share::close_table_parts(dict_table_t **table_parts,
                                           uint tot_parts) {
   for (uint i = 0; i < tot_parts; i++) {
     if (table_parts[i] != nullptr) {
-      dd_table_close(table_parts[i], nullptr, nullptr, false);
+      dd_table_close(table_parts[i], nullptr, nullptr);
     }
   }
 }
@@ -1240,7 +1240,7 @@ int ha_innopart::close() {
   done in m_part_share->close_table_parts(). */
   if (m_prebuilt != nullptr) {
     m_prebuilt->table = nullptr;
-    row_prebuilt_free(m_prebuilt, false);
+    row_prebuilt_free(m_prebuilt);
   }
 
   if (m_upd_buf != nullptr) {

@@ -2218,7 +2218,7 @@ added
     still be able to add the foreign key */
     DBUG_EXECUTE_IF(
         "innodb_test_open_ref_fail", if (referenced_table) {
-          dd_table_close(referenced_table, current_thd, &mdl, true);
+          dd_table_close(referenced_table, current_thd, &mdl);
           referenced_table = nullptr;
         });
 
@@ -2249,7 +2249,7 @@ added
         /* Check whether there exist such
         index in the index create clause */
         if (!referenced_index) {
-          dd_table_close(referenced_table, current_thd, &mdl, true);
+          dd_table_close(referenced_table, current_thd, &mdl);
           dict_sys_mutex_exit();
           my_error(ER_FK_NO_INDEX_PARENT, MYF(0),
                    fk_key->name.str ? fk_key->name.str : "", tbl_namep);
@@ -2264,7 +2264,7 @@ added
       /* Not possible to add a foreign key without a
       referenced column */
       if (referenced_table) {
-        dd_table_close(referenced_table, current_thd, &mdl, true);
+        dd_table_close(referenced_table, current_thd, &mdl);
       }
       dict_sys_mutex_exit();
       my_error(ER_CANNOT_ADD_FOREIGN, MYF(0), tbl_namep);
@@ -2276,7 +2276,7 @@ added
                                referenced_table, referenced_index,
                                referenced_column_names, referenced_num_col)) {
       if (referenced_table) {
-        dd_table_close(referenced_table, current_thd, &mdl, true);
+        dd_table_close(referenced_table, current_thd, &mdl);
       }
       dict_sys_mutex_exit();
       my_error(ER_FK_DUP_NAME, MYF(0), add_fk[num_fk]->id);
@@ -2284,7 +2284,7 @@ added
     }
 
     if (referenced_table) {
-      dd_table_close(referenced_table, current_thd, &mdl, true);
+      dd_table_close(referenced_table, current_thd, &mdl);
     }
     dict_sys_mutex_exit();
 
@@ -3345,106 +3345,6 @@ index for FTS index */
   return (false);
 }
 
-/** Search for a given column in each index that is not being dropped. Return
-true if the column is part of any of the active indexes or it is a system
-column.
-@param[in]      table   table object
-@param[in]      col_no  column number of the column which is to be checked
-@param[in]      is_v    if this is a virtual column
-@retval true the column exists or it is a system column
-@retval false column does not exist */
-static bool check_col_exists_in_indexes(const dict_table_t *table, ulint col_no,
-                                        bool is_v) {
-  /* This function does not check system columns */
-  if (!is_v && table->get_col(col_no)->mtype == DATA_SYS) {
-    return (true);
-  }
-
-  for (const auto *index : table->indexes) {
-    for (ulint i = 0; i < index->n_user_defined_cols; i++) {
-      const dict_col_t *idx_col = index->get_col(i);
-
-      if (is_v && idx_col->is_virtual()) {
-        const dict_v_col_t *v_col =
-            reinterpret_cast<const dict_v_col_t *>(idx_col);
-        if (v_col->v_pos == col_no) {
-          return (true);
-        }
-      }
-
-      if (!is_v && !idx_col->is_virtual() &&
-          dict_col_get_no(index->table, idx_col) == col_no) {
-        return (true);
-      }
-    }
-  }
-
-  return (false);
-}
-
-/** Collect a column's ordering-undo buckets from the remaining cached indexes.
-Include indexes still being built or awaiting cleanup: their memberships remain
-conservative until they are removed from the cache.
-@param[in] table table whose index definitions are stable under DDL protection
-@param[in] col_no stored-column number or virtual-column position
-@param[in] is_v whether this is a virtual column
-@return union of all relevant index buckets */
-static dict_ordering_mask_t compute_col_ordering_mask(const dict_table_t *table,
-                                                      ulint col_no, bool is_v) {
-  dict_ordering_mask_t mask;
-  for (const auto *index : table->indexes) {
-    if ((index->type & DICT_FTS) || index->is_vector()) {
-      continue;
-    }
-    /* Match dictionary insertion: the clustered key only, but all secondary
-    fields, including appended PK fields even in unique secondary indexes. */
-    const auto n_fields = dict_index_get_n_unique_in_tree(index);
-    for (ulint i = 0; i < n_fields; ++i) {
-      const auto *col = index->get_col(i);
-      if (col->is_virtual() != is_v) {
-        continue;
-      }
-      const auto position =
-          is_v ? reinterpret_cast<const dict_v_col_t *>(col)->v_pos
-               : dict_col_get_no(index->table, col);
-      if (position == col_no) {
-        mask |= index->ordering_undo_mask;
-        break;
-      }
-    }
-  }
-  return mask;
-}
-
-/** Reset dict_col_t::ord_part for those columns that fail to be indexed,
-Check every existing column to see if any current index references them, and
-refresh ordering-undo memberships. This also removes stale buckets after a
-failed ALTER TABLE has discarded its new indexes.
-@param[in,out]  table   InnoDB table to check */
-static inline void reset_column_ord_part(dict_table_t *table) {
-  for (ulint i = 0; i < table->get_n_cols(); i++) {
-    if (!check_col_exists_in_indexes(table, i, false)) {
-      table->cols[i].ord_part = 0;
-      table->cols[i].needs_ordering_undo = 0;
-      table->cols[i].store_ordering_indexes({});
-    } else {
-      table->cols[i].store_ordering_indexes(
-          compute_col_ordering_mask(table, i, false));
-    }
-  }
-
-  for (ulint i = 0; i < dict_table_get_n_v_cols(table); i++) {
-    if (!check_col_exists_in_indexes(table, i, true)) {
-      table->v_cols[i].m_col.ord_part = 0;
-      table->v_cols[i].m_col.needs_ordering_undo = 0;
-      table->v_cols[i].m_col.store_ordering_indexes({});
-    } else {
-      table->v_cols[i].m_col.store_ordering_indexes(
-          compute_col_ordering_mask(table, i, true));
-    }
-  }
-}
-
 /** Drop in-memory metadata for index (dict_index_t) left from previous
 online ALTER operation.
 @param[in]      table   table to check
@@ -3476,8 +3376,7 @@ static void online_retry_drop_dict_indexes(dict_table_t *table, bool locked) {
     get current DDL transaction ID. Thus advancing def_trx_id by 1 to
     simply inform other threads about this change. */
     ++table->def_trx_id;
-
-    reset_column_ord_part(table);
+    ut_d(validate_column_ord_part(table));
   }
 
   if (!locked) {
@@ -4877,7 +4776,7 @@ template <typename Table>
 
     if (table) {
       my_error(ER_TABLE_EXISTS_ERROR, MYF(0), new_table_name);
-      dd_table_close(table, thd, &mdl, true);
+      dd_table_close(table, thd, &mdl);
       goto new_clustered_failed;
     }
 
@@ -5435,7 +5334,6 @@ error_handled:
   }
 
   ut_d(dict_table_check_for_dup_indexes(user_table, CHECK_ALL_COMPLETE));
-  ut_ad(!user_table->drop_aborted);
 
 err_exit:
 #ifdef UNIV_DEBUG
@@ -6659,7 +6557,7 @@ during prepare, but might not be during commit).
       online rebuild log. Free it first. */
       innobase_online_rebuild_log_free(prebuilt->table);
 
-      dict_table_close(ctx->new_table, true, false);
+      dict_table_close(ctx->new_table);
 
       switch (err) {
         case DB_SUCCESS:
@@ -6678,7 +6576,7 @@ during prepare, but might not be during commit).
     dict_stats_wait_bg_to_stop_using_table(prebuilt->table, ctx->trx);
     innobase_rollback_sec_index(prebuilt->table, table, false, ctx->trx);
   }
-
+  ut_d(validate_column_ord_part(prebuilt->table));
   row_mysql_unlock_data_dictionary(ctx->trx);
 
 func_exit:
@@ -6715,10 +6613,9 @@ func_exit:
     }
   }
 
-  reset_column_ord_part(prebuilt->table);
-
   /* Do not commit/rollback prebuilt->trx, assume mysql will
   rollback it */
+  DEBUG_SYNC_C("ordering_meta_rollback_done");
 
   MONITOR_ATOMIC_DEC(MONITOR_PENDING_ALTER_TABLE);
   return fail;
@@ -7329,41 +7226,6 @@ inline void commit_cache_rebuild(ha_innobase_inplace_ctx *ctx) {
   });
 }
 
-/** Set of column numbers */
-typedef std::set<ulint, std::less<ulint>, ut::allocator<ulint>> col_set;
-
-/** Collect columns of indexes being dropped, including appended PK fields,
-so their ordering flags and undo memberships can be refreshed after removal.
-@param[in]      ctx             In-place ALTER TABLE context
-@param[in, out] drop_col_list   list which will be set, containing columns
-                                which is part of index being dropped
-@param[in, out] drop_v_col_list list which will be set, containing
-                                virtual columns which is part of index
-                                being dropped */
-static void get_col_list_to_be_dropped(const ha_innobase_inplace_ctx *ctx,
-                                       col_set &drop_col_list,
-                                       col_set &drop_v_col_list) {
-  for (ulint index_count = 0; index_count < ctx->num_to_drop_index;
-       index_count++) {
-    const dict_index_t *index = ctx->drop_index[index_count];
-
-    const auto n_fields = dict_index_get_n_unique_in_tree(index);
-    for (ulint col = 0; col < n_fields; col++) {
-      const dict_col_t *idx_col = index->get_col(col);
-
-      if (idx_col->is_virtual()) {
-        const dict_v_col_t *v_col =
-            reinterpret_cast<const dict_v_col_t *>(idx_col);
-        drop_v_col_list.insert(v_col->v_pos);
-
-      } else {
-        ulint col_no = dict_col_get_no(index->table, idx_col);
-        drop_col_list.insert(col_no);
-      }
-    }
-  }
-}
-
 /** Commit the changes made during prepare_inplace_alter_table() and
 inplace_alter_table() inside the data dictionary tables, when not rebuilding
 the table.
@@ -7474,15 +7336,6 @@ after a successful commit_try_norebuild() call.
 
   assert(!ctx->need_rebuild());
 
-  col_set drop_list;
-  col_set v_drop_list;
-  col_set::const_iterator col_it;
-
-  /* Check if the column, part of an index to be dropped is part of any
-  other index which is not being dropped. If not, then set the ord_part
-  of the column to 0. Here the columns are collected first. */
-  get_col_list_to_be_dropped(ctx, drop_list, v_drop_list);
-
   bool adding_fts_index{false};
 
   for (ulint i = 0; i < ctx->num_to_add_index; i++) {
@@ -7538,28 +7391,7 @@ after a successful commit_try_norebuild() call.
     }
   }
 
-  /* Update the ord_part after index dropped, to get accurate values */
-  for (col_it = drop_list.begin(); col_it != drop_list.end(); ++col_it) {
-    if (!check_col_exists_in_indexes(ctx->new_table, *col_it, false)) {
-      ctx->new_table->cols[*col_it].ord_part = 0;
-      ctx->new_table->cols[*col_it].needs_ordering_undo = 0;
-      ctx->new_table->cols[*col_it].store_ordering_indexes({});
-    } else {
-      ctx->new_table->cols[*col_it].store_ordering_indexes(
-          compute_col_ordering_mask(ctx->new_table, *col_it, false));
-    }
-  }
-
-  for (col_it = v_drop_list.begin(); col_it != v_drop_list.end(); ++col_it) {
-    if (!check_col_exists_in_indexes(ctx->new_table, *col_it, true)) {
-      ctx->new_table->v_cols[*col_it].m_col.ord_part = 0;
-      ctx->new_table->v_cols[*col_it].m_col.needs_ordering_undo = 0;
-      ctx->new_table->v_cols[*col_it].m_col.store_ordering_indexes({});
-    } else {
-      ctx->new_table->v_cols[*col_it].m_col.store_ordering_indexes(
-          compute_col_ordering_mask(ctx->new_table, *col_it, true));
-    }
-  }
+  ut_d(validate_column_ord_part(ctx->new_table));
 
   ctx->new_table->fts_doc_id_index =
       ctx->new_table->fts
@@ -7970,7 +7802,7 @@ rollback_trx:
 
     if (fail) {
       if (new_clustered) {
-        dict_table_close(ctx->new_table, true, false);
+        dict_table_close(ctx->new_table);
         ctx->new_table = nullptr;
       } else {
         /* We failed, but did not rebuild the table.
@@ -8209,7 +8041,7 @@ rollback_trx:
         ctx->prebuilt->blob_heap = nullptr;
       }
 
-      row_prebuilt_free(ctx->prebuilt, true);
+      row_prebuilt_free(ctx->prebuilt);
 
       /* Drop the copy of the old table, which was
       renamed to ctx->tmp_name at the atomic DDL
@@ -8332,7 +8164,7 @@ class ha_innopart_inplace_ctx : public inplace_alter_handler_ctx {
       for (uint i = 1; i < m_tot_parts; i++) {
         /* Don't close the tables. */
         prebuilt_array[i]->table = nullptr;
-        row_prebuilt_free(prebuilt_array[i], false);
+        row_prebuilt_free(prebuilt_array[i]);
       }
       ut::free(prebuilt_array);
     }
@@ -9018,7 +8850,7 @@ class alter_part_normal : public alter_part {
     btr_drop_ahi_for_table(*m_old);
 
     dict_sys_mutex_enter();
-    dd_table_close(*m_old, nullptr, nullptr, true);
+    dd_table_close(*m_old, nullptr, nullptr);
     dict_table_remove_from_cache(*m_old);
     *m_old = nullptr;
     dict_sys_mutex_exit();
@@ -9157,7 +8989,7 @@ class alter_part_add : public alter_part {
     }
 
     if (m_new != nullptr) {
-      dd_table_close(m_new, m_trx->mysql_thd, nullptr, false);
+      dd_table_close(m_new, m_trx->mysql_thd, nullptr);
       m_new = nullptr;
     }
 
@@ -9169,7 +9001,7 @@ class alter_part_add : public alter_part {
     /* Release the new table so that in post DDL, this table can be
     rolled back. */
     if (m_new != nullptr) {
-      dd_table_close(m_new, m_trx->mysql_thd, nullptr, false);
+      dd_table_close(m_new, m_trx->mysql_thd, nullptr);
       m_new = nullptr;
     }
   }
@@ -9337,7 +9169,7 @@ class alter_part_drop : public alter_part {
     dict_sys_mutex_enter();
     dict_table_ddl_acquire(*m_old);
     dict_sys_mutex_exit();
-    dd_table_close(*m_old, nullptr, nullptr, false);
+    dd_table_close(*m_old, nullptr, nullptr);
 
     int error;
     char part_name[FN_REFLEN];
@@ -9467,7 +9299,7 @@ class alter_part_change : public alter_part {
     /* Release the new table so that in post DDL, this table can be
     rolled back. */
     if (m_new != nullptr) {
-      dd_table_close(m_new, m_trx->mysql_thd, nullptr, false);
+      dd_table_close(m_new, m_trx->mysql_thd, nullptr);
       m_new = nullptr;
     }
   }
@@ -9562,7 +9394,7 @@ int alter_part_change::try_commit(const TABLE *table [[maybe_unused]],
   dict_sys_mutex_enter();
   dict_table_ddl_acquire(*m_old);
   dict_sys_mutex_exit();
-  dd_table_close(*m_old, nullptr, nullptr, false);
+  dd_table_close(*m_old, nullptr, nullptr);
 
   std::string db_str;
   std::string tbl_str;
@@ -9598,7 +9430,7 @@ int alter_part_change::try_commit(const TABLE *table [[maybe_unused]],
   }
 
   if (m_new != nullptr) {
-    dd_table_close(m_new, thd, nullptr, false);
+    dd_table_close(m_new, thd, nullptr);
     m_new = nullptr;
   }
 

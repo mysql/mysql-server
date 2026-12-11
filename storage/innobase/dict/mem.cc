@@ -368,7 +368,6 @@ void dict_mem_fill_column_struct(dict_col_t *column, ulint sql_field_pos,
   ut_ad(sql_field_pos <= dict_col_t::NO_SQL_FIELD);
   column->sql_field_pos = static_cast<unsigned>(sql_field_pos);
   column->ord_part = 0;
-  column->needs_ordering_undo = 0;
   column->store_ordering_indexes({});
   column->max_prefix = 0;
   column->mtype = (unsigned int)mtype;

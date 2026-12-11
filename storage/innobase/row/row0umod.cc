@@ -1231,7 +1231,7 @@ static void row_undo_mod_parse_undo_rec(undo_node_t *node, THD *thd,
   }
 
   if (node->table->ibd_file_missing) {
-    dd_table_close(node->table, thd, mdl, false);
+    dd_table_close(node->table, thd, mdl);
 
     /* We skip undo operations to missing .ibd files */
     node->table = nullptr;
@@ -1255,7 +1255,7 @@ static void row_undo_mod_parse_undo_rec(undo_node_t *node, THD *thd,
   node->cmpl_info = cmpl_info;
 
   if (!row_undo_search_clust_to_pcur(node)) {
-    dd_table_close(node->table, thd, mdl, false);
+    dd_table_close(node->table, thd, mdl);
 
     node->table = nullptr;
   }
@@ -1352,7 +1352,7 @@ dberr_t row_undo_mod(undo_node_t *node, /*!< in: row undo node */
     err = row_undo_mod_clust(node, thr);
   }
 
-  dd_table_close(node->table, thd, &mdl, false);
+  dd_table_close(node->table, thd, &mdl);
 
   node->table = nullptr;
 

@@ -1187,9 +1187,8 @@ dict_table_t *dd_table_open_on_id(table_id_t table_id, THD *thd,
 @param[in,out]  table   InnoDB table handle
 @param[in,out]  thd     current MySQL connection (for mdl)
 @param[in,out]  mdl     metadata lock (will be set NULL)
-@param[in]      dict_locked     whether we hold dict_sys mutex */
-void dd_table_close(dict_table_t *table, THD *thd, MDL_ticket **mdl,
-                    bool dict_locked);
+*/
+void dd_table_close(dict_table_t *table, THD *thd, MDL_ticket **mdl);
 
 #ifndef UNIV_HOTBACKUP
 /** Set the discard flag for a non-partitioned dd table.

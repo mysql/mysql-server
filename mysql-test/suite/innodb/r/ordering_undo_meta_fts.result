@@ -1,0 +1,12 @@
+COUNT(*)
+2
+ERROR HY000: Lock wait timeout exceeded; try restarting transaction
+id	body
+1	one two three
+2	four five six
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+id
+1
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK

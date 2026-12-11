@@ -1,0 +1,16 @@
+COUNT(*)
+2
+ERROR 23000: Duplicate entry '8' for key 't.uv'
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+id	a	b	v
+1	11	7	8
+2	20	7	8
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+ERROR 23000: Duplicate entry '2' for key 't.uv'
+id	a	v
+1	1	2
+2	1	2
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK

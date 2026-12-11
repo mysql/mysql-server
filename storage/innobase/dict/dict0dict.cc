@@ -39,6 +39,8 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <strfunc.h>
 #include <sys/types.h>
 #include <algorithm>
+#include <array>
+#include <bitset>
 #include <string>
 
 #ifndef UNIV_HOTBACKUP
@@ -496,61 +498,15 @@ void dict_table_stats_compute_unlock(dict_table_t *table) {
   mutex_exit(table->stats_compute_mutex);
 }
 
-#ifndef UNIV_DEBUG
-/** Try to drop any indexes after an aborted index creation.
- This can also be after a server kill during DROP INDEX. */
-static void dict_table_try_drop_aborted(
-    dict_table_t *table, /*!< in: table, or NULL if it
-                         needs to be looked up again */
-    table_id_t table_id, /*!< in: table identifier */
-    ulint ref_count)     /*!< in: expected table->n_ref_count */
-{
-  trx_t *trx;
-
-  trx = trx_allocate_for_background();
-  trx->op_info = "try to drop any indexes after an aborted index creation";
-  row_mysql_lock_data_dictionary(trx, UT_LOCATION_HERE);
-  trx_set_dict_operation(trx, TRX_DICT_OP_INDEX);
-
-  if (table == nullptr) {
-    table = dd_table_open_on_id(table_id, nullptr, nullptr, true, true);
-
-    /* Decrement the ref count. The table is MDL locked, so should
-    not be dropped */
-    if (table) {
-      dd_table_close(table, nullptr, nullptr, true);
-    }
-  } else {
-    ut_ad(table->id == table_id);
-  }
-
-  if (table && table->get_ref_count() == ref_count && table->drop_aborted) {
-    /* Silence a debug assertion in ddl::drop_indexes(). */
-    ut_d(table->acquire());
-    ddl::drop_indexes(trx, table, true);
-    ut_d(table->release());
-    ut_ad(table->get_ref_count() == ref_count);
-    trx_commit_for_mysql(trx);
-  }
-
-  row_mysql_unlock_data_dictionary(trx);
-  trx_free_for_background(trx);
-}
-#endif /* !UNIV_DEBUG */
-
 #endif /* !UNIV_HOTBACKUP */
 
-/** Decrements the count of open handles to a table.
-@param[in,out] table Table
-@param[in] dict_locked True=data dictionary locked
-@param[in] try_drop True=try to drop any orphan indexes after an aborted online
-index creation */
-void dict_table_close(dict_table_t *table, bool dict_locked, bool try_drop) {
+void dict_table_close(dict_table_t *table) {
   ut_a(table->get_ref_count() > 0);
 
 #ifndef UNIV_HOTBACKUP
 #ifdef UNIV_DEBUG
   if (!table->is_intrinsic()) {
+    const bool dict_locked = dict_sys_mutex_own();
     /* This is now only for validation in debug mode */
     if (!dict_locked) {
       dict_sys_mutex_enter();
@@ -579,9 +535,6 @@ void dict_table_close(dict_table_t *table, bool dict_locked, bool try_drop) {
     table->lock();
   }
 
-  auto drop_aborted = try_drop && table->drop_aborted &&
-                      table->get_ref_count() == 1 && table->first_index();
-
   table->release();
 
 #ifndef UNIV_HOTBACKUP
@@ -602,12 +555,6 @@ void dict_table_close(dict_table_t *table, bool dict_locked, bool try_drop) {
     dict_stats_deinit(table);
   }
 
-  if (!dict_locked) {
-    if (drop_aborted) {
-      ut_d(ut_error);
-      ut_o(dict_table_try_drop_aborted(nullptr, table->id, 0));
-    }
-  }
 #endif /* !UNIV_HOTBACKUP */
 
   if (!table->is_intrinsic()) {
@@ -629,7 +576,7 @@ void dict_table_close_and_drop(
   ut_ad(rw_lock_own(dict_operation_lock, RW_LOCK_X));
   ut_ad(trx_state_eq(trx, TRX_STATE_ACTIVE));
 
-  dict_table_close(table, true, false);
+  dict_table_close(table);
 
 #if defined UNIV_DEBUG || defined UNIV_DDL_DEBUG
   /* Nobody should have initialized the stats of the newly created
@@ -2485,20 +2432,122 @@ static void dict_index_try_cache_rec_offsets(dict_index_t *index) {
   ut_a(index->rec_cache.nullable_cols <= index->n_nullable);
 }
 
-/** Whether this ordering field is also needed in ordering-field undo.
-The clustered key retains ordinary requirements; only a backend's vector field
-can opt out. Keep ord_part independent so foreground/undo/purge dispatch
-remains. */
-static bool dict_field_needs_ordering_undo(const dict_index_t *index
-                                           [[maybe_unused]],
-                                           ulint i [[maybe_unused]]) {
+/** FTS maintains its own postings. A vector backend can likewise opt out
+when its maintenance does not need the vector in additional ordering undo. */
+static bool dict_index_needs_ordering_bucket(const dict_index_t *index) {
 #ifndef UNIV_HOTBACKUP
-  if (index->is_vector() && i == 0 && index->vector_index != nullptr) {
+  if (index->is_vector()) {
     return index->vector_index->needs_vector_ordering_undo();
   }
 #endif
-  return true;
+  return !(index->type & DICT_FTS);
 }
+
+#ifdef UNIV_DEBUG
+/** Whether column metadata can be changed without concurrent readers.
+The dictionary mutex stabilizes references and the index list. Private and
+temporary definitions need no SQL MDL. A shared cached table needs exclusive
+MDL, or its only reference must belong to the dictionary-operation X holder,
+as in failed-DDL immediate cleanup. Purge also opens a table reference; the
+mutex prevents new references while the count is checked and metadata changed.
+*/
+static bool column_ordering_meta_is_exclusive(const dict_table_t *table) {
+  ut_ad(dict_sys_mutex_own());
+  if (!table->cached || table->is_temporary() || table->get_ref_count() == 0) {
+    return true;
+  }
+  if (table->get_ref_count() == 1 &&
+      rw_lock_own(dict_operation_lock, RW_LOCK_X)) {
+    return true;
+  }
+  if (current_thd != nullptr) {
+    const dict_table_t *mdl_table = table;
+    if (table->is_fts_aux() && table->get_ref_count() == 1 &&
+        table->first_index() == nullptr) {
+      /* A newly created auxiliary table is cached before its first index is
+      installed. Its only reference belongs to the creator; SQL publication
+      is protected by the parent's MDL, not an MDL on the internal table name.
+      Do not extend this exception to an already usable auxiliary table. */
+      fts_aux_table_t auxiliary;
+      if (!fts_is_aux_table_name(&auxiliary, table->name.m_name,
+                                 strlen(table->name.m_name))) {
+        return false;
+      }
+      dict_table_t *parent;
+      HASH_SEARCH(id_hash, dict_sys->table_id_hash,
+                  ut::hash_uint64(auxiliary.parent_id), dict_table_t *, parent,
+                  ut_ad(parent->cached), parent->id == auxiliary.parent_id);
+      if (parent == nullptr) {
+        return false;
+      }
+      mdl_table = parent;
+    }
+    std::string database, name;
+    dict_name::get_table(mdl_table->name.m_name, database, name);
+    return current_thd->mdl_context.owns_equal_or_stronger_lock(
+        MDL_key::TABLE, database.c_str(), name.c_str(), MDL_EXCLUSIVE);
+  }
+  return false;
+}
+
+void validate_column_ord_part(const dict_table_t *table) {
+  ut_ad_le(table->get_total_cols(), REC_MAX_N_FIELDS);
+  ut_ad_le(table->n_v_cols, REC_MAX_N_FIELDS);
+  std::bitset<REC_MAX_N_FIELDS> col_is_in_any_index{};
+  std::bitset<REC_MAX_N_FIELDS> v_col_is_in_any_index{};
+  std::array<dict_ordering_mask_t, REC_MAX_N_FIELDS> col_memberships{};
+  std::array<dict_ordering_mask_t, REC_MAX_N_FIELDS> v_col_memberships{};
+
+  for (const auto *index : table->indexes) {
+    if (index->is_fts_index()) {
+      ut_ad(index->ordering_undo_mask.none());
+      continue;
+    }
+    ut_ad_eq(index->ordering_undo_mask.count(),
+             size_t{dict_index_needs_ordering_bucket(index)});
+    const auto n_ord = dict_index_get_n_unique(index);
+    const auto n_fields = dict_index_get_n_unique_in_tree(index);
+    for (uint16_t i = 0; i < n_fields; ++i) {
+      if (index->get_field(i)->col->is_virtual()) {
+        const auto *v_col =
+            reinterpret_cast<const dict_v_col_t *>(index->get_field(i)->col);
+        const auto pos = v_col->v_pos;
+        /* During ALTER, an index on a newly added virtual column can reference
+        a separately allocated descriptor whose v_pos describes the new schema,
+        while table->v_cols still describes the old schema. Successful ALTER
+        discards and reloads the table definition; rollback can leave the copy
+        referenced by an aborted index awaiting removal. Only account for
+        descriptors belonging to this table's current array. */
+        if (table->n_v_cols <= pos || &table->v_cols[pos] != v_col) {
+          continue;
+        }
+        if (i < n_ord) {
+          v_col_is_in_any_index.set(pos);
+        }
+        v_col_memberships[pos] |= index->ordering_undo_mask;
+      } else {
+        const auto pos = dict_col_get_no(table, index->get_field(i)->col);
+        ut_ad_lt(pos, table->get_total_cols());
+        if (i < n_ord) {
+          col_is_in_any_index.set(pos);
+        }
+        col_memberships[pos] |= index->ordering_undo_mask;
+      }
+    }
+  }
+  /* These casts to bool are only needed on MSVC older than 18.6, which
+  mistakingly complains about signed/unsigned mistmatch otherwise. */
+  for (auto i = table->get_total_cols(); i--;) {
+    ut_ad_eq((bool)table->cols[i].ord_part, col_is_in_any_index[i]);
+    ut_ad_eq(table->cols[i].ordering_index_mask(), col_memberships[i]);
+  }
+  for (auto i = table->n_v_cols; i--;) {
+    ut_ad_eq((bool)table->v_cols[i].m_col.ord_part, v_col_is_in_any_index[i]);
+    ut_ad_eq(table->v_cols[i].m_col.ordering_index_mask(),
+             v_col_memberships[i]);
+  }
+}
+#endif /* UNIV_DEBUG */
 
 /** Adds an index to the dictionary cache, with possible indexing newly
 added column.
@@ -2582,6 +2631,15 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
       ib_warn_row_too_big(table);
     }
   }
+#ifdef UNIV_DEBUG
+  /* Publication must exclude readers before changing ord_part or memberships.
+  The mutex makes the reference-count check stable; caller ownership must keep
+  the definition exclusive after the mutex is released.
+  */
+  dict_sys_mutex_enter();
+  ut_ad(column_ordering_meta_is_exclusive(table));
+  dict_sys_mutex_exit();
+#endif
 
   new_index->table = table;
   new_index->table_name = table->name.m_name;
@@ -2622,8 +2680,6 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
       prefix_len. */
       field->col->max_prefix = prefix_len;
     }
-    field->col->needs_ordering_undo |=
-        dict_field_needs_ordering_undo(new_index, i);
     ut_ad(field->col->ord_part == 1);
   }
 
@@ -2662,9 +2718,7 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
 
   dict_sys_mutex_enter();
 
-  // FTS and vector indexes maintain their auxiliary data/undo separately.
-  // Neither consumes an ordering bucket, including for appended PK fields.
-  if (!(new_index->type & DICT_FTS) && !new_index->is_vector()) {
+  if (dict_index_needs_ordering_bucket(new_index)) {
     /* Publish all column memberships before publishing the index. Online ALTER
     adds indexes in its exclusive-MDL prepare phase, before permitting DML.
     Prefer an unused bit; if all are occupied, choose a shared bucket from the
@@ -2759,7 +2813,7 @@ dberr_t dict_index_add_to_cache_w_vcol(dict_table_t *table, dict_index_t *index,
   }
 
   dict_mem_index_free(index);
-
+  ut_d(validate_column_ord_part(table));
   return (DB_SUCCESS);
 }
 
@@ -2798,24 +2852,6 @@ static void dict_index_remove_from_cache_low(
 
   /* Remove the index from the list of indexes of the table */
   UT_LIST_REMOVE(table->indexes, index);
-
-  // Recompute the OR across surviving indexes, including after failed DDL.
-  // Do not retain a requirement contributed solely by a removed index.
-  if (!lru_evict) {
-    for (ulint i = 0; i < table->get_n_cols(); ++i) {
-      table->cols[i].needs_ordering_undo = 0;
-    }
-    for (ulint i = 0; i < dict_table_get_n_v_cols(table); ++i) {
-      table->v_cols[i].m_col.needs_ordering_undo = 0;
-    }
-    for (auto *remaining = table->first_index(); remaining;
-         remaining = remaining->next()) {
-      for (ulint i = 0; i < remaining->n_uniq; ++i) {
-        remaining->get_field(i)->col->needs_ordering_undo |=
-            dict_field_needs_ordering_undo(remaining, i);
-      }
-    }
-  }
 
   if (index->is_vector()) {
     ut_ad(table->n_vector_indexes > 0);
@@ -2863,11 +2899,50 @@ static void dict_index_remove_from_cache_low(
   dict_mem_index_free(index);
 }
 
-/** Removes an index from the dictionary cache. */
-void dict_index_remove_from_cache(dict_table_t *table, /*!< in/out: table */
-                                  dict_index_t *index) /*!< in, own: index */
-{
+/** Rebuild ordering flags and undo memberships after physical index removal.
+Exclusive access lets us clear each column once, then visit the fields of the
+surviving indexes. Each index retains the bucket chosen at creation, including
+an empty mask for a vector backend that maintains its own ordering undo. */
+static void reset_column_ord_part(dict_table_t *table) {
+  ut_ad(column_ordering_meta_is_exclusive(table));
+  DEBUG_SYNC_C("ordering_meta_before_reset");
+  for (auto i = table->get_total_cols(); i--;) {
+    table->cols[i].ord_part = false;
+    table->cols[i].store_ordering_indexes({});
+  }
+  for (auto i = table->n_v_cols; i--;) {
+    table->v_cols[i].m_col.ord_part = false;
+    table->v_cols[i].m_col.store_ordering_indexes({});
+  }
+  for (const auto *index : table->indexes) {
+    const auto n_fields = dict_index_get_n_unique(index);
+    for (uint16_t i = 0; i < n_fields; ++i) {
+      index->get_field(i)->col->ord_part = true;
+    }
+    /* Unlike ord_part, undo membership includes appended clustered-key fields
+    of unique secondary indexes. Rebuild under the same exclusive protection. */
+    const auto n_ordering_fields = index->ordering_undo_mask.none()
+                                       ? 0
+                                       : dict_index_get_n_unique_in_tree(index);
+    for (uint16_t i = 0; i < n_ordering_fields; ++i) {
+      index->get_field(i)->col->add_ordering_index(index->ordering_undo_mask);
+    }
+  }
+}
+
+void dict_index_remove_from_cache(dict_table_t *table, dict_index_t *index) {
+  /* A logical FULLTEXT descriptor has no ordering fields, so dropping it can't
+  affect any col.ord_part, so we do not have to call reset_column_ord_part().
+  OTOH, if we came here from FTS-specific case in mark_secondary_indexes() which
+  might be executed after MDL-upgrade timeout, then we hold just a
+  shared MDL, so calling reset_column_ord_part() could cause a data race with
+  threads which read ord_part. */
+  const bool affects_ordering = !index->is_fts_index();
+  ut_ad(affects_ordering || index->ordering_undo_mask.none());
   dict_index_remove_from_cache_low(table, index, false);
+  if (affects_ordering) {
+    reset_column_ord_part(table);
+  }
 }
 
 std::vector<table_id_t> dict_get_all_table_ids() {
@@ -4688,16 +4763,16 @@ void dict_close() {
   dict_sys_mutex_enter();
 
   if (dict_sys->table_stats != nullptr) {
-    dict_table_close(dict_sys->table_stats, true, false);
+    dict_table_close(dict_sys->table_stats);
   }
   if (dict_sys->index_stats != nullptr) {
-    dict_table_close(dict_sys->index_stats, true, false);
+    dict_table_close(dict_sys->index_stats);
   }
   if (dict_sys->dynamic_metadata != nullptr) {
-    dict_table_close(dict_sys->dynamic_metadata, true, false);
+    dict_table_close(dict_sys->dynamic_metadata);
   }
   if (dict_sys->ddl_log) {
-    dict_table_close(dict_sys->ddl_log, true, false);
+    dict_table_close(dict_sys->ddl_log);
   }
 
 #ifndef UNIV_HOTBACKUP
@@ -5794,7 +5869,7 @@ size_t Persisters::write(PersistentTableMetadata &metadata,
 
 void dict_sdi_close_table(dict_table_t *table) {
   ut_ad(dict_table_is_sdi(table->id));
-  dict_table_close(table, true, false);
+  dict_table_close(table);
 }
 
 /** Retrieve in-memory index for SDI table.
@@ -5849,10 +5924,10 @@ void dict_sdi_remove_from_cache(space_id_t space_id, dict_table_t *sdi_table,
     sdi_table = dd_table_open_on_id_in_mem(dict_sdi_get_table_id(space_id),
                                            dict_locked);
     if (sdi_table) {
-      dd_table_close(sdi_table, nullptr, nullptr, dict_locked);
+      dd_table_close(sdi_table, nullptr, nullptr);
     }
   } else {
-    dd_table_close(sdi_table, nullptr, nullptr, dict_locked);
+    dd_table_close(sdi_table, nullptr, nullptr);
   }
 
   if (sdi_table) {

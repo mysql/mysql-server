@@ -1,0 +1,64 @@
+--source include/have_debug_sync.inc
+--disable_query_log
+CREATE TABLE t(id INT PRIMARY KEY,a INT,b INT,v INT AS (b+1) VIRTUAL,KEY ka(a)) ENGINE=InnoDB;
+INSERT INTO t(id,a,b) VALUES(1,10,7),(2,20,7);
+connect (ddl,localhost,root,,test);
+SET SESSION innodb_ddl_threads=1;
+SET DEBUG_SYNC='alter_table_inplace_after_lock_downgrade SIGNAL ready WAIT_FOR held';
+SET DEBUG_SYNC='ordering_meta_rollback_done SIGNAL rolled_back WAIT_FOR written';
+--send ALTER TABLE t ADD UNIQUE INDEX uv(v),ALGORITHM=INPLACE,LOCK=NONE
+connection default;
+SET DEBUG_SYNC='now WAIT_FOR ready';
+START TRANSACTION;
+SELECT COUNT(*) FROM t;
+SET DEBUG_SYNC='now SIGNAL held';
+SET DEBUG_SYNC='now WAIT_FOR rolled_back';
+# The failed DDL retains the corrupt index and does not rewrite column flags.
+# This update is allowed while the rollback tail is suspended.
+UPDATE t SET a=a+1,b=b+1 WHERE id=1;
+ROLLBACK;
+SET DEBUG_SYNC='now SIGNAL written';
+connection ddl;
+--error ER_DUP_ENTRY
+--reap
+SET DEBUG_SYNC='RESET';
+connection default;
+CHECK TABLE t;
+connect (writer,localhost,root,,test);
+let $writer_id=`SELECT CONNECTION_ID()`;
+connection ddl;
+SET DEBUG_SYNC='ordering_meta_before_reset SIGNAL resetting WAIT_FOR proceed EXECUTE 1';
+--send ALTER TABLE t ADD INDEX kb(b),ALGORITHM=INPLACE,LOCK=NONE
+connection default;
+SET DEBUG_SYNC='now WAIT_FOR resetting';
+connection writer;
+--send UPDATE t SET a=a+1 WHERE id=1
+connection default;
+# The next DDL removes the aborted virtual index in its exclusive prepare.
+# The writer must wait on MDL while ord_part is being recomputed.
+let $wait_condition=SELECT COUNT(*)=1 FROM performance_schema.metadata_locks m JOIN performance_schema.threads t ON t.THREAD_ID=m.OWNER_THREAD_ID WHERE t.PROCESSLIST_ID=$writer_id AND m.OBJECT_SCHEMA='test' AND m.OBJECT_NAME='t' AND m.LOCK_STATUS='PENDING';
+--source include/wait_condition.inc
+SET DEBUG_SYNC='now SIGNAL proceed';
+connection ddl;
+--reap
+connection writer;
+--reap
+disconnect writer;
+connection default;
+SELECT id,a,b,v FROM t ORDER BY id;
+CHECK TABLE t;
+DROP TABLE t;
+# No retained table reference: immediate failed-build cleanup is exercised too.
+CREATE TABLE t(id INT PRIMARY KEY,a INT,v INT AS(a+1) VIRTUAL) ENGINE=InnoDB;
+INSERT INTO t(id,a) VALUES(1,1),(2,1);
+--error ER_DUP_ENTRY
+ALTER TABLE t ADD UNIQUE INDEX uv(v),ALGORITHM=INPLACE,LOCK=NONE;
+START TRANSACTION;
+UPDATE t SET a=2 WHERE id=1;
+ROLLBACK;
+SELECT * FROM t ORDER BY id;
+CHECK TABLE t;
+DROP TABLE t;
+disconnect ddl;
+SET DEBUG_SYNC='RESET';
+--enable_query_log

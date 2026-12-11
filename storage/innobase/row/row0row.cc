@@ -537,7 +537,7 @@ static inline dtuple_t *row_build_low(ulint type, const dict_index_t *index,
       col = col_table->get_col(col_no);
 
       ut_ad(n_ext_cols > 0);
-      if (col->needs_ordering_undo) {
+      if (col->needs_ordering_undo()) {
         /* We will have to fetch prefixes of
         externally stored columns that are
         referenced by column prefixes. */

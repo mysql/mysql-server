@@ -291,7 +291,7 @@ static void dict_stats_process_entry_from_recalc_pool(THD *thd) {
 
   /* Check whether table is corrupted */
   if (table->is_corrupted()) {
-    dd_table_close(table, thd, &mdl, true);
+    dd_table_close(table, thd, &mdl);
     dict_sys_mutex_exit();
     return;
   }
@@ -333,7 +333,7 @@ static void dict_stats_process_entry_from_recalc_pool(THD *thd) {
 
   /* This call can't be moved into dict_sys->mutex protection,
   since it'll cause deadlock while release mdl lock. */
-  dd_table_close(table, thd, &mdl, false);
+  dd_table_close(table, thd, &mdl);
 
   /* If InnoDB statistics were succesfully updated then we attempt to update
   histograms. Note that this happens after InnoDB has released MDL locks, so it

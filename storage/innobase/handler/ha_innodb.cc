@@ -4029,7 +4029,7 @@ static void innobase_dict_cache_reset_tables_and_tablespaces() {
 
     table->acquire();
     btr_drop_ahi_for_table(table);
-    dd_table_close(table, nullptr, nullptr, true);
+    dd_table_close(table, nullptr, nullptr);
 
     dict_table_remove_from_cache(table);
   }
@@ -7690,7 +7690,7 @@ int ha_innobase::open(const char *name, int, uint open_flags,
   if (ib_table != nullptr) {
     m_share = get_share(name);
     if (m_share == nullptr) {
-      dict_table_close(ib_table, false, false);
+      dict_table_close(ib_table);
       return HA_ERR_SE_OUT_OF_MEMORY;
     }
   }
@@ -7714,7 +7714,7 @@ int ha_innobase::open(const char *name, int, uint open_flags,
     or force recovery can still use it, but not others. */
     ib_table->first_index()->type |= DICT_CORRUPT;
     free_share(m_share);
-    dict_table_close(ib_table, false, false);
+    dict_table_close(ib_table);
     ib_table = nullptr;
   }
 
@@ -7727,7 +7727,7 @@ int ha_innobase::open(const char *name, int, uint open_flags,
     or force recovery can still use it, but not others. */
 
     free_share(m_share);
-    dict_table_close(ib_table, false, false);
+    dict_table_close(ib_table);
     ib_table = nullptr;
 
     my_error(ER_CANNOT_FIND_KEY_IN_KEYRING, MYF(0));
@@ -7779,7 +7779,7 @@ int ha_innobase::open(const char *name, int, uint open_flags,
     free_share(m_share);
     set_my_errno(ENOENT);
 
-    dict_table_close(ib_table, false, false);
+    dict_table_close(ib_table);
 
     return HA_ERR_TABLESPACE_MISSING;
   }
@@ -8027,7 +8027,7 @@ int ha_innobase::open(const char *name, int, uint open_flags,
 #endif /* UNIV_DEBUG */
 
   if (m_prebuilt->table->is_fts_aux()) {
-    dict_table_close(m_prebuilt->table, false, false);
+    dict_table_close(m_prebuilt->table);
   }
 
   return 0;
@@ -8078,7 +8078,7 @@ int ha_innobase::close() {
 
   free_share(m_share);
 
-  row_prebuilt_free(m_prebuilt, false);
+  row_prebuilt_free(m_prebuilt);
 
   if (m_upd_buf != nullptr) {
     ut_ad(m_upd_buf_size != 0);
@@ -13135,7 +13135,7 @@ inline int create_index(
       }
     }
 
-    dd_table_close(new_table, nullptr, nullptr, false);
+    dd_table_close(new_table, nullptr, nullptr);
   }
 
   if (error && handler != nullptr) {
@@ -14637,7 +14637,7 @@ void create_table_info_t::initialize_autoinc() {
     dict_table_autoinc_unlock(innobase_table);
   }
 
-  dd_table_close(innobase_table, nullptr, nullptr, false);
+  dd_table_close(innobase_table, nullptr, nullptr);
 }
 
 /** Prepare to create a new table to an InnoDB database.
@@ -15316,7 +15316,7 @@ int innobase_basic_ddl::delete_impl(THD *thd, const char *name,
       }
 
       file_per_table = dict_table_is_file_per_table(tab);
-      dd_table_close(tab, thd, nullptr, false);
+      dd_table_close(tab, thd, nullptr);
     } else if (err == 4) {
       /* Could not open existing table. Definition may contain bad SQL. */
       error = DB_ERROR;
@@ -15403,7 +15403,7 @@ int innobase_basic_ddl::rename_impl(THD *thd, const char *from, const char *to,
     for (auto *index = table->first_index(); index; index = index->next()) {
       if (index->is_vector() && index->vector_index != nullptr &&
           !index->vector_index->supports_cross_schema_rename()) {
-        dd_table_close(table, thd, nullptr, false);
+        dd_table_close(table, thd, nullptr);
         my_error(ER_NOT_SUPPORTED_YET, MYF(0),
                  "cross-schema rename with this vector-index backend");
         return HA_ERR_UNSUPPORTED;
@@ -15426,7 +15426,7 @@ int innobase_basic_ddl::rename_impl(THD *thd, const char *from, const char *to,
     dict_sys_mutex_exit();
   }
 
-  dd_table_close(table, thd, nullptr, false);
+  dd_table_close(table, thd, nullptr);
 
   /* Serialize data dictionary operations with dictionary mutex:
   no deadlocks can occur then in these operations. */
@@ -15487,7 +15487,7 @@ template int innobase_basic_ddl::rename_impl<dd::Partition>(
 template <typename Table>
 innobase_truncate<Table>::~innobase_truncate() {
   if (m_table != nullptr) {
-    dd_table_close(m_table, m_thd, nullptr, false);
+    dd_table_close(m_table, m_thd, nullptr);
     m_table = nullptr;
   }
 }
@@ -15616,7 +15616,7 @@ int innobase_truncate<Table>::truncate() {
     autoinc = m_table->autoinc;
   }
 
-  dd_table_close(m_table, m_thd, nullptr, false);
+  dd_table_close(m_table, m_thd, nullptr);
   m_table = nullptr;
 
   DBUG_EXECUTE_IF("ib_truncate_crash_after_rename", DBUG_SUICIDE(););
@@ -18810,7 +18810,7 @@ static bool innobase_get_table_statistics(
     dict_table_stats_unlock(ib_table, RW_S_LATCH);
   }
 
-  dd_table_close(ib_table, thd, &mdl, false);
+  dd_table_close(ib_table, thd, &mdl);
 
   return (false);
 }
@@ -18856,7 +18856,7 @@ static bool innobase_get_index_column_cardinality(
 
   if (ib_table->is_fts_aux()) {
     /* Server should not ask for Stats for Internal Tables */
-    dd_table_close(ib_table, thd, &mdl, false);
+    dd_table_close(ib_table, thd, &mdl);
     ut_d(ut_error);
     ut_o(return (true));
   }
@@ -18886,7 +18886,7 @@ static bool innobase_get_index_column_cardinality(
     }
   }
 
-  dd_table_close(ib_table, thd, &mdl, false);
+  dd_table_close(ib_table, thd, &mdl);
   return (failure);
 }
 
@@ -21809,7 +21809,7 @@ static int innodb_internal_table_validate(THD *thd, SYS_VAR *, void *save,
       ret = 0;
     }
 
-    dd_table_close(user_table, thd, &mdl, false);
+    dd_table_close(user_table, thd, &mdl);
 
     DBUG_EXECUTE_IF("innodb_evict_autoinc_table", dict_sys_mutex_enter();
                     dict_table_remove_from_cache_debug(user_table, true);

@@ -461,7 +461,7 @@ static bool trx_undo_report_insert_virtual(page_t *undo_page,
 
     const dict_v_col_t *col = dict_table_get_nth_v_col(table, col_no);
 
-    if (col->m_col.needs_ordering_undo) {
+    if (col->m_col.needs_ordering_undo()) {
       /* make sure enough space to write the length */
       if (trx_undo_left(undo_page, *ptr) < 5) {
         return (false);
@@ -1477,7 +1477,7 @@ static ulint trx_undo_page_report_modify(
 
         ptr = trx_undo_page_report_modify_ext(
             trx, index, ptr,
-            col->needs_ordering_undo && !ignore_prefix &&
+            col->needs_ordering_undo() && !ignore_prefix &&
                     flen < REC_ANTELOPE_MAX_INDEX_COL_LEN
                 ? ext_buf
                 : nullptr,
@@ -1590,8 +1590,7 @@ static ulint trx_undo_page_report_modify(
 
       DBUG_EXECUTE_IF("vector_no_ordering_undo", {
         if ((col->prtype & DATA_MYSQL_TYPE_MASK) == MYSQL_TYPE_VECTOR) {
-          ut_a(!col->needs_ordering_undo &&
-               col->load_ordering_indexes().none());
+          ut_a(!col->needs_ordering_undo());
         }
       });
       if ((col->ordering_index_mask() & affected_indexes).any()) {
@@ -1681,7 +1680,7 @@ static ulint trx_undo_page_report_modify(
 
       const dict_v_col_t *col = dict_table_get_nth_v_col(table, col_no);
 
-      if (col->m_col.needs_ordering_undo) {
+      if (col->m_col.needs_ordering_undo()) {
         ulint pos = col_no;
         ulint max_v_log_len = dict_max_v_field_len_store_undo(table, pos);
 
@@ -2150,7 +2149,7 @@ const byte *trx_undo_rec_get_partial_row(
       /* If the prefix of this column is indexed,
       ensure that enough prefix is stored in the
       undo log record. */
-      if (!ignore_prefix && col->needs_ordering_undo &&
+      if (!ignore_prefix && col->needs_ordering_undo() &&
           spatial_status != SPATIAL_ONLY) {
         ut_a(dfield_get_len(dfield) >= BTR_EXTERN_FIELD_REF_SIZE);
         ut_a(dict_table_has_atomic_blobs(index->table) ||

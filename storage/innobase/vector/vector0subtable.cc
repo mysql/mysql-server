@@ -144,7 +144,7 @@ dict_table_t *create_vector_index_sub_table(trx_t *trx, dict_index_t *index) {
   }
 
 exit:
-  dd_table_close(parent_table, nullptr, nullptr, false);
+  dd_table_close(parent_table, nullptr, nullptr);
 
   mem_heap_free(heap);
   if (error == DB_SUCCESS) {
@@ -196,7 +196,7 @@ dberr_t create_vector_index_dd_sub_table(dict_index_t *index) {
   /* Check if schema is nullptr? */
   if (schema == nullptr) {
     my_error(ER_BAD_DB_ERROR, MYF(0), sub_table_db_name.c_str());
-    dd_table_close(sub_table, nullptr, nullptr, false);
+    dd_table_close(sub_table, nullptr, nullptr);
     return DB_ERROR;
   }
 
@@ -339,7 +339,7 @@ dberr_t create_vector_index_dd_sub_table(dict_index_t *index) {
   }
 
 exit:
-  dd_table_close(sub_table, nullptr, nullptr, false);
+  dd_table_close(sub_table, nullptr, nullptr);
   return error;
 }
 
@@ -377,7 +377,7 @@ dberr_t drop_vector_index_sub_table(dict_table_t *parent_table,
   dict_sys_mutex_exit();
   error = lock_vector_index_sub_table(thd, sub_table);
   dict_sys_mutex_enter();
-  dd_table_close(sub_table, thd, &mdl, true);
+  dd_table_close(sub_table, thd, &mdl);
   if (error != DB_SUCCESS) {
     return error;
   }
@@ -450,7 +450,7 @@ void pin_vector_index_sub_table(dict_index_t *index) {
     dict_table_prevent_eviction(index_table);
   }
   if (index_table != nullptr) {
-    dd_table_close(index_table, nullptr, nullptr, true);
+    dd_table_close(index_table, nullptr, nullptr);
   }
 }
 

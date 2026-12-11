@@ -239,7 +239,7 @@ dict_table_t *VectorIndexInfo::open_sub_table() const {
 
 void VectorIndexInfo::close_sub_table(dict_table_t *sub_table) const {
   ut_a(m_sub_table_id != 0);
-  dd_table_close(sub_table, nullptr, nullptr, false);
+  dd_table_close(sub_table, nullptr, nullptr);
 }
 
 void VectorIndexInfo::write_to_dd(dd::Properties &p, const dict_index_t *) {
@@ -333,7 +333,7 @@ void VectorIndexInfo::read_from_dd(const dd::Properties &p,
   dict_table_prevent_eviction(table);
   dict_sys_mutex_exit();
 
-  dd_table_close(table, thd, &mdl_ticket, false);
+  dd_table_close(table, thd, &mdl_ticket);
 
   VectorCfg cfg(config.c_str());
   if (get_vector_index_config(index, cfg) != DB_SUCCESS) {
@@ -867,7 +867,7 @@ bool process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,
   }
 
   if (*index == nullptr) {
-    dd_table_close(table, thd, mdl, true);
+    dd_table_close(table, thd, mdl);
     delete p;
     return false;
   }

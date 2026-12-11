@@ -205,8 +205,8 @@ row_prebuilt_t *row_create_prebuilt(
 
 /** Free a prebuilt struct for a MySQL table handle.
 @param[in,out] prebuilt Prebuilt struct
-@param[in] dict_locked True=data dictionary locked */
-void row_prebuilt_free(row_prebuilt_t *prebuilt, bool dict_locked);
+*/
+void row_prebuilt_free(row_prebuilt_t *prebuilt);
 
 /** Updates the transaction pointers in query graphs stored in the prebuilt
 struct.

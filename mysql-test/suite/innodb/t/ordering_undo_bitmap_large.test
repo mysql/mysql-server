@@ -38,16 +38,17 @@ CHECK TABLE t;
 DELETE FROM t WHERE id=1;
 DROP TABLE t;
 
-# Exercise bit 63 without building a nonstandard MAX_INDEXES server.
+# The primary key plus 39 secondary indexes use all 40 buckets without
+# collisions. Updating the last secondary exercises the highest bit (39).
 --let $ddl= CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, c INT
 --let $i= 1
-while ($i <= 62)
+while ($i <= 38)
 {
   --let $ddl= $ddl, KEY k$i(a)
   --inc $i
 }
 --disable_warnings
-eval $ddl, KEY k63(b,c)) ENGINE=InnoDB;
+eval $ddl, KEY k39(b,c)) ENGINE=InnoDB;
 --enable_warnings
 INSERT INTO t VALUES(1,10,20,30);
 START TRANSACTION;
@@ -56,14 +57,14 @@ ROLLBACK;
 UPDATE t SET b=22 WHERE id=1;
 --source include/wait_innodb_all_purged.inc
 --disable_query_log
-SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k63) WHERE b=22 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k39) WHERE b=22 AND c=30;
 CHECK TABLE t;
 DROP TABLE t;
 
-# No SQL primary/unique key: InnoDB creates GEN_CLUST_INDEX. The 64 SQL
-# indexes below therefore need 65 dictionary index masks. This naturally
-# exhausts the default MAX_INDEXES=64 bitmap, without injecting dictionary state.
-# Large prefixes belong only to the first 24 indexes. Updating k64 must not
+# No SQL primary/unique key: InnoDB creates GEN_CLUST_INDEX. The 40 SQL
+# indexes below therefore need 41 dictionary index masks. Adding k40 forces
+# the first bucket collision without injecting dictionary state.
+# Large prefixes belong only to the first 24 indexes. Updating k40 must not
 # activate all their buckets: that would exceed the undo-page size. A shared
 # bucket may select one extra prefix; dependency expansion is only one pass.
 --let $ddl= CREATE TABLE t (a INT, b INT, c INT
@@ -75,7 +76,7 @@ while ($i <= 24)
   --let $values= $values, REPEAT('x',10000)
   --inc $i
 }
-while ($i <= 63)
+while ($i <= 39)
 {
   --let $ddl= $ddl, KEY k$i(a)
   --inc $i
@@ -84,8 +85,8 @@ while ($i <= 63)
 eval $ddl) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 --enable_warnings
 eval INSERT INTO t VALUES ($values);
-ALTER TABLE t ADD KEY k64(b,c), ALGORITHM=INPLACE;
-SELECT COUNT(*)=65 AS index_count_ok,
+ALTER TABLE t ADD KEY k40(b,c), ALGORITHM=INPLACE;
+SELECT COUNT(*)=41 AS index_count_ok,
        SUM(NAME='GEN_CLUST_INDEX')=1 AS hidden_clustered_ok
 FROM INFORMATION_SCHEMA.INNODB_INDEXES
 WHERE TABLE_ID=(SELECT TABLE_ID FROM INFORMATION_SCHEMA.INNODB_TABLES
@@ -93,13 +94,13 @@ WHERE TABLE_ID=(SELECT TABLE_ID FROM INFORMATION_SCHEMA.INNODB_TABLES
 START TRANSACTION;
 UPDATE t SET b=21;
 ROLLBACK;
-SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k64) WHERE b=20 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k40) WHERE b=20 AND c=30;
 CHECK TABLE t;
 UPDATE t SET b=22;
 --source include/wait_innodb_all_purged.inc
 --disable_query_log
 SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k1) WHERE a=10;
-SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k64) WHERE b=22 AND c=30;
+SELECT COUNT(*)=1 AS ok FROM t FORCE INDEX(k40) WHERE b=22 AND c=30;
 CHECK TABLE t;
 DROP TABLE t;
 --enable_query_log

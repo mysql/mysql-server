@@ -1095,14 +1095,8 @@ dict_table_t *dd_table_open_on_name(THD *thd, MDL_ticket **mdl,
 }
 #endif /* !UNIV_HOTBACKUP */
 
-/** Close an internal InnoDB table handle.
-@param[in,out]  table           InnoDB table handle
-@param[in,out]  thd             current MySQL connection (for mdl)
-@param[in,out]  mdl             metadata lock (will be set NULL)
-@param[in]      dict_locked     whether we hold dict_sys mutex */
-void dd_table_close(dict_table_t *table, THD *thd, MDL_ticket **mdl,
-                    bool dict_locked) {
-  dict_table_close(table, dict_locked, false);
+void dd_table_close(dict_table_t *table, THD *thd, MDL_ticket **mdl) {
+  dict_table_close(table);
 
 #ifndef UNIV_HOTBACKUP
   if (mdl != nullptr && *mdl != nullptr) {
@@ -5399,7 +5393,7 @@ dict_table_t *dd_open_table_one(dd::cache::Dictionary_client *client,
         dd_table_load_fk(client, norm_name, nullptr, m_table,
                          &dd_table->table(), thd, false, true, &fk_list);
     if (error != DB_SUCCESS) {
-      dict_table_close(m_table, false, false);
+      dict_table_close(m_table);
       m_table = nullptr;
     }
   }
@@ -5487,7 +5481,7 @@ static void dd_open_table_one_on_name(const char *name, bool dict_locked,
 
 func_exit:
   if (table != nullptr) {
-    dd_table_close(table, thd, &mdl, false);
+    dd_table_close(table, thd, &mdl);
   } else {
     dd_mdl_release(thd, &mdl);
   }
@@ -5869,7 +5863,7 @@ bool dd_process_dd_virtual_columns_rec(mem_heap_t *heap, const rec_t *rec,
     vcol = dict_table_get_nth_v_col_mysql(table, origin_pos);
 
     if (vcol == nullptr || vcol->num_base == 0) {
-      dd_table_close(table, thd, &mdl, true);
+      dd_table_close(table, thd, &mdl);
       delete p;
       return false;
     }
@@ -5884,7 +5878,7 @@ bool dd_process_dd_virtual_columns_rec(mem_heap_t *heap, const rec_t *rec,
       (*base_pos)[i] = dict_col_get_no(table, vcol->base_col[i]);
     }
 
-    dd_table_close(table, thd, &mdl, true);
+    dd_table_close(table, thd, &mdl);
     delete p;
   } else {
     delete p;
@@ -6003,7 +5997,7 @@ bool dd_process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,
     if (table->is_fts_aux() || table->is_vector_sub_table) {
       const table_id_t parent_id = table->parent_id;
 
-      dd_table_close(table, thd, mdl, true);
+      dd_table_close(table, thd, mdl);
 
       *parent = dd_table_open_on_id(parent_id, thd, parent_mdl, true, true);
 
@@ -6015,7 +6009,7 @@ bool dd_process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,
       table = dd_table_open_on_id(table_id, thd, mdl, true, true);
 
       if (!table) {
-        dd_table_close(*parent, thd, parent_mdl, true);
+        dd_table_close(*parent, thd, parent_mdl);
         delete p;
         return false;
       }
@@ -6029,9 +6023,9 @@ bool dd_process_dd_indexes_rec(mem_heap_t *heap, const rec_t *rec,
     }
 
     if (*index == nullptr) {
-      dd_table_close(table, thd, mdl, true);
+      dd_table_close(table, thd, mdl);
       if ((table->is_fts_aux() || table->is_vector_sub_table) && *parent) {
-        dd_table_close(*parent, thd, parent_mdl, true);
+        dd_table_close(*parent, thd, parent_mdl);
       }
       delete p;
       return false;

@@ -1336,7 +1336,7 @@ static dberr_t fts_drop_table(trx_t *trx, const char *table_name,
 
     bool file_per_table = dict_table_is_file_per_table(table);
 
-    dd_table_close(table, thd, &mdl, true);
+    dd_table_close(table, thd, &mdl);
 
     /* Pass nonatomic=false (dont allow data dict unlock),
     because the transaction may hold locks on SYS_* tables from
@@ -1928,7 +1928,7 @@ bool fts_check_common_tables_exist(const dict_table_t *table) {
 
   bool exist = false;
   if (config_table != nullptr) {
-    dd_table_close(config_table, thd, &mdl, false);
+    dd_table_close(config_table, thd, &mdl);
     exist = true;
   }
 
@@ -2111,7 +2111,7 @@ void fts_freeze_aux_tables(const dict_table_t *table) {
     }
 
     if (common != nullptr) {
-      dd_table_close(common, nullptr, nullptr, true);
+      dd_table_close(common, nullptr, nullptr);
     }
   }
 
@@ -2138,7 +2138,7 @@ void fts_freeze_aux_tables(const dict_table_t *table) {
       }
 
       if (index_table != nullptr) {
-        dd_table_close(index_table, nullptr, nullptr, true);
+        dd_table_close(index_table, nullptr, nullptr);
       }
     }
   }
@@ -2169,7 +2169,7 @@ void fts_detach_aux_tables(const dict_table_t *table, bool dict_locked) {
     }
 
     if (common != nullptr) {
-      dd_table_close(common, nullptr, nullptr, true);
+      dd_table_close(common, nullptr, nullptr);
     }
   }
 
@@ -2200,7 +2200,7 @@ void fts_detach_aux_tables(const dict_table_t *table, bool dict_locked) {
       }
 
       if (index_table != nullptr) {
-        dd_table_close(index_table, nullptr, nullptr, true);
+        dd_table_close(index_table, nullptr, nullptr);
       }
     }
   }
@@ -2233,7 +2233,7 @@ bool fts_create_common_dd_tables(const dict_table_t *table) {
     bool is_config = fts_table.suffix == FTS_SUFFIX_CONFIG;
     ret = dd_create_fts_common_table(table, common_table, is_config);
 
-    dd_table_close(common_table, nullptr, nullptr, false);
+    dd_table_close(common_table, nullptr, nullptr);
   }
 
   return (ret);
@@ -2277,7 +2277,7 @@ static dberr_t fts_create_one_index_dd_tables(const dict_index_t *index) {
       error = DB_FAIL;
     }
 
-    dd_table_close(new_table, nullptr, nullptr, false);
+    dd_table_close(new_table, nullptr, nullptr);
   }
 
   return (error);
@@ -2386,7 +2386,7 @@ dberr_t fts_create_index_tables(trx_t *trx, dict_index_t *index) {
 
   err = fts_create_index_tables_low(trx, index, table->name.m_name, table->id);
 
-  dd_table_close(table, nullptr, nullptr, false);
+  dd_table_close(table, nullptr, nullptr);
 
   return (err);
 }
@@ -5941,7 +5941,7 @@ CHARSET_INFO *fts_valid_stopword_table(
   } else {
     const char *col_name;
 
-    dd_table_close(table, thd, &mdl, false);
+    dd_table_close(table, thd, &mdl);
 
     col_name = table->get_col_name(0);
 

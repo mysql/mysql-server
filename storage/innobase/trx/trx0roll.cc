@@ -821,7 +821,7 @@ void trx_recovery_rollback(THD *thd) {
     lock_table_ix_resurrect(table, trx);
     ib::info(ER_IB_RESURRECT_ACQUIRE_TABLE_LOCK, ulong(table->id),
              table->name.m_name);
-    dd_table_close(table, nullptr, nullptr, false);
+    dd_table_close(table, nullptr, nullptr);
   }
 
   /* Let the startup thread proceed now */

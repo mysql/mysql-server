@@ -604,7 +604,7 @@ DISPATCH_FUNCTION_DEF(Tester::print_tree) {
   }
 
   auto guard = create_scope_guard(
-      [table, &mdl]() { dd_table_close(table, current_thd, &mdl, false); });
+      [table, &mdl]() { dd_table_close(table, current_thd, &mdl); });
 
   const dict_index_t *clust_index = table->first_index();
   BFT::Callback cb;
@@ -640,13 +640,13 @@ void Tester::close_table(dict_table_t *table) noexcept {
     }
   }
 
-  dict_table_close(table, false, false);
+  dict_table_close(table);
 }
 
 void Tester::destroy() noexcept {
   for (auto iter = m_open_tables.begin(); iter != m_open_tables.end(); ++iter) {
     dict_table_t *table = *iter;
-    dict_table_close(table, false, false);
+    dict_table_close(table);
   }
 
   m_open_tables.clear();

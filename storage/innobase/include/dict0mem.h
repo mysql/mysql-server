@@ -496,23 +496,11 @@ static_assert(std::is_trivially_destructible_v<dict_ordering_mask_t>);
 
 /** Data structure for a column in a table */
 struct dict_col_t {
-  dict_ordering_mask_t ordering_index_mask() const {
-    // Vector membership still sets ord_part for row maintenance, but its
-    // old vector values are handled separately from ordering-field undo.
-    if (!needs_ordering_undo) {
-      return {};
-    }
-    /* We do not expect the mask of a not-fully-initialized ordering column
-    to be examined. If this nevertheless happens in a release build, all bits
-    are a safe, though inefficient, fallback: log extra fields, never omit them.
-    */
-    const auto mask = load_ordering_indexes();
-    ut_ad(mask.any());
-    return mask.none() ? ~dict_ordering_mask_t{} : mask;
-  }
+  /** Does any index need this column in additional ordering-field undo? */
+  bool needs_ordering_undo() const { return ordering_index_mask().any(); }
 
   void add_ordering_index(const dict_ordering_mask_t &mask) {
-    store_ordering_indexes(load_ordering_indexes() | mask);
+    store_ordering_indexes(ordering_index_mask() | mask);
   }
 
   /*----------------------*/
@@ -553,15 +541,8 @@ struct dict_col_t {
   /* End of definitions copied from dtype_t */
   /** @} */
 
-  // Complete the 32-bit group: mtype(8), len(16), mbminmaxlen(5),
-  // and these three flags. Keeping the following mask at byte 19 avoids
-  // padding before phy_pos and keeps the column descriptor at 32 bytes.
-  unsigned ord_part : 1;            /*!< nonzero if this column
-                                    appears in the ordering fields
-                                    of an index */
-  unsigned needs_ordering_undo : 1; /*!< an index needs this column in the
-                                    additional ordering-field undo section;
-                                    independent of changed-value undo */
+  /** Does this column appear in the ordering fields of an index? */
+  unsigned ord_part : 1;
   /* True, if the column is visible */
   bool is_visible : 1;
 
@@ -584,18 +565,21 @@ struct dict_col_t {
   Bits are assigned when an index enters the dictionary cache. Indexes may
   share a bit when the bitmap is full. Memberships are recomputed after index
   removal. These are memory-only identifiers, not the persistent index IDs.
-  Index creation populates the masks before DML
-  can access the definition: online ALTER does this during its exclusive-MDL
-  prepare phase. Purge/rollback readers do not use these masks. */
+  Creation and removal exclude metadata readers, using exclusive MDL or a
+  private/exclusively owned definition. Online ALTER publishes memberships in
+  its exclusive prepare phase. Failed online DDL retains memberships until
+  physical index removal; marking an index aborted/corrupted does not rewrite
+  column metadata. Purge/rollback readers do not use these masks. */
   char ordering_indexes[5];
 
-  /** Decode the five stored bytes independently of std::bitset layout. */
-  dict_ordering_mask_t load_ordering_indexes() const {
+  /** Decode the five stored bytes without depending on std::bitset layout. */
+  dict_ordering_mask_t ordering_index_mask() const {
     return dict_ordering_mask_t{
         uint5korr(reinterpret_cast<const uchar *>(ordering_indexes))};
   }
 
-  /** Store the 40 membership bits, least significant byte first. */
+  /** Store the 40 membership bits in five bytes, least significant byte first.
+   */
   void store_ordering_indexes(const dict_ordering_mask_t &mask) {
     int5store(ordering_indexes, mask.to_ullong());
   }
@@ -2170,10 +2154,6 @@ struct dict_table_t {
   /** true if this table is not evictable(can_be_evicted) and this is
   because of DDL operation */
   unsigned ddl_not_evictable : 1;
-
-  /** true if some indexes should be dropped after ONLINE_INDEX_ABORTED
-  or ONLINE_INDEX_ABORTED_DROPPED. */
-  unsigned drop_aborted : 1;
 
   /** Array of column descriptions. */
   dict_col_t *cols;

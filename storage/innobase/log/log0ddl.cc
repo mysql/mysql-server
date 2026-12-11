@@ -1994,7 +1994,7 @@ void Log_DDL::replay_rename_table_log(const char *old_name,
   table = dd_table_open_on_name_in_mem(new_name, true);
   if (table != nullptr) {
     dict_table_ddl_release(table);
-    dd_table_close(table, nullptr, nullptr, true);
+    dd_table_close(table, nullptr, nullptr);
   }
 
   row_mysql_unlock_data_dictionary(trx);
@@ -2042,7 +2042,7 @@ void Log_DDL::replay_remove_cache_log(table_id_t table_id,
     ut_ad(strcmp(table->name.m_name, table_name) == 0);
 
     dict_sys_mutex_enter();
-    dd_table_close(table, nullptr, nullptr, true);
+    dd_table_close(table, nullptr, nullptr);
     btr_drop_ahi_for_table(table);
     dict_table_remove_from_cache(table);
     dict_sys_mutex_exit();

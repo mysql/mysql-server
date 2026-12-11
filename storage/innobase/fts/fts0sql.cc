@@ -206,7 +206,7 @@ que_t *fts_parse_sql(
     DBUG_EXECUTE_IF(
         "force_evict_fts_aux_table_and_reload", if (aux_table != nullptr) {
           dict_sys_mutex_enter();
-          dd_table_close(aux_table, nullptr, nullptr, true);
+          dd_table_close(aux_table, nullptr, nullptr);
           dict_table_remove_from_cache(aux_table);
           dict_sys_mutex_exit();
           aux_table = nullptr;
@@ -227,7 +227,7 @@ que_t *fts_parse_sql(
   mutex_exit(&pars_mutex);
 
   if (aux_table != nullptr) {
-    dd_table_close(aux_table, thd, &mdl, false);
+    dd_table_close(aux_table, thd, &mdl);
   }
 
   ut::free(str);

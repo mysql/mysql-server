@@ -335,7 +335,7 @@ static void row_undo_ins_parse_undo_rec(undo_node_t *node, THD *thd,
   if (node->table == nullptr) {
   } else if (node->table->ibd_file_missing) {
   close_table:
-    dd_table_close(node->table, thd, mdl, false);
+    dd_table_close(node->table, thd, mdl);
 
     node->table = nullptr;
   } else {
@@ -506,7 +506,7 @@ dberr_t row_undo_ins(undo_node_t *node, /*!< in: row undo node */
     err = row_undo_ins_remove_clust_rec(node);
   }
 
-  dd_table_close(node->table, thd, &mdl, false);
+  dd_table_close(node->table, thd, &mdl);
 
   node->table = nullptr;
 

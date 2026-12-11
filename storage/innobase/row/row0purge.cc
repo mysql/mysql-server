@@ -994,7 +994,7 @@ try_again:
       if (node->table && node->table->is_temporary()) {
         /* Temp table does not do purge */
         ut_ad(node->mdl == nullptr);
-        dd_table_close(node->table, nullptr, nullptr, true);
+        dd_table_close(node->table, nullptr, nullptr);
         dict_sys_mutex_exit();
         goto err_exit;
       }
@@ -1005,7 +1005,7 @@ try_again:
         if ((node->table->is_fts_aux() || node->table->is_vector_sub_table)) {
           table_id_t parent_id = node->table->parent_id;
 
-          dd_table_close(node->table, thd, &node->mdl, false);
+          dd_table_close(node->table, thd, &node->mdl);
 
           DBUG_EXECUTE_IF("purge_aux_table_before_parent_open", {
             constexpr char action[] =
@@ -1030,7 +1030,7 @@ try_again:
             /* DROP INDEX can remove the auxiliary table before we acquire
             its parent's MDL. There is no record to purge, but we still own
             the parent reference and its explicit metadata lock. */
-            dd_table_close(node->parent, thd, &node->parent_mdl, false);
+            dd_table_close(node->parent, thd, &node->parent_mdl);
             node->parent = nullptr;
             DBUG_EXECUTE_IF("purge_aux_table_before_parent_open", {
               constexpr char action[] = "now SIGNAL purge_aux_parent_closed";
@@ -1062,16 +1062,16 @@ try_again:
     /* Need server fully up for virtual column computation */
     if (!mysqld_server_started) {
       if (dict_table_is_sdi(node->table->id)) {
-        dd_table_close(node->table, thd, &node->mdl, false);
+        dd_table_close(node->table, thd, &node->mdl);
         node->table = nullptr;
 
       } else {
         bool is_aux =
             (node->table->is_fts_aux() || node->table->is_vector_sub_table);
 
-        dd_table_close(node->table, thd, &node->mdl, false);
+        dd_table_close(node->table, thd, &node->mdl);
         if (is_aux && node->parent) {
-          dd_table_close(node->parent, thd & node->parent_mdl, false);
+          dd_table_close(node->parent, thd & node->parent_mdl);
         }
       }
       if (srv_shutdown_state.load() >= SRV_SHUTDOWN_PURGE) {
@@ -1096,14 +1096,14 @@ try_again:
     /* We skip purge of missing .ibd files */
 
     if (dict_table_is_sdi(node->table->id)) {
-      dd_table_close(node->table, thd, &node->mdl, false);
+      dd_table_close(node->table, thd, &node->mdl);
       node->table = nullptr;
     } else {
       bool is_aux =
           (node->table->is_fts_aux() || node->table->is_vector_sub_table);
-      dd_table_close(node->table, thd, &node->mdl, false);
+      dd_table_close(node->table, thd, &node->mdl);
       if (is_aux && node->parent) {
-        dd_table_close(node->parent, thd, &node->parent_mdl, false);
+        dd_table_close(node->parent, thd, &node->parent_mdl);
       }
     }
 
@@ -1122,17 +1122,17 @@ try_again:
     /* Purge requires no changes to indexes: we may return */
     if (dict_table_is_sdi(node->table->id)) {
       if (dict_table_is_sdi(node->table->id)) {
-        dd_table_close(node->table, thd, &node->mdl, false);
+        dd_table_close(node->table, thd, &node->mdl);
       } else {
-        dict_table_close(node->table, false, false);
+        dict_table_close(node->table);
       }
       node->table = nullptr;
     } else {
       bool is_aux =
           (node->table->is_fts_aux() || node->table->is_vector_sub_table);
-      dd_table_close(node->table, thd, &node->mdl, false);
+      dd_table_close(node->table, thd, &node->mdl);
       if (is_aux && node->parent) {
-        dd_table_close(node->parent, thd, &node->parent_mdl, false);
+        dd_table_close(node->parent, thd, &node->parent_mdl);
       }
     }
   err_exit:
@@ -1223,14 +1223,14 @@ try_again:
     }
 
     if (dict_table_is_sdi(node->table->id)) {
-      dd_table_close(node->table, thd, &node->mdl, false);
+      dd_table_close(node->table, thd, &node->mdl);
       node->table = nullptr;
     } else {
       bool is_aux =
           (node->table->is_fts_aux() || node->table->is_vector_sub_table);
-      dd_table_close(node->table, thd, &node->mdl, false);
+      dd_table_close(node->table, thd, &node->mdl);
       if (is_aux && node->parent) {
-        dd_table_close(node->parent, thd, &node->parent_mdl, false);
+        dd_table_close(node->parent, thd, &node->parent_mdl);
       }
     }
   }
@@ -1468,7 +1468,7 @@ void purge_node_t::free_lob_pages() {
     if (idx == nullptr || idx->id != index_id.m_index_id ||
         idx->space != space_id || idx->page == FIL_NULL ||
         idx->table->id != table_id) {
-      dd_table_close(table, thd, &mdl, false);
+      dd_table_close(table, thd, &mdl);
       continue;
     }
 
@@ -1493,7 +1493,7 @@ void purge_node_t::free_lob_pages() {
 
       fil_space_release(space);
     }
-    dd_table_close(table, thd, &mdl, false);
+    dd_table_close(table, thd, &mdl);
   }
 
   m_lob_pages.clear();

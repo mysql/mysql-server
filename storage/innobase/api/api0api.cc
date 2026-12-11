@@ -785,7 +785,7 @@ ib_err_t ib_cursor_open_index_using_name(
   while (index != nullptr) {
     if (innobase_strcasecmp(index->name, index_name) == 0) {
       if (index->is_vector()) {
-        dict_table_close(table, false, false);
+        dict_table_close(table);
         return DB_UNSUPPORTED;
       }
       index_id = index->id;
@@ -797,7 +797,7 @@ ib_err_t ib_cursor_open_index_using_name(
   }
 
   if (!index_id) {
-    dict_table_close(table, false, false);
+    dict_table_close(table);
     return (DB_ERROR);
   }
 
@@ -977,7 +977,7 @@ ib_err_t ib_cursor_close(ib_crsr_t ib_crsr) /*!< in,own: InnoDB cursor */
     --trx->n_mysql_tables_in_use;
   }
 
-  row_prebuilt_free(prebuilt, false);
+  row_prebuilt_free(prebuilt);
   cursor->prebuilt = nullptr;
 
   if (cursor->mdl != nullptr) {

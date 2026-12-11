@@ -351,8 +351,6 @@ static void index_build_failed(dict_index_t *index) noexcept {
 
   rw_lock_x_unlock(dict_index_get_lock(index));
 
-  index->table->drop_aborted = true;
-
   if (dict_index_has_virtual(index)) {
     /* If multi-value index, a virtual column would be created too.
     This is same for a virtual column along with an index on it case.
@@ -417,8 +415,6 @@ static void mark_secondary_indexes(trx_t *trx, dict_table_t *table) noexcept {
           dict_index_set_online_status(index, ONLINE_INDEX_ABORTED);
 
           index->type |= DICT_CORRUPT;
-
-          table->drop_aborted = true;
 
           rw_lock_x_unlock(dict_index_get_lock(index));
 
@@ -492,8 +488,6 @@ static void drop_secondary_indexes(trx_t *trx, dict_table_t *table) noexcept {
       dict_index_remove_from_cache(table, index);
     }
   }
-
-  table->drop_aborted = false;
 
   ut_d(dict_table_check_for_dup_indexes(table, CHECK_ALL_COMPLETE));
 }

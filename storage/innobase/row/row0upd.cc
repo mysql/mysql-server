@@ -260,7 +260,7 @@ static bool row_upd_index_is_referenced(dict_index_t *index) /*!< in: index */
       }
 
       if (ref_table != nullptr) {
-        dict_table_close(ref_table, false, false);
+        dict_table_close(ref_table);
       }
 
       if (err != DB_SUCCESS) {
@@ -1397,7 +1397,7 @@ void row_upd_replace(dtuple_t *row, row_ext_t **ext, const dict_index_t *index,
       break;
     }
 
-    if (dfield_is_ext(dfield) && col->needs_ordering_undo) {
+    if (dfield_is_ext(dfield) && col->needs_ordering_undo()) {
       ext_cols[n_ext_cols++] = col_no;
     }
   }

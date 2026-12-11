@@ -933,8 +933,8 @@ row_prebuilt_t *row_create_prebuilt(
 
 /** Free a prebuilt struct for a MySQL table handle.
 @param[in,out] prebuilt Prebuilt struct
-@param[in] dict_locked True=data dictionary locked */
-void row_prebuilt_free(row_prebuilt_t *prebuilt, bool dict_locked) {
+*/
+void row_prebuilt_free(row_prebuilt_t *prebuilt) {
   DBUG_TRACE;
 
   ut_a(prebuilt->magic_n == ROW_PREBUILT_ALLOCATED);
@@ -995,7 +995,7 @@ void row_prebuilt_free(row_prebuilt_t *prebuilt, bool dict_locked) {
 
   if (prebuilt->table) {
     ut_ad(!prebuilt->table->is_fts_aux());
-    dd_table_close(prebuilt->table, nullptr, nullptr, dict_locked);
+    dd_table_close(prebuilt->table, nullptr, nullptr);
   }
 
   prebuilt->m_lob_undo.destroy();
@@ -2845,7 +2845,7 @@ dberr_t row_create_table_for_mysql(dict_table_t *&table,
       if (dd_table_open_on_name_in_mem(table->name.m_name, false)) {
         dict_sys_mutex_enter();
 
-        dd_table_close(table, nullptr, nullptr, true);
+        dd_table_close(table, nullptr, nullptr);
 
         dict_table_remove_from_cache(table);
 
@@ -3032,7 +3032,7 @@ dberr_t row_create_index_for_mysql(
   }
 
 error_handling:
-  dd_table_close(table, thd, nullptr, false);
+  dd_table_close(table, thd, nullptr);
 
   trx->op_info = "";
   trx->dict_operation = TRX_DICT_OP_NONE;
@@ -3082,7 +3082,7 @@ dberr_t row_table_load_foreign_constraints(trx_t *trx, const char *name,
                          true, &fk_tables);
 
   if (err != DB_SUCCESS) {
-    dd_table_close(table, nullptr, nullptr, true);
+    dd_table_close(table, nullptr, nullptr);
     goto func_exit;
   }
 
@@ -3090,7 +3090,7 @@ dberr_t row_table_load_foreign_constraints(trx_t *trx, const char *name,
   the foreign key constraint of the table. */
 
   if (dict_foreigns_has_s_base_col(table->foreign_set, table)) {
-    dd_table_close(table, nullptr, nullptr, true);
+    dd_table_close(table, nullptr, nullptr);
     err = DB_NO_FK_ON_S_BASE_COL;
     goto func_exit;
   }
@@ -3101,7 +3101,7 @@ dberr_t row_table_load_foreign_constraints(trx_t *trx, const char *name,
   dict_mem_table_fill_foreign_vcol_set(table);
 
   dd_open_fk_tables(fk_tables, true, thd);
-  dd_table_close(table, nullptr, nullptr, true);
+  dd_table_close(table, nullptr, nullptr);
 
 func_exit:
   trx->op_info = "";
@@ -3205,14 +3205,14 @@ loop:
     just after it's added into drop list, and new
     table with the same name is created, then we try
     to drop the new table in background. */
-    dd_table_close(table, nullptr, nullptr, false);
+    dd_table_close(table, nullptr, nullptr);
 
     goto already_dropped;
   }
 
   ut_a(!table->can_be_evicted);
 
-  dd_table_close(table, nullptr, nullptr, false);
+  dd_table_close(table, nullptr, nullptr);
 
   if (DB_SUCCESS != row_drop_table_for_mysql_in_background(drop->table_name)) {
     /* If the DROP fails for some table, we return, and let the
@@ -3402,7 +3402,7 @@ static dberr_t row_discard_tablespace_end(trx_t *trx, dict_table_t *table,
   bool file_per_table = true;
   if (table != nullptr) {
     file_per_table = dict_table_is_file_per_table(table);
-    dd_table_close(table, trx->mysql_thd, nullptr, true);
+    dd_table_close(table, trx->mysql_thd, nullptr);
   }
 
   DBUG_EXECUTE_IF("ib_discard_before_commit_crash",
@@ -3820,7 +3820,7 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
       dict_sys_mutex_enter();
 
       if (err != DB_SUCCESS) {
-        dd_table_close(table, nullptr, nullptr, true);
+        dd_table_close(table, nullptr, nullptr);
         goto funct_exit;
       }
     }
@@ -3845,7 +3845,7 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
     dict_sys_mutex_enter();
 
     if (err != DB_SUCCESS) {
-      dd_table_close(table, nullptr, nullptr, true);
+      dd_table_close(table, nullptr, nullptr);
       goto funct_exit;
     }
   }
@@ -3907,7 +3907,7 @@ dberr_t row_drop_table_for_mysql(const char *name, trx_t *trx, bool nonatomic,
     dict_table_prevent_eviction(table);
   }
 
-  dd_table_close(table, thd, nullptr, true);
+  dd_table_close(table, thd, nullptr);
 
   /* Check if the table is referenced by foreign key constraints from
   some other table now happens on SQL-layer. */
@@ -4364,7 +4364,7 @@ dberr_t row_rename_table_for_mysql(const char *old_name, const char *new_name,
 
 funct_exit:
   if (table != nullptr) {
-    dd_table_close(table, thd, nullptr, dict_locked);
+    dd_table_close(table, thd, nullptr);
   }
 
   trx->op_info = "";

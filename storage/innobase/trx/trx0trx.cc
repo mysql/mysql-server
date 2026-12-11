@@ -844,7 +844,7 @@ void trx_resurrect_locks(bool all) {
 
       if (table->ibd_file_missing || table->is_temporary()) {
         dict_sys_mutex_enter();
-        dd_table_close(table, nullptr, nullptr, true);
+        dd_table_close(table, nullptr, nullptr);
         dict_table_remove_from_cache(table);
         dict_sys_mutex_exit();
         continue;
@@ -868,7 +868,7 @@ void trx_resurrect_locks(bool all) {
       DBUG_PRINT("ib_trx", ("resurrect" TRX_ID_FMT "  table '%s' IX lock",
                             trx_get_id_for_print(trx), table->name.m_name));
 
-      dd_table_close(table, nullptr, nullptr, false);
+      dd_table_close(table, nullptr, nullptr);
     }
   }
 }

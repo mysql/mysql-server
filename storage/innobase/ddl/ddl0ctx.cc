@@ -339,7 +339,6 @@ dberr_t Context::cleanup(dberr_t err) noexcept {
           row_log_abort_sec(index);
           index->type |= DICT_CORRUPT;
           rw_lock_x_unlock(latch);
-          m_new_table->drop_aborted = true;
           [[fallthrough]];
         case ONLINE_INDEX_ABORTED:
         case ONLINE_INDEX_ABORTED_DROPPED:

@@ -1278,14 +1278,14 @@ static bool i_s_cmp_per_index_fill_low_slow(THD *thd,
 
           if (convert_heap_table_to_ondisk(thd, table, error) != 0) {
             if (index_rec != nullptr) {
-              dd_table_close(index_rec->table, thd, &mdl_on_tab, false);
+              dd_table_close(index_rec->table, thd, &mdl_on_tab);
 
               /* Close parent table */
               if (parent) {
-                dd_table_close(parent, thd, &mdl_on_parent, false);
+                dd_table_close(parent, thd, &mdl_on_parent);
               }
             }
-            dd_table_close(dd_indexes, thd, &mdl, false);
+            dd_table_close(dd_indexes, thd, &mdl);
             pcur.close();
             return false;
           }
@@ -1301,11 +1301,11 @@ static bool i_s_cmp_per_index_fill_low_slow(THD *thd,
     mem_heap_empty(heap);
 
     if (index_rec != nullptr) {
-      dd_table_close(index_rec->table, thd, &mdl_on_tab, true);
+      dd_table_close(index_rec->table, thd, &mdl_on_tab);
 
       /* Close parent table */
       if (parent) {
-        dd_table_close(parent, thd, &mdl_on_parent, true);
+        dd_table_close(parent, thd, &mdl_on_parent);
       }
     }
 
@@ -1316,7 +1316,7 @@ static bool i_s_cmp_per_index_fill_low_slow(THD *thd,
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_indexes, thd, &mdl, true);
+  dd_table_close(dd_indexes, thd, &mdl);
 
   return true;
 }
@@ -2510,7 +2510,7 @@ static int i_s_fts_deleted_generic_fill(
 
     return 0;
   } else if (!dict_table_has_fts_index(user_table)) {
-    dd_table_close(user_table, thd, &mdl, false);
+    dd_table_close(user_table, thd, &mdl);
 
     rw_lock_s_unlock(dict_operation_lock);
 
@@ -2545,7 +2545,7 @@ static int i_s_fts_deleted_generic_fill(
 
   fts_doc_ids_free(deleted);
 
-  dd_table_close(user_table, thd, &mdl, false);
+  dd_table_close(user_table, thd, &mdl);
 
   rw_lock_s_unlock(dict_operation_lock);
 
@@ -2893,7 +2893,7 @@ static int i_s_fts_index_cache_fill(
     return 0;
   }
   Scope_guard close_user_table{
-      [&]() { dd_table_close(user_table, thd, &mdl, false); }};
+      [&]() { dd_table_close(user_table, thd, &mdl); }};
 
   if (user_table->fts == nullptr || user_table->fts->cache == nullptr) {
     return 0;
@@ -3352,7 +3352,7 @@ static int i_s_fts_index_table_fill(
     }
   }
 
-  dd_table_close(user_table, thd, &mdl, false);
+  dd_table_close(user_table, thd, &mdl);
 
   rw_lock_s_unlock(dict_operation_lock);
 
@@ -3503,7 +3503,7 @@ static int i_s_fts_config_fill(THD *thd,          /*!< in: thread */
 
     return 0;
   } else if (!dict_table_has_fts_index(user_table)) {
-    dd_table_close(user_table, thd, &mdl, false);
+    dd_table_close(user_table, thd, &mdl);
 
     rw_lock_s_unlock(dict_operation_lock);
 
@@ -3556,7 +3556,7 @@ static int i_s_fts_config_fill(THD *thd,          /*!< in: thread */
 
   trx_free_for_background(trx);
 
-  dd_table_close(user_table, thd, &mdl, false);
+  dd_table_close(user_table, thd, &mdl);
 
   rw_lock_s_unlock(dict_operation_lock);
 
@@ -5580,7 +5580,7 @@ static int i_s_innodb_tables_fill_table(THD *thd, Table_ref *tables, Item *) {
     dict_sys_mutex_enter();
 
     if (table_rec != nullptr) {
-      dd_table_close(table_rec, thd, &mdl_on_tab, true);
+      dd_table_close(table_rec, thd, &mdl_on_tab);
     }
 
     mtr_start(&mtr);
@@ -5588,7 +5588,7 @@ static int i_s_innodb_tables_fill_table(THD *thd, Table_ref *tables, Item *) {
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_tables, thd, &mdl, true);
+  dd_table_close(dd_tables, thd, &mdl);
 
   /* Scan mysql.partitions */
   mem_heap_empty(heap);
@@ -5617,7 +5617,7 @@ static int i_s_innodb_tables_fill_table(THD *thd, Table_ref *tables, Item *) {
     dict_sys_mutex_enter();
 
     if (table_rec != nullptr) {
-      dd_table_close(table_rec, thd, &mdl_on_tab, true);
+      dd_table_close(table_rec, thd, &mdl_on_tab);
     }
 
     mtr_start(&mtr);
@@ -5625,7 +5625,7 @@ static int i_s_innodb_tables_fill_table(THD *thd, Table_ref *tables, Item *) {
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_tables, thd, &mdl, true);
+  dd_table_close(dd_tables, thd, &mdl);
   dict_sys_mutex_exit();
 
   mem_heap_free(heap);
@@ -5888,7 +5888,7 @@ static int i_s_innodb_tables_fill_table_stats(THD *thd, Table_ref *tables,
     dict_sys_mutex_enter();
 
     if (table_rec != nullptr) {
-      dd_table_close(table_rec, thd, &mdl_on_tab, true);
+      dd_table_close(table_rec, thd, &mdl_on_tab);
     }
 
     mtr_start(&mtr);
@@ -5896,7 +5896,7 @@ static int i_s_innodb_tables_fill_table_stats(THD *thd, Table_ref *tables,
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_tables, thd, &mdl, true);
+  dd_table_close(dd_tables, thd, &mdl);
   dict_sys_mutex_exit();
   mem_heap_free(heap);
 
@@ -6131,13 +6131,13 @@ static int i_s_innodb_indexes_fill_table(THD *thd, Table_ref *tables, Item *) {
     dict_sys_mutex_enter();
 
     if (index_rec != nullptr) {
-      dd_table_close(index_rec->table, thd, &mdl_on_tab, true);
+      dd_table_close(index_rec->table, thd, &mdl_on_tab);
 
       /* Close parent table if it's a fts/vector aux table. */
       if ((index_rec->table->is_fts_aux() ||
            index_rec->table->is_vector_sub_table) &&
           parent) {
-        dd_table_close(parent, thd, &mdl_on_parent, true);
+        dd_table_close(parent, thd, &mdl_on_parent);
       }
     }
 
@@ -6146,7 +6146,7 @@ static int i_s_innodb_indexes_fill_table(THD *thd, Table_ref *tables, Item *) {
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_indexes, thd, &mdl, true);
+  dd_table_close(dd_indexes, thd, &mdl);
   dict_sys_mutex_exit();
   mem_heap_free(heap);
 
@@ -6498,7 +6498,7 @@ static void process_rows(THD *thd, Table_ref *tables, const rec_t *rec,
     /* Get the next record */
     mem_heap_empty(heap);
     dict_sys_mutex_enter();
-    dd_table_close(table_rec, thd, &mdl_on_tab, true);
+    dd_table_close(table_rec, thd, &mdl_on_tab);
     mtr_start(&mtr);
     rec = dd_getnext_system_rec(&pcur, &mtr);
   }
@@ -6535,7 +6535,7 @@ static int i_s_innodb_columns_fill_table(THD *thd, Table_ref *tables, Item *) {
   process_rows(thd, tables, rec, dd_tables, pcur, mtr, heap, false);
 
   mtr_commit(&mtr);
-  dd_table_close(dd_tables, thd, &mdl, true);
+  dd_table_close(dd_tables, thd, &mdl);
 
   /* Scan mysql.partitions table */
   mem_heap_empty(heap);
@@ -6546,7 +6546,7 @@ static int i_s_innodb_columns_fill_table(THD *thd, Table_ref *tables, Item *) {
   process_rows(thd, tables, rec, dd_tables, pcur, mtr, heap, true);
 
   mtr_commit(&mtr);
-  dd_table_close(dd_tables, thd, &mdl, true);
+  dd_table_close(dd_tables, thd, &mdl);
 
   dict_sys_mutex_exit();
   mem_heap_free(heap);
@@ -6742,7 +6742,7 @@ static int i_s_innodb_virtual_fill_table(THD *thd, Table_ref *tables, Item *) {
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_columns, thd, &mdl, true);
+  dd_table_close(dd_columns, thd, &mdl);
   dict_sys_mutex_exit();
   mem_heap_free(heap);
 
@@ -7122,7 +7122,7 @@ static int i_s_innodb_tablespaces_fill_table(THD *thd, Table_ref *tables,
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_spaces, thd, &mdl, true);
+  dd_table_close(dd_spaces, thd, &mdl);
   dict_sys_mutex_exit();
   mem_heap_free(heap);
 
@@ -7321,7 +7321,7 @@ static int i_s_innodb_cached_indexes_fill_table(THD *thd, Table_ref *tables,
 
   mtr_commit(&mtr);
 
-  dd_table_close(dd_indexes, thd, &mdl, true);
+  dd_table_close(dd_indexes, thd, &mdl);
 
   dict_sys_mutex_exit();
 
@@ -8116,7 +8116,7 @@ static int i_s_innodb_all_vector_indexes_fill(THD *thd, Table_ref *tables,
     dict_sys_mutex_enter();
 
     if (index_rec != nullptr) {
-      dd_table_close(index_rec->table, thd, &mdl_on_tab, true);
+      dd_table_close(index_rec->table, thd, &mdl_on_tab);
     }
 
     mtr_start(&mtr);
@@ -8124,7 +8124,7 @@ static int i_s_innodb_all_vector_indexes_fill(THD *thd, Table_ref *tables,
   }
 
   mtr_commit(&mtr);
-  dd_table_close(dd_indexes, thd, &mdl, true);
+  dd_table_close(dd_indexes, thd, &mdl);
   dict_sys_mutex_exit();
   mem_heap_free(heap);
 

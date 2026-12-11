@@ -112,10 +112,8 @@ enum dict_table_op_t {
 
 /** Decrements the count of open handles to a table.
 @param[in,out] table Table
-@param[in] dict_locked True=data dictionary locked
-@param[in] try_drop True=try to drop any orphan indexes after an aborted online
-index creation */
-void dict_table_close(dict_table_t *table, bool dict_locked, bool try_drop);
+*/
+void dict_table_close(dict_table_t *table);
 
 /** Closes the only open handle to a table and drops a table while assuring
  that dict_sys->mutex is held the whole time.  This assures that the table
@@ -284,7 +282,10 @@ void dict_table_remove_from_cache_debug(dict_table_t *table, bool lru_evict);
 to preserve the original table name
 in constraints which reference it */
 
-/** Removes an index from the dictionary cache.
+/** Removes an index from the dictionary cache. The caller holds dict_sys->mutex
+and excludes readers of column ordering metadata through exclusive MDL or
+exclusive ownership of the definition. An unpublished FULLTEXT index may also
+be removed while shared readers remain.
 @param[in,out]  table   table whose index to remove
 @param[in,out]  index   index to remove, this object is destroyed and must not
 be accessed by the caller afterwards */
@@ -766,6 +767,19 @@ void dict_index_copy_types(dtuple_t *tuple, const dict_index_t *index,
 [[nodiscard]] bool dict_index_check_search_tuple(
     const dict_index_t *index, /*!< in: index tree */
     const dtuple_t *tuple);    /*!< in: tuple used in a search */
+
+/** Validate ordering metadata against the currently linked indexes.
+For each column in table->cols or table->v_cols, ord_part must be set if and
+only if that descriptor occurs in the logical unique prefix of an index in
+table->indexes. Include corrupted, aborted and in-progress indexes.
+Also check that raw undo memberships equal the union of buckets of all linked
+non-FTS indexes containing the descriptor in their unique-in-tree prefix.
+Secondary memberships include appended primary-key fields, even when those
+fields are outside the logical unique prefix.
+The caller must ensure that the metadata being checked remains stable.
+@param[in] table table whose ordering metadata is checked */
+void validate_column_ord_part(const dict_table_t *table);
+
 /** Whether and when to allow temporary index names */
 enum check_name {
   /** Require all indexes to be complete. */

@@ -4828,7 +4828,7 @@ dberr_t btr_sdi_create_index(space_id_t space_id, bool dict_locked) {
 
   fil_space_set_flags(space, fsp_flags);
 
-  dict_table_close(sdi_table, dict_locked, false);
+  dict_table_close(sdi_table);
 
   fil_space_release(space);
   return (DB_SUCCESS);

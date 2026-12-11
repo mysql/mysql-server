@@ -1354,7 +1354,7 @@ dberr_t FTS::Inserter::insert(Builder *builder,
   }
 
   ut_ad(aux_table != nullptr);
-  dd_table_close(aux_table, nullptr, nullptr, false);
+  dd_table_close(aux_table, nullptr, nullptr);
 
   auto observer = m_ctx.flush_observer();
   auto aux_index = aux_table->first_index();

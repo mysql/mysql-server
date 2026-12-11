@@ -1,0 +1,31 @@
+id	a	b	v
+1	10	20	21
+2	11	21	22
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+id	a	b	v
+1	12	20	21
+2	11	21	22
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+a	b
+1	2
+3	4
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+ST_AsText(g)
+POINT(1 2)
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+has_row_versions
+1
+id	b
+1	20
+2	21
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK
+id	b
+1	20
+2	21
+Table	Op	Msg_type	Msg_text
+test.t	check	status	OK

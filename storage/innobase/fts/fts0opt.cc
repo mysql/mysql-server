@@ -1991,11 +1991,11 @@ static void fts_optimize_words(
 
 func_exit:
   if (deleted_cache_tbl != nullptr) {
-    dd_table_close(deleted_cache_tbl, thd, &deleted_cache_mdl, false);
+    dd_table_close(deleted_cache_tbl, thd, &deleted_cache_mdl);
   }
 
   if (deleted_tbl != nullptr) {
-    dd_table_close(deleted_tbl, thd, &deleted_mdl, false);
+    dd_table_close(deleted_tbl, thd, &deleted_mdl);
   }
 
   return (error);
@@ -2056,12 +2056,11 @@ func_exit:
 
 func_exit:
   if (being_deleted_cache_tbl != nullptr) {
-    dd_table_close(being_deleted_cache_tbl, thd, &being_deleted_cache_mdl,
-                   false);
+    dd_table_close(being_deleted_cache_tbl, thd, &being_deleted_cache_mdl);
   }
 
   if (being_deleted_tbl != nullptr) {
-    dd_table_close(being_deleted_tbl, thd, &being_deleted_mdl, false);
+    dd_table_close(being_deleted_tbl, thd, &being_deleted_mdl);
   }
 
   return (error);
@@ -2173,20 +2172,19 @@ static ulint fts_optimize_being_deleted_count(
 
 func_exit:
   if (being_deleted_tbl != nullptr) {
-    dd_table_close(being_deleted_tbl, thd, &being_deleted_mdl, false);
+    dd_table_close(being_deleted_tbl, thd, &being_deleted_mdl);
   }
 
   if (deleted_tbl != nullptr) {
-    dd_table_close(deleted_tbl, thd, &deleted_mdl, false);
+    dd_table_close(deleted_tbl, thd, &deleted_mdl);
   }
 
   if (being_deleted_cache_tbl != nullptr) {
-    dd_table_close(being_deleted_cache_tbl, thd, &being_deleted_cache_mdl,
-                   false);
+    dd_table_close(being_deleted_cache_tbl, thd, &being_deleted_cache_mdl);
   }
 
   if (deleted_cache_tbl != nullptr) {
-    dd_table_close(deleted_cache_tbl, thd, &deleted_cache_mdl, false);
+    dd_table_close(deleted_cache_tbl, thd, &deleted_cache_mdl);
   }
 
   return (error);
@@ -2377,7 +2375,7 @@ static dberr_t fts_optimize_table_bk(
         }
       }
 
-      dd_table_close(table, thd, &mdl, false);
+      dd_table_close(table, thd, &mdl);
     }
   }
 
@@ -2786,7 +2784,7 @@ static bool fts_is_sync_needed(const ib_vector_t *tables) /*!< in: registered
       }
 
       if (table != nullptr) {
-        dict_table_close(table, true, false);
+        dict_table_close(table);
       }
 
       if (total_memory > fts_max_total_cache_size) {
@@ -2864,7 +2862,7 @@ void fts_optimize_sync_table(table_id_t table_id) {
       fts_sync_table(table, true, false);
     }
 
-    dd_table_close(table, thd, &mdl, false);
+    dd_table_close(table, thd, &mdl);
   }
 }
 

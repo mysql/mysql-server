@@ -624,7 +624,7 @@ void innobase_vector_ivf_aux_table_index::abort_build() const noexcept {
   if (!auxiliary->can_be_evicted) {
     dict_table_allow_eviction(auxiliary);
   }
-  dd_table_close(auxiliary, nullptr, nullptr, true);
+  dd_table_close(auxiliary, nullptr, nullptr);
 }
 
 bool innobase_vector_ivf_aux_table_index::open_from_dd(

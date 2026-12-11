@@ -1,0 +1,40 @@
+--source include/have_debug_sync.inc
+--disable_query_log
+# CREATE with an inline FULLTEXT index creates private auxiliary definitions
+# protected by the parent table's exclusive MDL, not the auxiliary SQL name.
+CREATE TABLE inline_fts(body TEXT,FULLTEXT KEY ft(body)) ENGINE=InnoDB;
+INSERT INTO inline_fts VALUES('private auxiliary metadata');
+DROP TABLE inline_fts;
+# A pre-existing document id avoids a table rebuild for the first FTS index.
+CREATE TABLE t(id INT PRIMARY KEY,FTS_DOC_ID BIGINT UNSIGNED NOT NULL,
+ body TEXT,UNIQUE KEY FTS_DOC_ID_INDEX(FTS_DOC_ID)) ENGINE=InnoDB;
+INSERT INTO t VALUES(1,1,'one two three'),(2,2,'four five six');
+connect (ddl,localhost,root,,test);
+SET SESSION lock_wait_timeout=1;
+SET DEBUG_SYNC='alter_table_inplace_after_lock_downgrade SIGNAL ready WAIT_FOR held';
+--send ALTER TABLE t ADD FULLTEXT INDEX ft(body),ALGORITHM=INPLACE,LOCK=SHARED
+connection default;
+SET DEBUG_SYNC='now WAIT_FOR ready';
+START TRANSACTION;
+SELECT COUNT(*) FROM t;
+SET DEBUG_SYNC='now SIGNAL held';
+connection ddl;
+# The completed FTS build cannot upgrade to exclusive MDL for commit.
+--error ER_LOCK_WAIT_TIMEOUT
+--reap
+connection default;
+SELECT id,body FROM t ORDER BY id;
+COMMIT;
+UPDATE t SET body='seven eight nine',FTS_DOC_ID=3 WHERE id=1;
+CHECK TABLE t;
+ALTER TABLE t ADD FULLTEXT INDEX ft(body),ALGORITHM=INPLACE,LOCK=SHARED;
+SELECT id FROM t WHERE MATCH(body) AGAINST('seven');
+ALTER TABLE t DROP INDEX ft,ALGORITHM=INPLACE;
+START TRANSACTION;
+UPDATE t SET body='ten eleven twelve',FTS_DOC_ID=4 WHERE id=2;
+ROLLBACK;
+CHECK TABLE t;
+DROP TABLE t;
+disconnect ddl;
+SET DEBUG_SYNC='RESET';
+--enable_query_log

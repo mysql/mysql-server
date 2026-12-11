@@ -73,9 +73,9 @@ void sym_tab_free_private(sym_tab_t *sym_tab) /*!< in, own: symbol table */
 
     if (sym->token_type == SYM_TABLE_REF_COUNTED) {
       if (sym->mdl != nullptr) {
-        dd_table_close(sym->table, thd, &sym->mdl, false);
+        dd_table_close(sym->table, thd, &sym->mdl);
       } else {
-        dd_table_close(sym->table, nullptr, nullptr, false);
+        dd_table_close(sym->table, nullptr, nullptr);
       }
 
       sym->table = nullptr;

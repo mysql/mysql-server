@@ -3871,7 +3871,6 @@ dberr_t row_log_apply(const trx_t *trx, dict_index_t *index,
     invoking dict_set_corrupted() here,
     because the index is not "public" yet. */
     index->type |= DICT_CORRUPT;
-    index->table->drop_aborted = true;
 
     dict_index_set_online_status(index, ONLINE_INDEX_ABORTED);
   } else {

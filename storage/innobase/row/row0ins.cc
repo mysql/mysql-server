@@ -1524,7 +1524,7 @@ dberr_t row_ins_check_foreign_constraint(
             foreign->n_fields, foreign->foreign_index, false, false);
 
         if (!check_index) {
-          dd_table_close(check_table, thd, &mdl, true);
+          dd_table_close(check_table, thd, &mdl);
           check_table = nullptr;
         }
       }
@@ -1790,7 +1790,7 @@ exit_func:
   /* TODO: NewDD: Remove this after WL#6049 */
   if (tmp_open) {
     dict_sys_mutex_enter();
-    dd_table_close(check_table, thd, &mdl, true);
+    dd_table_close(check_table, thd, &mdl);
     ut::free(tmp_foreign);
     dict_sys_mutex_exit();
   }
@@ -1856,7 +1856,7 @@ exit_func:
       if (referenced_table != nullptr) {
         referenced_table->n_foreign_key_checks_running.fetch_sub(1);
       } else if (ref_table != nullptr) {
-        dd_table_close(ref_table, trx->mysql_thd, &mdl, false);
+        dd_table_close(ref_table, trx->mysql_thd, &mdl);
       }
 
       if (err != DB_SUCCESS) {
