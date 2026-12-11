@@ -1712,6 +1712,11 @@ dberr_t srv_start(bool create_new_db) {
 
   srv_start_state_set(SRV_START_STATE_IO);
 
+  /* Both recovery and bootstrap SQL can open vector indexes. */
+  if (const auto err = innobase_vector_init(); err != DB_SUCCESS) {
+    return srv_init_abort(err);
+  }
+
   if (create_new_db) {
     /* There are no pages to be recovered. */
     ut_a(buf_are_flush_lists_empty_validate());
@@ -1824,11 +1829,6 @@ dberr_t srv_start(bool create_new_db) {
 
       undo_truncate::num2id_map =
           ut::make_unique<undo_truncate::Undo_num2id_map>(space_ids.value());
-    }
-
-    /* Backend state must exist before dictionary/index use. */
-    if (const auto err = innobase_vector_init(); err != DB_SUCCESS) {
-      return srv_init_abort(err);
     }
 
     if (srv_force_recovery < SRV_FORCE_NO_LOG_REDO) {

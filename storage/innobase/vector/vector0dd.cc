@@ -919,11 +919,6 @@ void disable_vector_index_memory_regulator() {
 void abort_index_registry() { index_registry.reset(); }
 
 void shutdown_index_registry() {
-  if (opt_initialize) {
-    ut_ad(index_registry == nullptr);
-    return;
-  }
-
   index_registry.reset();
   ut_a(index_registry == nullptr);
 }
