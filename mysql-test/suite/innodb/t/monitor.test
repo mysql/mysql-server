@@ -387,6 +387,14 @@ drop table monitor_test;
 set global innodb_monitor_disable = all;
 set global innodb_monitor_reset_all = all;
 
+# Module controls must change the state of their member counters.
+set global innodb_monitor_enable = module_vector_indexes;
+select name, status from information_schema.innodb_metrics
+where name = 'single_thread_queries';
+set global innodb_monitor_disable = module_vector_indexes;
+select name, status from information_schema.innodb_metrics
+where name = 'single_thread_queries';
+
 # Test for bug #13966091
 select 1 from `information_schema`.`INNODB_METRICS`
 where case (1) when (1) then (AVG_COUNT_RESET) else (1) end;

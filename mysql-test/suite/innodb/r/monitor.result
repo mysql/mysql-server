@@ -316,7 +316,6 @@ dblwr_async_requests	disabled
 dblwr_sync_requests	disabled
 dblwr_flush_requests	disabled
 dblwr_flush_wait_events	disabled
-module_vector_indexes	disabled
 num_queries	disabled
 num_mutations	disabled
 num_queries_failed	disabled
@@ -694,6 +693,16 @@ icp_match	1
 drop table monitor_test;
 set global innodb_monitor_disable = all;
 set global innodb_monitor_reset_all = all;
+set global innodb_monitor_enable = module_vector_indexes;
+select name, status from information_schema.innodb_metrics
+where name = 'single_thread_queries';
+name	status
+single_thread_queries	enabled
+set global innodb_monitor_disable = module_vector_indexes;
+select name, status from information_schema.innodb_metrics
+where name = 'single_thread_queries';
+name	status
+single_thread_queries	disabled
 select 1 from `information_schema`.`INNODB_METRICS`
 where case (1) when (1) then (AVG_COUNT_RESET) else (1) end;
 1

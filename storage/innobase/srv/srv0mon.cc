@@ -1432,8 +1432,8 @@ static monitor_info_t innodb_counter_info[] = {
 
     /* ========== Vector Index metrics ========== */
     {"module_vector_indexes", "vector_indexes",
-     "Counters related to vector indexes", MONITOR_NONE, MONITOR_DEFAULT_START,
-     MONITOR_MODULE_VECTOR_INDEXES},
+     "Counters related to vector indexes", MONITOR_MODULE,
+     MONITOR_DEFAULT_START, MONITOR_MODULE_VECTOR_INDEXES},
 
     {"num_queries", "vector_indexes", "Number of queries", MONITOR_NONE,
      MONITOR_DEFAULT_START, MONITOR_VECTOR_INDEXES_NUM_QUERIES},

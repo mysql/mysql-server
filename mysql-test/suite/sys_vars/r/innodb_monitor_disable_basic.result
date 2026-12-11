@@ -316,7 +316,6 @@ dblwr_async_requests	disabled
 dblwr_sync_requests	disabled
 dblwr_flush_requests	disabled
 dblwr_flush_wait_events	disabled
-module_vector_indexes	disabled
 num_queries	disabled
 num_mutations	disabled
 num_queries_failed	disabled
