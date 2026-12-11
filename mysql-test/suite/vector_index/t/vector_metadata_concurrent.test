@@ -22,7 +22,7 @@ SELECT COUNT(*),MIN(status),MIN(state),MIN(dimension),MIN(num_leaves) INTO @meta
 let $assert_cond=
  [SELECT @metadata_count] = 1 AND
  "[SELECT @status]" = "Training" AND
- "[SELECT @state]" = "INDEX_PENDING_TRAIN" AND
+ "[SELECT @state]" = "INDEX_TRAINING" AND
  [SELECT @dimension] = 3 AND
  [SELECT @leaves] = 0;
 --source include/assert.inc
@@ -35,7 +35,7 @@ SELECT COUNT(*),MIN(status),MIN(state),MIN(num_leaves),MIN(num_leaves_to_search)
 let $assert_cond=
  [SELECT @metadata_count] = 1 AND
  "[SELECT @status]" = "Training" AND
- "[SELECT @state]" = "INDEX_PENDING_TRAIN" AND
+ "[SELECT @state]" = "INDEX_TRAINING" AND
  [SELECT @leaves] > 0 AND
  [SELECT @probes] > 0;
 --source include/assert.inc

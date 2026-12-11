@@ -59,8 +59,6 @@ KMeansIndex::KMeansIndex(const std::string &name, const std::string &base_table,
   ut_a(m_dataset != nullptr);
 
   m_dataset->set_dimensionality((int)m_config[Options::VECTOR_DIMENSION]);
-  m_state.store(INDEX_PENDING_TRAIN);
-  set_status("Index object created");
 }
 
 index_err_t KMeansIndex::append_to_dataset(Vector &vector) {
@@ -68,7 +66,7 @@ index_err_t KMeansIndex::append_to_dataset(Vector &vector) {
   // this function can be called in parallel, proper locking should be
   // acquired by the caller
 
-  if (m_state.load() != INDEX_PENDING_TRAIN) {
+  if (!is_pending_training(state())) {
     return NOT_PERMITTED;
   }
 
@@ -293,6 +291,7 @@ index_err_t KMeansIndex::search_partitions(VectorDatapointPtr query,
 dberr_t KMeansIndex::collect_training_data(dict_index_t *vector_index,
                                            trx_t *trx) {
   ut_d(debug_assert_no_scan());
+  m_state.store(INDEX_COLLECTING_TRAINING_DATA);
   ut_a(is_table_index(vector_index));
   auto *index = vector_index->table->first_index();
   ut_a(index->is_clustered());
@@ -488,9 +487,9 @@ dberr_t KMeansIndex::collect_training_data(dict_index_t *vector_index,
 
 index_err_t KMeansIndex::train() {
   ut_d(debug_assert_no_scan());
-  ut_a(m_state.load() == INDEX_PENDING_TRAIN);
+  ut_a(is_pending_training(state()));
 
-  set_status("Training");
+  m_state.store(INDEX_TRAINING);
 
   DEBUG_SYNC_C("ivf_aux_table_before_training_metadata");
 
@@ -528,7 +527,6 @@ index_err_t KMeansIndex::train() {
   m_dataset.reset();
 
   m_state.store(INDEX_PENDING_BUILD);
-  set_status("Training complete");
 
   ib::info() << name() << ": training completed";
 

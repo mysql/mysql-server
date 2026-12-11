@@ -161,7 +161,6 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
 
   /* Step 3: Train the index */
   ib::info() << "Step 3: Training vector index";
-  kmeans_index->set_status("Building");
   err = kmeans_index->collect_training_data(index, nullptr);
   DBUG_EXECUTE_IF("vector_index_scan_err", err = DB_IO_ERROR;);
   DBUG_EXECUTE_IF("vector_index_scan_crash", DBUG_SUICIDE(););
@@ -178,7 +177,6 @@ dberr_t create_persistent_vector_index(CreateVectorIndexInfo *cr_info) {
     goto err_exit;
   }
 
-  kmeans_index->set_status("Training");
   index_err = kmeans_index->train();
   DBUG_EXECUTE_IF("vector_index_train_err",
                   index_err = NOT_ENOUGH_DATA_POINTS;);

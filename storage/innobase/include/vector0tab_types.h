@@ -151,27 +151,43 @@ inline DistMeasure StringToDistMeasure(std::string str) {
 /** Index states. */
 enum IndexState : uint8_t {
   INDEX_READY_TO_USE,
-  INDEX_PENDING_TRAIN,
+  INDEX_CREATED,
+  INDEX_COLLECTING_TRAINING_DATA,
+  INDEX_TRAINING,
   INDEX_PENDING_BUILD,
   INDEX_PENDING_LOAD,
   INDEX_NOT_USABLE,
 };
 
-inline const char *IndexStateToString(IndexState index_state) {
-  switch (index_state) {
-    case IndexState::INDEX_READY_TO_USE:
-      return "INDEX_READY_TO_USE";
-    case IndexState::INDEX_PENDING_TRAIN:
-      return "INDEX_PENDING_TRAIN";
-    case IndexState::INDEX_PENDING_BUILD:
-      return "INDEX_PENDING_BUILD";
-    case IndexState::INDEX_PENDING_LOAD:
-      return "INDEX_PENDING_LOAD";
-    case IndexState::INDEX_NOT_USABLE:
-      return "INDEX_NOT_USABLE";
-    default:
-      return "UNKNOWN";
+/** Phases before the trained partitioners are ready for index build. */
+inline bool is_pending_training(IndexState state) {
+  return state == INDEX_CREATED || state == INDEX_COLLECTING_TRAINING_DATA ||
+         state == INDEX_TRAINING;
+}
+
+struct IndexStateDescription {
+  const char *name;
+  const char *status;
+};
+
+inline IndexStateDescription describe_index_state(IndexState state) {
+  switch (state) {
+    case INDEX_READY_TO_USE:
+      return {"INDEX_READY_TO_USE", "Ready"};
+    case INDEX_CREATED:
+      return {"INDEX_CREATED", "Index object created"};
+    case INDEX_COLLECTING_TRAINING_DATA:
+      return {"INDEX_COLLECTING_TRAINING_DATA", "Building"};
+    case INDEX_TRAINING:
+      return {"INDEX_TRAINING", "Training"};
+    case INDEX_PENDING_BUILD:
+      return {"INDEX_PENDING_BUILD", "Training complete"};
+    case INDEX_PENDING_LOAD:
+      return {"INDEX_PENDING_LOAD", "Pending Load"};
+    case INDEX_NOT_USABLE:
+      return {"INDEX_NOT_USABLE", "Not usable"};
   }
+  return {"UNKNOWN", "UNKNOWN"};
 }
 
 /** Return codes from index calls. */

@@ -65,7 +65,7 @@ void KMeansIndex::debug_assert_runtime_readable() const {
   // separately. Searchable runtimes require the actual per-index latch, not
   // merely a live shared_ptr to the containing object.
   const auto state = m_state.load();
-  ut_ad(state == INDEX_PENDING_TRAIN || state == INDEX_PENDING_BUILD ||
+  ut_ad(is_pending_training(state) || state == INDEX_PENDING_BUILD ||
         (m_debug_owner != nullptr &&
          (rw_lock_own(&m_debug_owner->m_latch, RW_LOCK_S) ||
           rw_lock_own(&m_debug_owner->m_latch, RW_LOCK_X))));
@@ -74,7 +74,7 @@ void KMeansIndex::debug_assert_runtime_readable() const {
 void KMeansIndex::debug_assert_runtime_writable() const {
   debug_assert_no_scan();
   const auto state = m_state.load();
-  ut_ad(state == INDEX_PENDING_TRAIN || state == INDEX_PENDING_BUILD ||
+  ut_ad(is_pending_training(state) || state == INDEX_PENDING_BUILD ||
         (m_debug_owner != nullptr &&
          rw_lock_own(&m_debug_owner->m_latch, RW_LOCK_X)));
 }
@@ -126,7 +126,7 @@ VectorIndexDetails index_details(const dict_index_t *index) {
     // returns owned bytes, without exposing search structures.
     const auto runtime = info->index();
     if (runtime != nullptr) {
-      details.state = IndexStateToString(runtime->state());
+      details.state = describe_index_state(runtime->state()).name;
       details.config = runtime->config_json();
     }
   }

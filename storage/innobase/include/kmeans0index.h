@@ -129,7 +129,7 @@ class KMeansIndex {
 
   /** Set initial index size during reload */
   void set_initial_size(uint32_t size) {
-    ut_ad(m_state.load() == INDEX_PENDING_TRAIN);
+    ut_ad(is_pending_training(state()));
     ut_ad(m_base_table_size_at_build.load() == 0);
     m_base_table_size_at_build.store(size);
   }
@@ -174,14 +174,14 @@ class KMeansIndex {
   /** Increment base table size counter atomically */
   void inc_base_table_size() {
     ut_ad(m_state.load() == INDEX_PENDING_BUILD ||
-          m_state.load() == INDEX_PENDING_TRAIN);
+          is_pending_training(state()));
     m_base_table_size_at_build.fetch_add(1, std::memory_order_relaxed);
   }
 
   /** Reset base table size to zero. Needed if we are doing two passes. */
   void reset_base_table_size() {
     ut_ad(m_state.load() == INDEX_PENDING_BUILD ||
-          m_state.load() == INDEX_PENDING_TRAIN);
+          is_pending_training(state()));
     m_base_table_size_at_build.store(0);
   }
 
@@ -198,22 +198,9 @@ class KMeansIndex {
     // can't move to, or away from INDEX_NOT_USABLE state
     ut_a(m_state != INDEX_NOT_USABLE || state != INDEX_NOT_USABLE);
 
-    switch (state) {
-      case INDEX_READY_TO_USE:
-        set_status("Ready");
-        break;
-      case INDEX_PENDING_TRAIN:
-      case INDEX_PENDING_BUILD:
-        /* Not allowed */
-        ut_error;
-        break;
-      case INDEX_PENDING_LOAD:
-        release_memory();
-        set_status("Pending Load");
-        break;
-      default:
-        // just to please the compiler, actual check was the ut_a() above
-        break;
+    ut_a(!is_pending_training(state) && state != INDEX_PENDING_BUILD);
+    if (state == INDEX_PENDING_LOAD) {
+      release_memory();
     }
     m_state.store(state);
   }
@@ -224,12 +211,6 @@ class KMeansIndex {
       release_memory();
     }
     m_state.store(INDEX_NOT_USABLE);
-    set_status("Not usable");
-  }
-
-  void set_status(const std::string &status) {
-    absl::WriterMutexLock lock(&m_metadata_mutex);
-    m_status = status;
   }
 
   /** Fill in the static information for innodb_vector_indexes
@@ -244,9 +225,10 @@ class KMeansIndex {
     info.dimension_ = dims();
     info.dist_measure_ =
         DistMeasureToUserString(m_config[Options::DIST_MEASURE]);
-    info.index_state_ = IndexStateToString(m_state.load());
+    const auto description = describe_index_state(state());
+    info.index_state_ = description.name;
+    info.status_ = description.status;
     set_partition_info(info);
-    info.status_ = m_status;
   }
 
   // getters & setters (for index metadata)
@@ -480,7 +462,7 @@ class KMeansIndex {
   VectorIndexInfo *m_debug_owner{nullptr};
 #endif
   // The registry publishes an index before training finishes. Its latch
-  // protects membership, not changes to status, names or generated options.
+  // protects membership, not changes to names or generated options.
   // Protect those diagnostic values independently of the runtime/eviction
   // latch. Keep this lock short: never load/train/evict, acquire registry or
   // runtime latches, or call into SQL while holding it. ANN candidate
@@ -495,8 +477,8 @@ class KMeansIndex {
   /** Current size of the index */
   std::atomic<uint32_t> m_current_size{0};
 
-  /** Index state, barrier fended for concurrent access */
-  std::atomic<IndexState> m_state;
+  /** Current phase, also the source of the I_S STATE and STATUS columns. */
+  std::atomic<IndexState> m_state{INDEX_CREATED};
 
   /** Primary key length in bytes. This is set iff PK consists of only fixed
   size fields. */
@@ -507,11 +489,6 @@ class KMeansIndex {
 
   /** Vector configurations with edit tracking & prioritizing */
   VectorCfg m_config;
-
-  /** An informative string about the current status of the index. This is
-  more for informational purpose and should not be confused with m_state which
-  represents internal state of the index. */
-  std::string m_status{"UNKNOWN"};
 
   /* Stats */
   std::atomic<uint64_t> m_queries{0};
