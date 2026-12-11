@@ -11,7 +11,27 @@ drop index v1 on t1;
 create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
 ERROR HY000: CREATE VECTOR INDEX failed with error from storage engine: Vector index: Out of memory. Consider increasing innodb_vector_tab_max_mem_size
 set global innodb_vector_tab_mem_regulation = off;
+SELECT index_memory INTO @before FROM information_schema.innodb_vector_indexes_memory;
+SET DEBUG_SYNC='ivf_aux_table_before_training_metadata SIGNAL samples_ready WAIT_FOR inspected TIMEOUT 60';
 create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
+SET DEBUG_SYNC='now WAIT_FOR samples_ready TIMEOUT 60';
+SELECT training_memory > 0 AS charged_during_training FROM information_schema.innodb_vector_indexes_memory;
+charged_during_training
+1
+SET DEBUG_SYNC='now SIGNAL inspected';
+SELECT index_memory > @before AS charged_index, training_memory = 0 AS released_training FROM information_schema.innodb_vector_indexes_memory;
+charged_index	released_training
+1	1
+DROP INDEX v1 ON t1;
+SELECT index_memory = @before AS released_new_index FROM information_schema.innodb_vector_indexes_memory;
+released_new_index
+1
+DROP INDEX v2 ON t2;
+DROP INDEX v3 ON t3;
+SELECT index_memory, training_memory FROM information_schema.innodb_vector_indexes_memory;
+index_memory	training_memory
+0	0
+SET DEBUG_SYNC='RESET';
 set global innodb_vector_tab_mem_regulation = on;
 Warnings:
 Warning	1210	IVF_AUX_TABLE memory regulation cannot be enabled again without restarting the server

@@ -5,7 +5,7 @@
 #
 # vector_index.vector_index_memory_basic
 
---source include/have_debug.inc
+--source include/have_debug_sync.inc
 call mtr.add_suppression("Failed to allocate memory");
 call mtr.add_suppression("Error encountered during index build: not enough memory");
 call mtr.add_suppression("Failed to scan table and build index");
@@ -63,7 +63,25 @@ create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
 set global innodb_vector_tab_mem_regulation = off;
 
 # Create index should work fine now
-create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100);
+SELECT index_memory INTO @before FROM information_schema.innodb_vector_indexes_memory;
+--connect(builder,localhost,root,,test)
+SET DEBUG_SYNC='ivf_aux_table_before_training_metadata SIGNAL samples_ready WAIT_FOR inspected TIMEOUT 60';
+--send create vector index v1 on t1(j) USING IVF_AUX_TABLE(distance=COSINE,lists=100)
+--connection default
+SET DEBUG_SYNC='now WAIT_FOR samples_ready TIMEOUT 60';
+SELECT training_memory > 0 AS charged_during_training FROM information_schema.innodb_vector_indexes_memory;
+SET DEBUG_SYNC='now SIGNAL inspected';
+--connection builder
+--reap
+--disconnect builder
+--connection default
+SELECT index_memory > @before AS charged_index, training_memory = 0 AS released_training FROM information_schema.innodb_vector_indexes_memory;
+DROP INDEX v1 ON t1;
+SELECT index_memory = @before AS released_new_index FROM information_schema.innodb_vector_indexes_memory;
+DROP INDEX v2 ON t2;
+DROP INDEX v3 ON t3;
+SELECT index_memory, training_memory FROM information_schema.innodb_vector_indexes_memory;
+SET DEBUG_SYNC='RESET';
 
 # Verify that we can't reenable it
 set global innodb_vector_tab_mem_regulation = on;

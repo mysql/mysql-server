@@ -354,7 +354,7 @@ class IndexRegistry {
   /** Disable the memory regulator */
   void disable_memory_regulator() {
     rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-    m_disabled = true;
+    m_quota_enabled.store(false);
     rw_lock_x_unlock(&m_latch);
   }
 
@@ -369,13 +369,14 @@ class IndexRegistry {
   @pre The caller holds registry X.
   @post The caller holds registry X, including after a wait for a victim.
   @return true if current usage plus bytes_to_reserve fits the applicable
-  budget. The caller can now charge the appropriate counter or publish the
-  new limit before releasing registry X. */
+  budget, or quota enforcement has been disabled. The caller can then charge
+  the appropriate counter or publish the new limit before releasing registry X.
+*/
   bool make_room(size_t bytes_to_reserve, const VectorIndexInfo *requester,
                  std::optional<size_t> new_limit = {});
 
  private:
-  /* Latch protecting all fields. */
+  /* Protects registry membership, quota decisions and the configured limit. */
   // rw_lock_create/free explicitly construct and destroy the latch (including
   // Performance Schema instrumentation). Union storage prevents an additional
   // automatic rw_lock_t destruction when this owner is destroyed.
@@ -400,10 +401,12 @@ class IndexRegistry {
   a runtime. */
   UT_LIST_BASE_NODE_T(VectorIndexInfo, m_registry_node) m_indexes;
 
-  /** A backdoor flag to allow disabling memory regulator. This can only be set
-  to true once. Once it is set, it cannot be reset. This imples that we can read
-  it safely without locking. */
-  bool m_disabled{false};
+  /** Disabled under registry X and never re-enabled during its lifetime.
+  Once enforcement is off, reservations and releases only update their
+  atomic byte counters. No other state is published through this flag. */
+  std::atomic<bool> m_quota_enabled{true};
+
+  void release_bytes(std::atomic<size_t> &counter, size_t bytes);
 
   /** Size of memory currently used by vector indexes */
   std::atomic<size_t> m_index_memory;

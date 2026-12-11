@@ -555,7 +555,7 @@ IndexRegistry::IndexRegistry(size_t total_mem)
   rw_lock_create(vector_index_registry_key, &m_latch,
                  LATCH_ID_VECTOR_INDEX_REGISTRY);
   if (!srv_vector_tab_mem_regulation) {
-    m_disabled = true;
+    m_quota_enabled.store(false);
   }
 }
 
@@ -579,7 +579,7 @@ void IndexRegistry::i_s_info(std::vector<VectorIndexStats> &vector_info) {
 
 void IndexRegistry::i_s_memory_info(VectorIndexMemoryInfo &info) {
   rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-  info.disabled_ = m_disabled;
+  info.disabled_ = !m_quota_enabled.load();
   info.total_memory_ = m_total_memory;
   info.index_memory_ = m_index_memory.load();
   info.training_memory_ = m_training_memory.load();
@@ -592,10 +592,6 @@ void IndexRegistry::i_s_memory_info(VectorIndexMemoryInfo &info) {
 }
 
 bool IndexRegistry::request_memory(const VectorIndexInfo &requester) {
-  if (m_disabled) {
-    return true;
-  }
-
   // this call is entered when the requester is X-latched by the caller
   ut_ad(rw_lock_own(&requester.m_latch, RW_LOCK_X));
 
@@ -604,14 +600,14 @@ bool IndexRegistry::request_memory(const VectorIndexInfo &requester) {
         // has already loaded the partitioner before requesting memory
         requester.index()->state() == INDEX_PENDING_BUILD);
 
-  // Keep the reservation and any eviction charges under the same latch.
-  rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-
-  // index can use as much memory as needed, as long as the overall quota
-  // is not reached, and no ongoing trainings affected
   auto requested = requester.tree_size();
   DBUG_EXECUTE_IF("vector_mem_mgmt_test", requested = m_fake_index_size;);
+  if (!m_quota_enabled.load()) {
+    m_index_memory.fetch_add(requested);
+    return true;
+  }
 
+  rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
   const bool reserved = make_room(requested, &requester);
   if (reserved) {
     m_index_memory.fetch_add(requested);
@@ -627,11 +623,12 @@ bool IndexRegistry::request_memory(const VectorIndexInfo &requester) {
 }
 
 bool IndexRegistry::request_memory(size_t size) {
-  if (m_disabled) {
+  DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_training_size;);
+
+  if (!m_quota_enabled.load()) {
+    m_training_memory.fetch_add(size);
     return true;
   }
-
-  DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_training_size;);
 
   rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
 
@@ -650,37 +647,35 @@ bool IndexRegistry::request_memory(size_t size) {
 }
 
 void IndexRegistry::release_memory(const VectorIndexInfo &donor) {
-  if (m_disabled) {
-    return;
-  }
-
   // make sure the caller had acquired X-latch on its own index
   ut_ad(rw_lock_own(&donor.m_latch, RW_LOCK_X));
 
   auto size = donor.tree_size();
   DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_index_size;);
 
-  rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-  ut_a(m_index_memory.load() >= size);
-  m_index_memory.fetch_sub(size);
-  rw_lock_x_unlock(&m_latch);
+  release_bytes(m_index_memory, size);
 }
 
 void IndexRegistry::release_memory(size_t size) {
-  if (m_disabled) {
-    return;
-  }
-
   DBUG_EXECUTE_IF("vector_mem_mgmt_test", size = m_fake_training_size;);
 
   // add a 10 second sleep to simulate long running build
   DBUG_EXECUTE_IF("vector_mem_mgmt_test",
                   { std::this_thread::sleep_for(std::chrono::seconds(10)); });
 
-  rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
-  ut_a(m_training_memory.load() >= size);
-  m_training_memory.fetch_sub(size);
-  rw_lock_x_unlock(&m_latch);
+  release_bytes(m_training_memory, size);
+}
+
+void IndexRegistry::release_bytes(std::atomic<size_t> &counter, size_t bytes) {
+  const bool enforce = m_quota_enabled.load();
+  if (enforce) {
+    rw_lock_x_lock(&m_latch, UT_LOCATION_HERE);
+  }
+  const auto previous = counter.fetch_sub(bytes);
+  ut_a(previous >= bytes);
+  if (enforce) {
+    rw_lock_x_unlock(&m_latch);
+  }
 }
 
 bool IndexRegistry::make_room(size_t bytes_to_reserve,
@@ -690,6 +685,11 @@ bool IndexRegistry::make_room(size_t bytes_to_reserve,
   ut_ad(!new_limit || (bytes_to_reserve == 0 && requester == nullptr));
   enum class Room { available, evict, impossible };
   const auto room = [&]() {
+    // Enforcement may have been disabled while waiting for registry or victim
+    // X.
+    if (!m_quota_enabled.load()) {
+      return Room::available;
+    }
     const auto limit = new_limit.value_or(m_total_memory);
     const auto training = m_training_memory.load();
     if (training > limit || bytes_to_reserve > limit - training) {
@@ -752,7 +752,7 @@ bool IndexRegistry::make_room(size_t bytes_to_reserve,
 }
 
 void IndexRegistry::update_max_mem_size() {
-  if (m_disabled) {
+  if (!m_quota_enabled.load()) {
     return;
   }
 
