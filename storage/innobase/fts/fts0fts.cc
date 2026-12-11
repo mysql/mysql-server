@@ -1817,6 +1817,7 @@ static dict_table_t *fts_create_in_mem_aux_table(const char *aux_table_name,
   dict_table_t *new_table = dict_mem_table_create(
       aux_table_name, table->space, n_cols, 0, 0, table->flags,
       fts_get_table_flags2_for_aux_tables(table->flags2));
+  new_table->parent_id = table->id;
 
   if (DICT_TF_HAS_SHARED_SPACE(table->flags)) {
     ut_ad(table->space == fil_space_get_id_by_name(table->tablespace()));
