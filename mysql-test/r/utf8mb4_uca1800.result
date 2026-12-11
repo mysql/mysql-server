@@ -1,0 +1,24 @@
+SET NAMES utf8mb4;
+SELECT HEX(WEIGHT_STRING(_utf8mb4 0xF09F8DA3 COLLATE utf8mb4_1800_ai_ci)) AS sushi,
+HEX(WEIGHT_STRING(_utf8mb4 0xF09F9B99 COLLATE utf8mb4_1800_ai_ci)) AS lighthouse;
+sushi	lighthouse
+190A	1E00
+SELECT HEX(LOWER(_utf8mb4 0xE1B290 COLLATE utf8mb4_0900_ai_ci)) AS old_case,
+HEX(LOWER(_utf8mb4 0xE1B290 COLLATE utf8mb4_1800_ai_ci)) AS new_case;
+old_case	new_case
+E1B290	E18390
+SELECT _utf8mb4'㍾' COLLATE utf8mb4_ja_1800_as_cs < '㍽' AS era,
+_utf8mb4'𱚱' COLLATE utf8mb4_zh_1800_as_cs < '阿' AS pinyin;
+era	pinyin
+1	1
+SELECT _utf8mb4'č' COLLATE utf8mb4_1800_as_cs = CONVERT(0x63CC8C USING utf8mb4) AS nfd;
+nfd
+1
+SELECT _utf8mb4'č' COLLATE utf8mb4_cs_1800_as_cs = CONVERT(0x63CC8C USING utf8mb4) AS tailored_nfd;
+tailored_nfd
+1
+CREATE TABLE u18_keys (s VARCHAR(12) COLLATE utf8mb4_1800_ai_ci, UNIQUE(s));
+INSERT INTO u18_keys VALUES ('Ა');
+INSERT INTO u18_keys VALUES ('ა');
+ERROR 23000: Duplicate entry 'ა' for key 'u18_keys.s'
+DROP TABLE u18_keys;

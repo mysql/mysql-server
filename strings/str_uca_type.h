@@ -40,7 +40,7 @@ constexpr my_wc_t MY_UCA_CNT_FLAG_MASK = 4095;
   Cyrillic group of characters. May add more in future.
 */
 #define UCA_MAX_CHAR_GRP 4
-enum enum_uca_ver { UCA_V400, UCA_V520, UCA_V900 };
+enum enum_uca_ver { UCA_V400, UCA_V520, UCA_V900, UCA_V1800 };
 
 enum enum_char_grp {
   CHARGRP_NONE,

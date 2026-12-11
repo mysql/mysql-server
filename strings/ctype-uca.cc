@@ -56,14 +56,24 @@
 #include "mysql/strings/m_ctype.h"
 #include "mysys_err.h"
 #include "string_with_len.h"
+#include "strings/cldr49_rules.h"
 #include "strings/m_ctype_internals.h"
 #include "strings/mb_wc.h"
 #include "strings/str_uca_type.h"
+#include "strings/uca1800_data.h"
+#include "strings/uca1800_unicase.h"
 #include "strings/uca900_data.h"
 #include "strings/uca900_ja_data.h"
 #include "strings/uca900_zh_data.h"
 #include "strings/uca_data.h"
 #include "template_utils.h"
+
+namespace ja18 {
+#include "strings/uca1800_ja_data.h"
+}
+namespace zh18 {
+#include "strings/uca1800_zh_data.h"
+}
 
 MY_UCA_INFO my_uca_v400 = {
     UCA_V400, /* version */
@@ -135,6 +145,78 @@ MY_UCA_INFO my_uca_v520 = {
     0,       /* extra_ce_sec_base, not used */
     0        /* extra_ce_ter_base, not used */
 };
+
+/******************************************************/
+
+MY_UCA_INFO my_uca_v1800 = {
+    UCA_V1800, /* version */
+    nullptr,   /* in case we clone an instance */
+
+    0x10FFFF, /* maxchar           */
+    nullptr,  /* length - not used */
+    nullptr,  /* m_allocated_weights */
+    uca1800_weight, true, &root_nodes18, &root_flags18,
+
+    0x0009,  /* first_non_ignorable       p != ignore                       */
+    0x14646, /* last_non_ignorable        Not a CJK and not UASSIGNED       */
+
+    0x0332,  /* first_primary_ignorable   p == ignore                       */
+    0x101FD, /* last_primary_ignorable                                      */
+
+    0x0000, /* first_secondary_ignorable p,s= ignore                       */
+    0xFE73, /* last_secondary_ignorable                                    */
+
+    0x0000, /* first_tertiary_ignorable  p,s,t == ignore                   */
+    0xFE73, /* last_tertiary_ignorable                                     */
+
+    0x0000, /* first_trailing                                              */
+    0x0000, /* last_trailing                                               */
+
+    0x0009,  /* first_variable            if alt=non-ignorable: p != ignore */
+    0x1D371, /* last_variable             if alt=shifter: p,s,t == ignore   */
+    /*
+      By definition of DUCET 18.0.0, the regular weight ranges are:
+        Primary weight range:   0201..749E
+        Secondary weight range: 0020..0127 (264)
+        Variant secondaries:    011F..0127
+        Tertiary weight range:  0002..001F (30)
+      To make the extra CE's weight bigger than any weight else, we define it
+      as the 'max + 1'.
+    */
+    0x749F, /* extra_ce_pri_base  */
+    0x0128, /* extra_ce_sec_base  */
+    0x0020, /* extra_ce_ter_base  */
+};
+
+/**
+  Construct a locale-specific UCA 18 root backed by generated static data.
+
+  @param weights Borrowed weight pages with static storage duration.
+  @param nodes Borrowed contraction trie with static storage duration.
+  @param flags Borrowed contraction flags with static storage duration.
+  @return A descriptor that shares the supplied tables.
+*/
+static MY_UCA_INFO locale_root18(uint16_t **weights,
+                                 std::vector<MY_CONTRACTION> *nodes,
+                                 MY_UCA_INFO::flags_type *flags) {
+  MY_UCA_INFO result = my_uca_v1800;
+  result.weights = weights;
+  result.contraction_nodes = nodes;
+  result.contraction_flags = flags;
+  // The locale weight generator reserves 64 primary slots for Han ordering.
+  result.extra_ce_pri_base += 64;
+  return result;
+}
+
+static MY_UCA_INFO ja_uca18 = locale_root18(
+    ja18::uca1800_weight, &ja18::root_nodes18, &ja18::root_flags18);
+static MY_UCA_INFO zh_uca18 = locale_root18(
+    zh18::uca1800_weight, &zh18::root_nodes18, &zh18::root_flags18);
+
+/** Whether the descriptor and its tables are shared static UCA 18 data. */
+static bool static_root18(const MY_UCA_INFO *uca) {
+  return uca == &my_uca_v1800 || uca == &ja_uca18 || uca == &zh_uca18;
+}
 
 /******************************************************/
 
@@ -706,6 +788,11 @@ static Reorder_param ja_reorder_param = {
 
 static Coll_param ja_coll_param = {&ja_reorder_param, false /*norm_enabled*/,
                                    CASE_FIRST_OFF};
+static Coll_param ja18_coll_param = {nullptr, false, CASE_FIRST_OFF};
+
+static bool has_kana_level(const CHARSET_INFO *cs) {
+  return cs->coll_param == &ja_coll_param || cs->coll_param == &ja18_coll_param;
+}
 
 /*
   The Chinese reorder rule is defined as [Hani]. This means all Han characters'
@@ -745,7 +832,182 @@ static Reorder_param ru_reorder_param = {
 static Coll_param ru_coll_param = {&ru_reorder_param, false /*norm_enabled*/,
                                    CASE_FIRST_OFF};
 
+// UCA 18 DUCET: Latin starts at 2485, Greek at 2865, and the
+// Cyrillic primary range is 28CE..2A8E. Do not mutate 0900 parameters.
+static Reorder_param hr18_reorder = {{CHARGRP_NONE},
+                                     {{{0x28ce, 0x2a8e}, {0x2865, 0x2a25}},
+                                      {{0x2865, 0x28cd}, {0x2a26, 0x2a8e}}},
+                                     2,
+                                     0x2a8e};
+static Reorder_param ru18_reorder = {{CHARGRP_NONE},
+                                     {{{0x28ce, 0x2a8e}, {0x2485, 0x2645}},
+                                      {{0x2485, 0x28cd}, {0x2646, 0x2a8e}}},
+                                     2,
+                                     0x2a8e};
+static Coll_param hr18_coll_param = {&hr18_reorder, false, CASE_FIRST_OFF};
+static Coll_param ru18_coll_param = {&ru18_reorder, false, CASE_FIRST_OFF};
+static Reorder_param mn18_reorder = {{CHARGRP_NONE},
+                                     {{{0x28ce, 0x2a8e}, {0x2485, 0x2645}},
+                                      {{0x3ea9, 0x3f2c}, {0x2646, 0x26c9}},
+                                      {{0x2485, 0x28cd}, {0x26ca, 0x2b12}},
+                                      {{0x2a8f, 0x3ea8}, {0x2b13, 0x3f2c}}},
+                                     4,
+                                     0x3f2c};
+static Coll_param mn18_coll_param = {&mn18_reorder, false, CASE_FIRST_OFF};
+
 static constexpr uint16_t nochar[] = {0, 0};
+
+static const NormalForm18 *find_nfd18(my_wc_t cp) {
+  if (cp < 0xc0) return nullptr;
+  auto it = std::lower_bound(std::begin(nfd18), std::end(nfd18), cp,
+                             [](const auto &a, my_wc_t b) { return a.cp < b; });
+  return it != std::end(nfd18) && it->cp == cp ? it : nullptr;
+}
+
+struct OrderedChar18 {
+  my_wc_t cp;
+  unsigned ccc;
+};
+
+static void decompose18(my_wc_t cp, std::vector<OrderedChar18> *out) {
+  const auto *entry = find_nfd18(cp);
+  if (entry && entry->first) {
+    decompose18(entry->first, out);
+    if (entry->second) decompose18(entry->second, out);
+  } else {
+    out->push_back({cp, entry ? entry->ccc : 0});
+  }
+}
+
+static unsigned compose_pair18(unsigned a, unsigned b) {
+  if (a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176)
+    return 0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28;
+  if (a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 && b > 0x11a7 &&
+      b < 0x11c3)
+    return a + b - 0x11a7;
+  const uint64_t key = (uint64_t{a} << 21) | b;
+  auto it = std::lower_bound(std::begin(composites18), std::end(composites18),
+                             key, [](auto x, auto k) { return x.key < k; });
+  return it != std::end(composites18) && it->key == key ? it->cp : 0;
+}
+
+static bool nfc_needs_check18(unsigned cp) {
+  if (cp < 0xc0) return false;
+  auto it = std::lower_bound(std::begin(nfc_check18), std::end(nfc_check18), cp,
+                             [](auto r, auto c) { return r.hi < c; });
+  return it != std::end(nfc_check18) && it->lo <= cp;
+}
+
+static void compose18(std::vector<OrderedChar18> *chars) {
+  size_t used = 0, starter = 0;
+  unsigned prior = 0;
+  for (auto item : *chars) {
+    if (used && (!prior || prior < item.ccc)) {
+      if (unsigned cp = compose_pair18((*chars)[starter].cp, item.cp)) {
+        (*chars)[starter].cp = cp;
+        continue;
+      }
+    }
+    if (!item.ccc) starter = used;
+    (*chars)[used++] = item;
+    prior = item.ccc;
+  }
+  chars->resize(used);
+}
+
+/**
+  Prepare a UCA 18 input string for comparison without changing stored text.
+
+  Root DUCET weights are matched against canonical decomposition (NFD),
+  including discontiguous contractions. Locale tailoring rules are
+  represented in canonical composition (NFC).
+
+  @param cs UCA 18 collation and its character set.
+  @param begin First input byte.
+  @param end One past the last input byte.
+  @param[out] bytes Scratch buffer owned by the scanner, initially empty.
+    The function appends the prepared bytes and any undecodable suffix.
+  @retval true Use the scratch buffer as the scanner input.
+  @retval false Keep the original input. Preparation was unnecessary or
+    could not complete. The caller must disregard any scratch output.
+*/
+static bool normalize18(const CHARSET_INFO *cs, const uint8_t *begin,
+                        const uint8_t *end, std::vector<uint8_t> *bytes) {
+  const uint8_t *pos = begin;
+  unsigned last = 0;
+  while (pos < end) {
+    my_wc_t cp;
+    int len = cs->cset->mb_wc(cs, &cp, pos, end);
+    if (len <= 0) return false;
+    const auto *entry = find_nfd18(cp);
+    unsigned ccc = entry ? entry->ccc : 0;
+    if ((ccc && ccc < last) ||
+        (cs->tailoring ? nfc_needs_check18(cp)
+                       : ((entry && entry->first) || (ccc && pos != begin))))
+      break;
+    last = ccc;
+    pos += len;
+  }
+  if (pos == end) return false;
+  std::vector<OrderedChar18> expanded;
+  for (pos = begin; pos < end;) {
+    my_wc_t cp;
+    int len = cs->cset->mb_wc(cs, &cp, pos, end);
+    if (len <= 0) break;
+    decompose18(cp, &expanded);
+    pos += len;
+  }
+  for (auto it = expanded.begin(); it != expanded.end();) {
+    if (!it->ccc) {
+      ++it;
+      continue;
+    }
+    auto stop = std::find_if(it, expanded.end(), [](auto c) { return !c.ccc; });
+    std::stable_sort(it, stop, [](auto a, auto b) { return a.ccc < b.ccc; });
+    it = stop;
+  }
+  // Locale rules are represented in NFC. Root DUCET uses NFD and may
+  // require a discontiguous match across intervening combining marks.
+  if (cs->tailoring) compose18(&expanded);
+  for (size_t head = 0; !cs->tailoring && head + 1 < expanded.size(); ++head) {
+    if (!(root_flags18[expanded[head].cp & MY_UCA_CNT_FLAG_MASK] &
+          MY_UCA_CNT_HEAD))
+      continue;
+    const auto *nodes = &root_nodes18;
+    std::array<size_t, MY_UCA_MAX_CONTRACTION> indices{};
+    size_t count = 0, accepted = 0;
+    unsigned blocked = 0;
+    for (size_t i = head; i < expanded.size() && !nodes->empty(); ++i) {
+      const auto [cp, ccc] = expanded[i];
+      if (blocked && ccc == 0) break;
+      auto node =
+          std::lower_bound(nodes->begin(), nodes->end(), cp,
+                           [](const auto &n, my_wc_t c) { return n.ch < c; });
+      if ((!blocked || ccc > blocked) && node != nodes->end() &&
+          node->ch == cp) {
+        indices[count++] = i;
+        if (node->is_contraction_tail) accepted = count;
+        nodes = &node->child_nodes;
+      } else {
+        if (i == head || ccc == 0) break;
+        blocked = ccc;
+      }
+    }
+    for (size_t j = 1; j < accepted; ++j) {
+      std::rotate(expanded.begin() + head + j, expanded.begin() + indices[j],
+                  expanded.begin() + indices[j] + 1);
+    }
+    if (accepted) head += accepted - 1;
+  }
+  for (const auto &item : expanded) {
+    uint8_t buf[4];
+    const int len = cs->cset->wc_mb(cs, item.cp, buf, buf + sizeof(buf));
+    if (len <= 0) return false;
+    bytes->insert(bytes->end(), buf, buf + len);
+  }
+  bytes->insert(bytes->end(), pos, end);
+  return true;
+}
 
 /**
   Unicode Collation Algorithm:
@@ -804,7 +1066,7 @@ struct uca_scanner_any : public my_uca_scanner {
                   const uint8_t *str, size_t length)
       : my_uca_scanner(cs_arg, str, length), mb_wc(mb_wc) {
     // UCA 9.0.0 uses a different table format from what this scanner expects.
-    assert(cs_arg->uca == nullptr || cs_arg->uca->version != UCA_V900);
+    assert(cs_arg->uca == nullptr || cs_arg->uca->version < UCA_V900);
   }
 
   unsigned get_char_index() const { return char_index; }
@@ -831,7 +1093,12 @@ class uca_scanner_900 : public my_uca_scanner {
  public:
   uca_scanner_900(const Mb_wc mb_wc, const CHARSET_INFO *cs_arg,
                   const uint8_t *str, size_t length)
-      : my_uca_scanner(cs_arg, str, length), mb_wc(mb_wc) {}
+      : my_uca_scanner(cs_arg, str, length), mb_wc(mb_wc) {
+    if (uca->version == UCA_V1800 && normalize18(cs, sbeg, send, &normalized)) {
+      sbeg_dup = sbeg = normalized.data();
+      send = sbeg + normalized.size();
+    }
+  }
 
   inline int next();
 
@@ -863,6 +1130,7 @@ class uca_scanner_900 : public my_uca_scanner {
   inline void for_each_weight(T func, U preaccept_data);
 
  private:
+  std::vector<uint8_t> normalized;
   const Mb_wc mb_wc;
 
   inline int next_raw();
@@ -1083,7 +1351,7 @@ const uint16_t *my_uca_scanner::contraction_find(my_wc_t wc0,
 
   if (longest_contraction != nullptr) {
     const uint16_t *cweight = longest_contraction->weight;
-    if (uca->version == UCA_V900) {
+    if (uca->version >= UCA_V900) {
       cweight += weight_lv;
       wbeg = cweight + MY_UCA_900_CE_SIZE;
       wbeg_stride = MY_UCA_900_CE_SIZE;
@@ -1118,7 +1386,7 @@ const uint16_t *my_uca_scanner::previous_context_find(my_wc_t wc0,
   auto node_it2 =
       find_contraction_part_in_trie(node_it1->child_nodes_context, wc0);
   if (node_it2 != node_it1->child_nodes_context.end() && node_it2->ch == wc0) {
-    if (uca->version == UCA_V900) {
+    if (uca->version >= UCA_V900) {
       wbeg = node_it2->weight + MY_UCA_900_CE_SIZE + weight_lv;
       wbeg_stride = MY_UCA_900_CE_SIZE;
       num_of_ce_left = 7;
@@ -1231,7 +1499,21 @@ ALWAYS_INLINE int uca_scanner_900<Mb_wc, LEVELS_FOR_COMPARE>::next_implicit(
     groups like Latin, Cyrillic, etc.
   */
   unsigned page = 0;
-  if (ch >= 0x17000 && ch <= 0x18AFF)  // Tangut character
+  if (uca->version == UCA_V1800) {
+    page = 0xFBC0 + (ch >> 15);
+    implicit[3] = (ch & 0x7FFF) | 0x8000;
+    for (const auto &range : implicit_ranges18) {
+      if (ch < range.lo) break;
+      if (ch > range.hi) continue;
+      if (range.origin < 0) {
+        page = range.lead + (ch >> 15);
+      } else {
+        page = range.lead;
+        implicit[3] = (ch - range.origin) | 0x8000;
+      }
+      break;
+    }
+  } else if (ch >= 0x17000 && ch <= 0x18AFF)  // Tangut character
   {
     page = 0xFB00;
     implicit[3] = (ch - 0x17000) | 0x8000;
@@ -1492,7 +1774,7 @@ ALWAYS_INLINE int uca_scanner_900<Mb_wc, LEVELS_FOR_COMPARE>::next_raw() {
       }
 
       if (++weight_lv < LEVELS_FOR_COMPARE) {
-        if (LEVELS_FOR_COMPARE == 4 && cs->coll_param == &ja_coll_param) {
+        if (LEVELS_FOR_COMPARE == 4 && has_kana_level(cs)) {
           // Return directly if we don't have quaternary weight.
           if (weight_lv == 3 && !has_quaternary_weight) return -1;
         }
@@ -1528,7 +1810,7 @@ ALWAYS_INLINE int uca_scanner_900<Mb_wc, LEVELS_FOR_COMPARE>::next_raw() {
                                               prev_char) &&
           (cweight = previous_context_find(prev_char, wc))) {
         // For Japanese kana-sensitive collation.
-        if (LEVELS_FOR_COMPARE == 4 && cs->coll_param == &ja_coll_param) {
+        if (LEVELS_FOR_COMPARE == 4 && has_kana_level(cs)) {
           int const quat_wt = handle_ja_contraction_quat_wt();
           prev_char = 0;
           if (quat_wt > 0) return quat_wt;
@@ -1545,7 +1827,7 @@ ALWAYS_INLINE int uca_scanner_900<Mb_wc, LEVELS_FOR_COMPARE>::next_raw() {
     }
 
     // For Japanese kana-sensitive collation.
-    if (LEVELS_FOR_COMPARE == 4 && cs->coll_param == &ja_coll_param) {
+    if (LEVELS_FOR_COMPARE == 4 && has_kana_level(cs)) {
       int const quat_wt = handle_ja_common_quat_wt(wc);
       if (quat_wt == -1) continue;
       if (quat_wt) return quat_wt;
@@ -1574,7 +1856,8 @@ template <class Mb_wc, int LEVELS_FOR_COMPARE>
 template <class T, class U>
 ALWAYS_INLINE void uca_scanner_900<Mb_wc, LEVELS_FOR_COMPARE>::for_each_weight(
     T func, U preaccept_data) {
-  if (cs->tailoring || cs->mbminlen != 1 || cs->coll_param) {
+  if (cs->tailoring || cs->mbminlen != 1 || cs->coll_param ||
+      uca->have_contractions) {
     // Slower, generic path.
     int s_res;
     while ((s_res = next()) >= 0) {
@@ -1849,7 +2132,7 @@ static int my_strnncoll_uca(const CHARSET_INFO *cs, const Mb_wc mb_wc,
 
 static inline int my_space_weight(const CHARSET_INFO *cs) /* W3-TODO */
 {
-  if (cs->uca && cs->uca->version == UCA_V900)
+  if (cs->uca && cs->uca->version >= UCA_V900)
     return UCA900_WEIGHT(cs->uca->weights[0], /*weight_lv=*/0, 0x20);
   return cs->uca->weights[0][0x20 * cs->uca->lengths[0]];
 }
@@ -2169,7 +2452,7 @@ static int my_uca_charcmp_900(const CHARSET_INFO *cs, my_wc_t wc1,
 static int my_uca_charcmp(const CHARSET_INFO *cs, my_wc_t wc1, my_wc_t wc2) {
   if (wc1 == wc2) return 0;
 
-  if (cs->uca != nullptr && cs->uca->version == UCA_V900)
+  if (cs->uca != nullptr && cs->uca->version >= UCA_V900)
     return my_uca_charcmp_900(cs, wc1, wc2);
 
   size_t length1, length2;
@@ -3458,7 +3741,7 @@ static void change_weight_if_case_first(CHARSET_INFO *cs,
       cs->levels_for_compare != 3)
     return;
 
-  assert(cs->uca->version == UCA_V900);
+  assert(cs->uca->version >= UCA_V900);
 
   // How many CEs this character has with non-ignorable primary weight.
   int tailored_pri_cnt = 0;
@@ -3478,7 +3761,8 @@ static void change_weight_if_case_first(CHARSET_INFO *cs,
   if (r->before_level == 1 || r->diff[0]) tailored_pri_cnt--;
 
   // Use the DUCET weight to detect the character's case.
-  MY_UCA_INFO *src = &my_uca_v900;
+  MY_UCA_INFO *src =
+      cs->uca->version == UCA_V1800 ? &my_uca_v1800 : &my_uca_v900;
   int changed_ce = 0;
 
   my_wc_t *curr = r->curr;
@@ -3686,7 +3970,7 @@ static size_t my_char_weight_put(MY_UCA_INFO *dst, uint16_t *to,
                                  size_t to_stride, size_t to_length,
                                  uint16_t *to_num_ce, const MY_COLL_RULE *rule,
                                  size_t base_len, enum_uca_ver uca_ver) {
-  if (uca_ver == UCA_V900)
+  if (uca_ver >= UCA_V900)
     return my_char_weight_put_900(dst, to, to_stride, to_length, to_num_ce,
                                   rule, base_len);
 
@@ -3742,9 +4026,9 @@ static bool my_uca_copy_page(CHARSET_INFO *cs, MY_CHARSET_LOADER *loader,
 
   assert(src->lengths[page] <= dst->lengths[page]);
   memset(dst->weights[page], 0, dst_size);
-  if (cs->uca && cs->uca->version == UCA_V900) {
+  if (cs->uca && cs->uca->version >= UCA_V900) {
     const unsigned src_size = 256 * src->lengths[page] * sizeof(uint16_t);
-    memcpy(dst->weights[page], src->weights[page], src_size);
+    if (src_size != 0) memcpy(dst->weights[page], src->weights[page], src_size);
   } else if (src->lengths[page] > 0) {
     for (unsigned chc = 0; chc < 256; chc++) {
       memcpy(dst->weights[page] + chc * dst->lengths[page],
@@ -3909,7 +4193,7 @@ static bool apply_shift_900(MY_COLL_RULES *rules, MY_COLL_RULE *r, uint16_t *to,
 
 static bool apply_shift(MY_COLL_RULES *rules, MY_COLL_RULE *r, int level,
                         uint16_t *to, size_t to_stride, size_t nweights) {
-  if (rules->uca->version == UCA_V900)
+  if (rules->uca->version >= UCA_V900)
     return apply_shift_900(rules, r, to, to_stride, nweights);
 
   assert(to_stride == 1);
@@ -4030,7 +4314,7 @@ static bool apply_one_rule(CHARSET_INFO *cs, MY_COLL_RULES *rules,
   } else {
     my_wc_t const pagec = (r->curr[0] >> 8);
     assert(dst->weights[pagec]);
-    if (cs->uca && cs->uca->version == UCA_V900) {
+    if (cs->uca && cs->uca->version >= UCA_V900) {
       to = my_char_weight_addr_900(dst, r->curr[0]);
       to_stride = UCA900_DISTANCE_BETWEEN_LEVELS;
       to_num_ce = to - UCA900_DISTANCE_BETWEEN_LEVELS;
@@ -4094,7 +4378,7 @@ static void synthesize_lengths_900(uint8_t *lengths,
 }
 
 static void copy_ja_han_pages(const CHARSET_INFO *cs, MY_UCA_INFO *dst) {
-  if (!cs->uca || cs->uca->version != UCA_V900 ||
+  if (!cs->uca || cs->uca->version < UCA_V900 ||
       cs->coll_param != &ja_coll_param)
     return;
   for (int page = MIN_JA_HAN_PAGE; page <= MAX_JA_HAN_PAGE; page++) {
@@ -4276,7 +4560,18 @@ static bool init_weight_level(CHARSET_INFO *cs, MY_COLL_RULES *rules, int level,
       has_contractions = true;
   }
 
-  if (has_contractions) {
+  if (static_root18(src)) {
+    // A native DUCET expansion can exceed the tailoring rule buffer limit.
+    // Never shrink the destination below the source page being copied.
+    for (i = 0; i < npages; ++i)
+      dst->lengths[i] = std::max(dst->lengths[i], src->lengths[i]);
+    // Tailoring owns these copies. Leave the shared root tables intact.
+    dst->have_contractions = true;
+    dst->contraction_nodes =
+        new std::vector<MY_CONTRACTION>(*src->contraction_nodes);
+    dst->contraction_flags =
+        new MY_UCA_INFO::flags_type(*src->contraction_flags);
+  } else if (has_contractions) {
     dst->have_contractions = true;
     dst->contraction_nodes = new std::vector<MY_CONTRACTION>(0);
     dst->contraction_flags = new std::array<char, MY_UCA_CNT_FLAG_SIZE>{};
@@ -4529,7 +4824,7 @@ static int add_normalization_rules(const CHARSET_INFO *cs,
 */
 static int my_coll_check_rule_and_inherit(const CHARSET_INFO *cs,
                                           MY_COLL_RULES *rules) {
-  if (rules->uca->version != UCA_V900) return 0;
+  if (rules->uca->version < UCA_V900) return 0;
 
   /*
     Character can combine with marks to be a new character. For example,
@@ -4648,6 +4943,9 @@ static void my_calc_char_grp_gap_param(CHARSET_INFO *cs, int &rec_ind) {
   @param  cs     Character set info
 */
 static int my_prepare_reorder(CHARSET_INFO *cs) {
+  if (cs->coll_param == &hr18_coll_param ||
+      cs->coll_param == &ru18_coll_param || cs->coll_param == &mn18_coll_param)
+    return 0;
   /*
     Chinese collation's reordering is done in next_implicit() and
     modify_all_zh_pages(). See the comment on zh_reorder_param and
@@ -4720,7 +5018,7 @@ static void adjust_japanese_weight(CHARSET_INFO *cs, int rec_ind) {
           true   Error happened.
 */
 static bool my_prepare_coll_param(CHARSET_INFO *cs, MY_COLL_RULES *rules) {
-  if (rules->uca->version != UCA_V900 || !cs->coll_param) return false;
+  if (rules->uca->version < UCA_V900 || !cs->coll_param) return false;
 
   int const rec_ind = my_prepare_reorder(cs);
   if (add_normalization_rules(cs, rules)) return true;
@@ -4811,7 +5109,7 @@ static bool create_tailoring(CHARSET_INFO *cs, MY_CHARSET_LOADER *loader,
   }
 
   npages = (src->maxchar + 1) / 256;
-  lengths_are_temporary = (rules.uca->version == UCA_V900);
+  lengths_are_temporary = (rules.uca->version >= UCA_V900);
   if (lengths_are_temporary) {
     src->lengths = static_cast<uint8_t *>(loader->mem_malloc(npages));
     if (src->lengths == nullptr) goto ex;
@@ -4842,14 +5140,16 @@ ex:
 }
 
 static void my_coll_uninit_uca(CHARSET_INFO *cs, MY_CHARSET_LOADER *loader) {
-  if (cs->uca && cs->uca->contraction_nodes) {
+  // Release owned tailoring data. Static UCA 18 roots share their tables.
+  if (cs->uca && !static_root18(cs->uca) && cs->uca->contraction_nodes) {
     delete cs->uca->contraction_nodes;
     delete cs->uca->contraction_flags;
     cs->uca->contraction_nodes = nullptr;
     cs->uca->contraction_flags = nullptr;
   }
   if (cs->uca != nullptr && cs->uca != &my_uca_v400 &&
-      cs->uca != &my_uca_v520 && cs->uca != &my_uca_v900) {
+      cs->uca != &my_uca_v520 && cs->uca != &my_uca_v900 &&
+      !static_root18(cs->uca)) {
     if (cs->uca->m_allocated_weights != nullptr) {
       for (size_t i = 0; i < cs->uca->m_allocated_weights->size(); ++i) {
         if (cs->uca->m_allocated_weights->at(i) != 0) {
@@ -5171,8 +5471,9 @@ static size_t my_strnxfrm_uca_900(const CHARSET_INFO *cs, uint8_t *dst,
 static size_t my_strnxfrmlen_uca_900(const CHARSET_INFO *cs, size_t len) {
   /*
     The character with the most weights is U+FDFA ARABIC LIGATURE SALLALLAHOU
-    ALAYHE WASALLAM, which we truncate to eight weights. This is the most we
-    can get in regular DUCET.
+    ALAYHE WASALLAM. Its DUCET expansion has 18 collation elements. UCA 9
+    truncates it to eight weights per level, while UCA 18 retains the full
+    expansion.
 
     In addition, collations with reorderings can add an extra weight per weight,
     which currently only happens on the primary level. We simulate this by
@@ -5186,7 +5487,8 @@ static size_t my_strnxfrmlen_uca_900(const CHARSET_INFO *cs, size_t len) {
   */
   // We really ought to have len % 4 == 0, but not all calling code conforms.
   const size_t num_codepoints = (len + 3) / 4;
-  const size_t max_num_weights_per_level = num_codepoints * 8;
+  const size_t max_num_weights_per_level =
+      num_codepoints * (cs->uca && cs->uca->version == UCA_V1800 ? 18 : 8);
   size_t max_num_weights = max_num_weights_per_level * cs->levels_for_compare;
   if (cs->coll_param && cs->coll_param->reorder_param) {
     max_num_weights += max_num_weights_per_level;
@@ -11986,6 +12288,2176 @@ CHARSET_INFO my_charset_utf8mb4_mn_cyrl_0900_as_cs = {
     nullptr,                                /* tab_to_uni   */
     nullptr,                                /* tab_from_uni */
     &my_unicase_unicode900,                 /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    32,                                     /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_1800_ai_ci = {
+    400,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_1800_ai_ci",    /* m_coll_name  */
+    "UTF-8 Unicode 17.0.0",  /* comment      */
+    nullptr,                 /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_de_pb_1800_ai_ci = {
+    401,
+    0,
+    0,                          /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS,    /* state    */
+    "utf8mb4",                  /* csname       */
+    "utf8mb4_de_pb_1800_ai_ci", /* m_coll_name  */
+    "",                         /* comment      */
+    cldr49_de_pb,               /* tailoring    */
+    nullptr,                    /* coll_param   */
+    ctype_utf8,                 /* ctype        */
+    nullptr,                    /* to_lower     */
+    nullptr,                    /* to_upper     */
+    nullptr,                    /* sort_order   */
+    &my_uca_v1800,              /* uca          */
+    nullptr,                    /* tab_to_uni   */
+    nullptr,                    /* tab_from_uni */
+    &my_unicase_unicode1800,    /* caseinfo     */
+    nullptr,                    /* state_map    */
+    nullptr,                    /* ident_map    */
+    0,                          /* strxfrm_multiply */
+    1,                          /* caseup_multiply  */
+    1,                          /* casedn_multiply  */
+    1,                          /* mbminlen      */
+    4,                          /* mbmaxlen      */
+    1,                          /* mbmaxlenlen   */
+    9,                          /* min_sort_char */
+    0x10FFFF,                   /* max_sort_char */
+    ' ',                        /* pad char      */
+    false,                      /* escape_with_backslash_is_dangerous */
+    1,                          /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_is_1800_ai_ci = {
+    402,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_is_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_is,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_lv_1800_ai_ci = {
+    403,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_lv_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_lv,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_ro_1800_ai_ci = {
+    404,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_ro_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_ro,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sl_1800_ai_ci = {
+    405,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_sl_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_sl,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_pl_1800_ai_ci = {
+    406,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_pl_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_pl,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_et_1800_ai_ci = {
+    407,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_et_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_et,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_es_1800_ai_ci = {
+    408,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_es_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_es,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sv_1800_ai_ci = {
+    409,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_sv_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_sv,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_tr_1800_ai_ci = {
+    410,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_tr_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_tr,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_cs_1800_ai_ci = {
+    411,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_cs_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_cs,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_da_1800_ai_ci = {
+    412,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_da_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_da,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_lt_1800_ai_ci = {
+    413,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_lt_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_lt,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sk_1800_ai_ci = {
+    414,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_sk_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_sk,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_es_trad_1800_ai_ci = {
+    415,
+    0,
+    0,                            /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS,      /* state    */
+    "utf8mb4",                    /* csname       */
+    "utf8mb4_es_trad_1800_ai_ci", /* m_coll_name  */
+    "",                           /* comment      */
+    cldr49_es_trad,               /* tailoring    */
+    nullptr,                      /* coll_param   */
+    ctype_utf8,                   /* ctype        */
+    nullptr,                      /* to_lower     */
+    nullptr,                      /* to_upper     */
+    nullptr,                      /* sort_order   */
+    &my_uca_v1800,                /* uca          */
+    nullptr,                      /* tab_to_uni   */
+    nullptr,                      /* tab_from_uni */
+    &my_unicase_unicode1800,      /* caseinfo     */
+    nullptr,                      /* state_map    */
+    nullptr,                      /* ident_map    */
+    0,                            /* strxfrm_multiply */
+    1,                            /* caseup_multiply  */
+    1,                            /* casedn_multiply  */
+    1,                            /* mbminlen      */
+    4,                            /* mbmaxlen      */
+    1,                            /* mbmaxlenlen   */
+    9,                            /* min_sort_char */
+    0x10FFFF,                     /* max_sort_char */
+    ' ',                          /* pad char      */
+    false,                        /* escape_with_backslash_is_dangerous */
+    1,                            /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_la_1800_ai_ci = {
+    416,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_la_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    roman,                   /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_eo_1800_ai_ci = {
+    417,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_eo_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_eo,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_hu_1800_ai_ci = {
+    418,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_hu_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_hu,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_hr_1800_ai_ci = {
+    419,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_hr_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_hr,               /* tailoring    */
+    &hr18_coll_param,        /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_vi_1800_ai_ci = {
+    420,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_vi_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    cldr49_vi,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_1800_as_cs = {
+    421,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_1800_as_cs",                   /* m_coll_name  */
+    "",                                     /* comment      */
+    nullptr,                                /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_de_pb_1800_as_cs = {
+    422,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_de_pb_1800_as_cs",             /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_de_pb,                           /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_is_1800_as_cs = {
+    423,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_is_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_is,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_lv_1800_as_cs = {
+    424,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_lv_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_lv,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_ro_1800_as_cs = {
+    425,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_ro_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_ro,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sl_1800_as_cs = {
+    426,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_sl_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_sl,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_pl_1800_as_cs = {
+    427,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_pl_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_pl,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_et_1800_as_cs = {
+    428,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_et_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_et,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_es_1800_as_cs = {
+    429,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_es_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_es,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sv_1800_as_cs = {
+    430,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_sv_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_sv,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_tr_1800_as_cs = {
+    431,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_tr_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_tr,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_cs_1800_as_cs = {
+    432,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_cs_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_cs,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_da_1800_as_cs = {
+    433,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_da_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_da,                              /* tailoring    */
+    &da_coll_param,                         /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_lt_1800_as_cs = {
+    434,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_lt_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_lt,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sk_1800_as_cs = {
+    435,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_sk_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_sk,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_es_trad_1800_as_cs = {
+    436,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_es_trad_1800_as_cs",           /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_es_trad,                         /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_la_1800_as_cs = {
+    437,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_la_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    roman,                                  /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_eo_1800_as_cs = {
+    438,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_eo_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_eo,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_hu_1800_as_cs = {
+    439,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_hu_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_hu,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_hr_1800_as_cs = {
+    440,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_hr_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_hr,                              /* tailoring    */
+    &hr18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_vi_1800_as_cs = {
+    441,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_vi_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_vi,                              /* tailoring    */
+    &vi_coll_param,                         /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_ja_1800_as_cs = {
+    442,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_ja_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_ja,                              /* tailoring    */
+    &ja18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &ja_uca18,                              /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    32,                                     /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_ja_1800_as_cs_ks = {
+    443,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_ja_1800_as_cs_ks",             /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_ja,                              /* tailoring    */
+    &ja18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &ja_uca18,                              /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    24,                                     /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    32,                                     /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    4,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_1800_as_ci = {
+    444,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_1800_as_ci",    /* m_coll_name  */
+    "",                      /* comment      */
+    nullptr,                 /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    32,                      /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    2,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_ru_1800_ai_ci = {
+    445,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_ru_1800_ai_ci", /* m_coll_name  */
+    "",                      /* comment      */
+    "",                      /* tailoring    */
+    &ru18_coll_param,        /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    32,                      /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_ru_1800_as_cs = {
+    446,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_ru_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    "",                                     /* tailoring    */
+    &ru18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    32,                                     /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_zh_1800_as_cs = {
+    447,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_zh_1800_as_cs",                /* m_coll_name  */
+    "",                                     /* comment      */
+    cldr49_zh,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &zh_uca18,                              /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    32,                                     /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_nb_1800_ai_ci = {
+    448,
+    0,
+    0,                       /* number   */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_nb_1800_ai_ci", /* name         */
+    "",                      /* comment      */
+    cldr49_no,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_nb_1800_as_cs = {
+    449,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_nb_1800_as_cs",                /* name         */
+    "",                                     /* comment      */
+    cldr49_no,                              /* tailoring    */
+    &no_coll_param,                         /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_nn_1800_ai_ci = {
+    450,
+    0,
+    0,                       /* number   */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_nn_1800_ai_ci", /* name         */
+    "",                      /* comment      */
+    cldr49_no,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_nn_1800_as_cs = {
+    451,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_nn_1800_as_cs",                /* name         */
+    "",                                     /* comment      */
+    cldr49_no,                              /* tailoring    */
+    &no_coll_param,                         /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sr_latn_1800_ai_ci = {
+    452,
+    0,
+    0,                            /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS,      /* state    */
+    "utf8mb4",                    /* csname       */
+    "utf8mb4_sr_latn_1800_ai_ci", /* name */
+    "",                           /* comment      */
+    cldr49_hr,                    /* tailoring    */
+    &hr18_coll_param,             /* coll_param   */
+    ctype_utf8,                   /* ctype        */
+    nullptr,                      /* to_lower     */
+    nullptr,                      /* to_upper     */
+    nullptr,                      /* sort_order   */
+    &my_uca_v1800,                /* uca          */
+    nullptr,                      /* tab_to_uni   */
+    nullptr,                      /* tab_from_uni */
+    &my_unicase_unicode1800,      /* caseinfo     */
+    nullptr,                      /* state_map    */
+    nullptr,                      /* ident_map    */
+    0,                            /* strxfrm_multiply */
+    1,                            /* caseup_multiply  */
+    1,                            /* casedn_multiply  */
+    1,                            /* mbminlen      */
+    4,                            /* mbmaxlen      */
+    1,                            /* mbmaxlenlen   */
+    9,                            /* min_sort_char */
+    0x10FFFF,                     /* max_sort_char */
+    ' ',                          /* pad char      */
+    false,                        /* escape_with_backslash_is_dangerous */
+    1,                            /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_sr_latn_1800_as_cs = {
+    453,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_sr_latn_1800_as_cs",           /* name         */
+    "",                                     /* comment      */
+    cldr49_hr,                              /* tailoring    */
+    &hr18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_bs_1800_ai_ci = {
+    454,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_bs_1800_ai_ci", /* name */
+    "",                      /* comment      */
+    cldr49_hr,               /* tailoring    */
+    &hr18_coll_param,        /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_bs_1800_as_cs = {
+    455,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_bs_1800_as_cs",                /* name         */
+    "",                                     /* comment      */
+    cldr49_hr,                              /* tailoring    */
+    &hr18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_bg_1800_ai_ci = {
+    456,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_bg_1800_ai_ci", /* name */
+    "",                      /* comment      */
+    "",                      /* tailoring    */
+    &ru18_coll_param,        /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    32,                      /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_bg_1800_as_cs = {
+    457,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_bg_1800_as_cs",                /* name */
+    "",                                     /* comment      */
+    "",                                     /* tailoring    */
+    &ru18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    32,                                     /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_gl_1800_ai_ci = {
+    458,
+    0,
+    0,                       /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS, /* state    */
+    "utf8mb4",               /* csname       */
+    "utf8mb4_gl_1800_ai_ci", /* name */
+    "",                      /* comment      */
+    cldr49_es,               /* tailoring    */
+    nullptr,                 /* coll_param   */
+    ctype_utf8,              /* ctype        */
+    nullptr,                 /* to_lower     */
+    nullptr,                 /* to_upper     */
+    nullptr,                 /* sort_order   */
+    &my_uca_v1800,           /* uca          */
+    nullptr,                 /* tab_to_uni   */
+    nullptr,                 /* tab_from_uni */
+    &my_unicase_unicode1800, /* caseinfo     */
+    nullptr,                 /* state_map    */
+    nullptr,                 /* ident_map    */
+    0,                       /* strxfrm_multiply */
+    1,                       /* caseup_multiply  */
+    1,                       /* casedn_multiply  */
+    1,                       /* mbminlen      */
+    4,                       /* mbmaxlen      */
+    1,                       /* mbmaxlenlen   */
+    9,                       /* min_sort_char */
+    0x10FFFF,                /* max_sort_char */
+    ' ',                     /* pad char      */
+    false,                   /* escape_with_backslash_is_dangerous */
+    1,                       /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_gl_1800_as_cs = {
+    459,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_gl_1800_as_cs",                /* name */
+    "",                                     /* comment      */
+    cldr49_es,                              /* tailoring    */
+    nullptr,                                /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
+    nullptr,                                /* state_map    */
+    nullptr,                                /* ident_map    */
+    0,                                      /* strxfrm_multiply */
+    1,                                      /* caseup_multiply  */
+    1,                                      /* casedn_multiply  */
+    1,                                      /* mbminlen      */
+    4,                                      /* mbmaxlen      */
+    1,                                      /* mbmaxlenlen   */
+    9,                                      /* min_sort_char */
+    0x10FFFF,                               /* max_sort_char */
+    ' ',                                    /* pad char      */
+    false, /* escape_with_backslash_is_dangerous */
+    3,     /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_mn_cyrl_1800_ai_ci = {
+    460,
+    0,
+    0,                            /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS,      /* state    */
+    "utf8mb4",                    /* csname       */
+    "utf8mb4_mn_cyrl_1800_ai_ci", /* name */
+    "",                           /* comment      */
+    "",                           /* tailoring    */
+    &mn18_coll_param,             /* coll_param   */
+    ctype_utf8,                   /* ctype        */
+    nullptr,                      /* to_lower     */
+    nullptr,                      /* to_upper     */
+    nullptr,                      /* sort_order   */
+    &my_uca_v1800,                /* uca          */
+    nullptr,                      /* tab_to_uni   */
+    nullptr,                      /* tab_from_uni */
+    &my_unicase_unicode1800,      /* caseinfo     */
+    nullptr,                      /* state_map    */
+    nullptr,                      /* ident_map    */
+    0,                            /* strxfrm_multiply */
+    1,                            /* caseup_multiply  */
+    1,                            /* casedn_multiply  */
+    1,                            /* mbminlen      */
+    4,                            /* mbmaxlen      */
+    1,                            /* mbmaxlenlen   */
+    32,                           /* min_sort_char */
+    0x10FFFF,                     /* max_sort_char */
+    ' ',                          /* pad char      */
+    false,                        /* escape_with_backslash_is_dangerous */
+    1,                            /* levels_for_compare */
+    &my_charset_utf8mb4_handler,
+    &my_collation_uca_900_handler,
+    NO_PAD};
+
+CHARSET_INFO my_charset_utf8mb4_mn_cyrl_1800_as_cs = {
+    461,
+    0,
+    0,                                      /* number       */
+    MY_CS_UTF8MB4_UCA_FLAGS | MY_CS_CSSORT, /* state    */
+    "utf8mb4",                              /* csname       */
+    "utf8mb4_mn_cyrl_1800_as_cs",           /* name */
+    "",                                     /* comment      */
+    "",                                     /* tailoring    */
+    &mn18_coll_param,                       /* coll_param   */
+    ctype_utf8,                             /* ctype        */
+    nullptr,                                /* to_lower     */
+    nullptr,                                /* to_upper     */
+    nullptr,                                /* sort_order   */
+    &my_uca_v1800,                          /* uca          */
+    nullptr,                                /* tab_to_uni   */
+    nullptr,                                /* tab_from_uni */
+    &my_unicase_unicode1800,                /* caseinfo     */
     nullptr,                                /* state_map    */
     nullptr,                                /* ident_map    */
     0,                                      /* strxfrm_multiply */

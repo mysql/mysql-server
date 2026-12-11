@@ -500,9 +500,9 @@ rm -r $(readlink var) var
 %endif # commercial
 
 %dir %{_libdir}/mysql/private
-%attr(755, root, root) %{_libdir}/mysql/private/libicui18n.so.77.1
-%attr(755, root, root) %{_libdir}/mysql/private/libicustubdata.so.77.1
-%attr(755, root, root) %{_libdir}/mysql/private/libicuuc.so.77.1
+%attr(755, root, root) %{_libdir}/mysql/private/libicui18n.so.79.1
+%attr(755, root, root) %{_libdir}/mysql/private/libicustubdata.so.79.1
+%attr(755, root, root) %{_libdir}/mysql/private/libicuuc.so.79.1
 %attr(755, root, root) %{_libdir}/mysql/private/libprotobuf-lite.so.24.4.0
 %attr(755, root, root) %{_libdir}/mysql/private/libprotobuf.so.24.4.0
 %attr(755, root, root) %{_libdir}/mysql/private/libabsl_base.so
@@ -685,12 +685,12 @@ rm -r $(readlink var) var
 %attr(644, root, root) %{_datadir}/mysql-*/install_rewriter.sql
 %attr(644, root, root) %{_datadir}/mysql-*/uninstall_rewriter.sql
 
-%dir %attr(755, root, root) %{_libdir}/mysql/private/icudt77l
-%{_libdir}/mysql/private/icudt77l/cnvalias.icu
-%{_libdir}/mysql/private/icudt77l/uemoji.icu
-%{_libdir}/mysql/private/icudt77l/ulayout.icu
-%{_libdir}/mysql/private/icudt77l/unames.icu
-%{_libdir}/mysql/private/icudt77l/brkitr
+%dir %attr(755, root, root) %{_libdir}/mysql/private/icudt79l
+%{_libdir}/mysql/private/icudt79l/cnvalias.icu
+%{_libdir}/mysql/private/icudt79l/uemoji.icu
+%{_libdir}/mysql/private/icudt79l/ulayout.icu
+%{_libdir}/mysql/private/icudt79l/unames.icu
+%{_libdir}/mysql/private/icudt79l/brkitr
 
 %if 0%{?commercial}
 %if 0%{?with_meb}

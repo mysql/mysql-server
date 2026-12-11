@@ -36,6 +36,32 @@ using std::min;
 
 namespace strings_utf8_unittest {
 
+TEST(UnicodeCtype, Utf8mb4Classification) {
+  const auto &cs = my_charset_utf8mb4_bin;
+  const struct {
+    const char *bytes;
+    int result;
+    int flags;
+  } cases[] = {
+      {"A", 1, MY_CHAR_U | MY_CHAR_X},
+      {"\xcd\xb8", 2, 0},                    // U+0378 unassigned
+      {"\xf0\x98\xb8\x80", 4, MY_CHAR_L},    // U+18E00 Jurchen
+      {"\xf0\x90\x92\xa0", 4, MY_CHAR_NMR},  // U+104A0 Osmanya zero
+      {"\xef\xbf\xbf", 3, 0},                // U+FFFF
+      {"\xf0\x90\x80\x80", 4, MY_CHAR_L},    // U+10000
+      {"\xf4\x8f\xbf\xbf", 4, 0},            // U+10FFFF
+      {"\xff\x80\x80\x80", MY_CS_ILSEQ, 0},
+      {"\xf0\x98", MY_CS_TOOSMALL4, 0},
+  };
+  for (const auto &test : cases) {
+    const auto *s = reinterpret_cast<const uint8_t *>(test.bytes);
+    int flags = -1;
+    EXPECT_EQ(test.result,
+              cs.cset->ctype(&cs, &flags, s, s + strlen(test.bytes)));
+    EXPECT_EQ(test.flags, flags);
+  }
+}
+
 class StringsUTF8Test : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -683,6 +709,14 @@ static bool uca_wildcmp(const CHARSET_INFO *cs, const char *str,
   return uca_wildcmp(cs, str, pointer_cast<const char *>(pattern));
 }
 #endif
+
+TEST(UCAWildCmpTest, UCA1800WildCmp) {
+  CHARSET_INFO *cs = get_charset_by_name("utf8mb4_1800_ai_ci", MYF(0));
+  ASSERT_NE(nullptr, cs);
+  EXPECT_TRUE(uca_wildcmp(cs, "aB", "_b"));
+  EXPECT_TRUE(uca_wildcmp(cs, "Y", u8"\u00dd"));
+  EXPECT_FALSE(uca_wildcmp(cs, "abc", "a_d"));
+}
 
 TEST(UCAWildCmpTest, UCA900WildCmp) {
   CHARSET_INFO *cs = get_charset_by_name("utf8mb4_0900_ai_ci", MYF(0));
