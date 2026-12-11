@@ -1,0 +1,110 @@
+--echo #
+--echo # Bug#122166: GRANT blocks all logins for seconds to minutes when it
+--echo #             frees many cached privilege maps
+--echo #
+# Acl_cache::flush_cache() frees the privilege maps that no session uses
+# anymore. It used to restart its search from the head of the hash after
+# every map it freed, which took time quadratic in the number of maps while
+# the statement held the ACL cache lock. It now continues each search where
+# the previous one stopped. Check that it still frees every unused map,
+# keeps the maps that sessions still use, and that privileges stay correct
+# afterwards. The time of the flush is not measured.
+
+--source include/count_sessions.inc
+
+CREATE DATABASE acl_flush_db;
+CREATE TABLE acl_flush_db.t (a INT);
+INSERT INTO acl_flush_db.t VALUES (1);
+CREATE TABLE acl_flush_db.bits (b INT);
+INSERT INTO acl_flush_db.bits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11);
+
+--disable_query_log
+--let $i = 0
+while ($i < 12) {
+  eval CREATE ROLE acl_flush_r$i;
+  eval GRANT SELECT ON acl_flush_db.* TO acl_flush_r$i;
+  inc $i;
+}
+--enable_query_log
+CREATE USER acl_flush_user;
+GRANT acl_flush_r0, acl_flush_r1, acl_flush_r2, acl_flush_r3, acl_flush_r4,
+      acl_flush_r5, acl_flush_r6, acl_flush_r7, acl_flush_r8, acl_flush_r9,
+      acl_flush_r10, acl_flush_r11 TO acl_flush_user;
+CREATE USER acl_flush_dummy;
+
+--let $before = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Acl_cache_items_count'`
+
+--echo # Each distinct set of active roles adds one map to the cache.
+--connect (role_con1, localhost, acl_flush_user,,)
+SET ROLE ALL;
+--let $n = 2000
+--let $i = 1
+--disable_query_log
+while ($i <= $n) {
+  --let $roles = `SELECT GROUP_CONCAT(CONCAT('acl_flush_r', b)) FROM acl_flush_db.bits WHERE ($i >> b) & 1`
+  eval SET ROLE $roles;
+  inc $i;
+}
+--enable_query_log
+--echo # A second session keeps one more map in use.
+--connect (role_con2, localhost, acl_flush_user,,)
+SET ROLE acl_flush_r11;
+
+--connection default
+--let $after_fill = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Acl_cache_items_count'`
+--let $assert_text = SET ROLE over $n role sets added at least $n maps
+--let $assert_cond = $after_fill - $before >= $n
+--source include/assert.inc
+
+--echo # The first privilege statement frees none of them.
+GRANT SELECT ON acl_flush_db.t TO acl_flush_dummy;
+--let $after_grant = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Acl_cache_items_count'`
+--let $assert_text = The first privilege statement keeps the maps added here
+--let $assert_cond = $after_grant >= $after_fill - $before
+--source include/assert.inc
+
+--echo # The second one frees every map except the two still in use.
+REVOKE SELECT ON acl_flush_db.t FROM acl_flush_dummy;
+--let $after_revoke = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Acl_cache_items_count'`
+--let $assert_text = The second privilege statement frees every unused map
+--let $assert_cond = $after_revoke <= $before + 2
+--source include/assert.inc
+--let $assert_text = The second privilege statement keeps the maps in use
+--let $assert_cond = $after_revoke >= 2
+--source include/assert.inc
+
+--echo # Both sessions still work and see later privilege changes.
+--connection role_con1
+SELECT CURRENT_ROLE();
+SELECT * FROM acl_flush_db.t;
+--connection role_con2
+SELECT * FROM acl_flush_db.t;
+--connection default
+REVOKE SELECT ON acl_flush_db.* FROM acl_flush_r0, acl_flush_r1, acl_flush_r2,
+       acl_flush_r3, acl_flush_r4, acl_flush_r5, acl_flush_r6, acl_flush_r7,
+       acl_flush_r8, acl_flush_r9, acl_flush_r10;
+--connection role_con1
+--echo # 2000 = 0b11111010000: none of the active roles grants SELECT now.
+--error ER_TABLEACCESS_DENIED_ERROR
+SELECT * FROM acl_flush_db.t;
+--connection role_con2
+SELECT * FROM acl_flush_db.t;
+
+--echo # Once the sessions are gone, the next two privilege statements free
+--echo # their maps too.
+--disconnect role_con1
+--disconnect role_con2
+--connection default
+--source include/wait_until_count_sessions.inc
+GRANT SELECT ON acl_flush_db.t TO acl_flush_dummy;
+REVOKE SELECT ON acl_flush_db.t FROM acl_flush_dummy;
+--let $after_disconnect = `SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Acl_cache_items_count'`
+--let $assert_text = No map is left that no session uses
+--let $assert_cond = $after_disconnect <= $before
+--source include/assert.inc
+
+DROP USER acl_flush_user, acl_flush_dummy;
+DROP ROLE acl_flush_r0, acl_flush_r1, acl_flush_r2, acl_flush_r3, acl_flush_r4,
+     acl_flush_r5, acl_flush_r6, acl_flush_r7, acl_flush_r8, acl_flush_r9,
+     acl_flush_r10, acl_flush_r11;
+DROP DATABASE acl_flush_db;
