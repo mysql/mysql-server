@@ -833,9 +833,9 @@ fi
 %attr(755, root, root) %{_sbindir}/mysqld
 
 %dir %{_libdir}/mysql/private
-%attr(755, root, root) %{_libdir}/mysql/private/libicui18n.so.77.1
-%attr(755, root, root) %{_libdir}/mysql/private/libicustubdata.so.77.1
-%attr(755, root, root) %{_libdir}/mysql/private/libicuuc.so.77.1
+%attr(755, root, root) %{_libdir}/mysql/private/libicui18n.so.79.1
+%attr(755, root, root) %{_libdir}/mysql/private/libicustubdata.so.79.1
+%attr(755, root, root) %{_libdir}/mysql/private/libicuuc.so.79.1
 %attr(755, root, root) %{_libdir}/mysql/private/libprotobuf-lite.so.24.4.0
 %attr(755, root, root) %{_libdir}/mysql/private/libprotobuf.so.24.4.0
 %attr(755, root, root) %{_libdir}/mysql/private/libabsl_base.so
@@ -1059,12 +1059,12 @@ fi
 %files icu-data-files
 %defattr(-, root, root, -)
 %doc %{?license_files_server}
-%dir %attr(755, root, root) %{_libdir}/mysql/private/icudt77l
-%{_libdir}/mysql/private/icudt77l/cnvalias.icu
-%{_libdir}/mysql/private/icudt77l/uemoji.icu
-%{_libdir}/mysql/private/icudt77l/ulayout.icu
-%{_libdir}/mysql/private/icudt77l/unames.icu
-%{_libdir}/mysql/private/icudt77l/brkitr
+%dir %attr(755, root, root) %{_libdir}/mysql/private/icudt79l
+%{_libdir}/mysql/private/icudt79l/cnvalias.icu
+%{_libdir}/mysql/private/icudt79l/uemoji.icu
+%{_libdir}/mysql/private/icudt79l/ulayout.icu
+%{_libdir}/mysql/private/icudt79l/unames.icu
+%{_libdir}/mysql/private/icudt79l/brkitr
 
 %files client
 %doc %{?license_files_server}
@@ -1505,9 +1505,9 @@ fi
 %{_libdir}/mysqlrouter/private/libmysqlrouter_routing_guidelines.so.*
 %{_libdir}/mysqlrouter/private/libmysqlrouter_utils.so.*
 %{_libdir}/mysqlrouter/private/libprotobuf.so.24.4.0
-%{_libdir}/mysqlrouter/private/libicui18n.so.77.1
-%{_libdir}/mysqlrouter/private/libicustubdata.so.77.1
-%{_libdir}/mysqlrouter/private/libicuuc.so.77.1
+%{_libdir}/mysqlrouter/private/libicui18n.so.79.1
+%{_libdir}/mysqlrouter/private/libicustubdata.so.79.1
+%{_libdir}/mysqlrouter/private/libicuuc.so.79.1
 %{_libdir}/mysqlrouter/private/libabsl_*.so
 %if 0%{?mrs_jit_executor_lib:1}
   %{_libdir}/mysqlrouter/private/libjitexecutor*.so

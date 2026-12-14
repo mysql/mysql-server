@@ -1,0 +1,16 @@
+SET NAMES utf8mb4;
+SET @lighthouse=CONVERT(0xF09F9B99 USING utf8mb4);
+SET @sushi=CONVERT(0xF09F8DA3 USING utf8mb4);
+SET @slash=CONVERT(0x5C USING utf8mb4);
+SET @major=CAST(SUBSTRING_INDEX(ICU_VERSION(), '.', 1) AS UNSIGNED);
+SELECT REGEXP_LIKE(@lighthouse, CONCAT(@slash,'p{Cn}')) = (@major < 79)
+AS matches_expected_assignment;
+matches_expected_assignment
+1
+SELECT REGEXP_SUBSTR(CONCAT('a',@sushi), CONCAT(@slash,'p{So}')) = @sushi
+AS found_sushi;
+found_sushi
+1
+SELECT REGEXP_REPLACE(@sushi, CONCAT(@slash,'p{So}'), 'symbol') AS replaced;
+replaced
+symbol

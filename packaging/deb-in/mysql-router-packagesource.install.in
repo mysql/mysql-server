@@ -49,9 +49,9 @@ usr/lib/mysqlrouter/plugin/rest_host_cache.so
 @DEB_INSTALL_MRS_JIT_EXECUTOR_PLUGIN@
 
 # private shared libraries
-usr/lib/mysqlrouter/private/libicui18n.so.77.1
-usr/lib/mysqlrouter/private/libicustubdata.so.77.1
-usr/lib/mysqlrouter/private/libicuuc.so.77.1
+usr/lib/mysqlrouter/private/libicui18n.so.79.1
+usr/lib/mysqlrouter/private/libicustubdata.so.79.1
+usr/lib/mysqlrouter/private/libicuuc.so.79.1
 usr/lib/mysqlrouter/private/libprotobuf.so.24.4.0
 usr/lib/mysqlrouter/private/libabsl_*.so
 usr/lib/mysqlrouter/private/libmysqlrouter_http_client.so.1

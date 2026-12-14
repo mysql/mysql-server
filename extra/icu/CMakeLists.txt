@@ -191,8 +191,8 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/brkiter.cpp
   ${ICU_VERSION_DIR}/source/common/bytesinkutil.cpp
   ${ICU_VERSION_DIR}/source/common/bytestream.cpp
-  ${ICU_VERSION_DIR}/source/common/bytestriebuilder.cpp
   ${ICU_VERSION_DIR}/source/common/bytestrie.cpp
+  ${ICU_VERSION_DIR}/source/common/bytestriebuilder.cpp
   ${ICU_VERSION_DIR}/source/common/bytestrieiterator.cpp
   ${ICU_VERSION_DIR}/source/common/caniter.cpp
   ${ICU_VERSION_DIR}/source/common/characterproperties.cpp
@@ -210,6 +210,7 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/errorcode.cpp
   ${ICU_VERSION_DIR}/source/common/filteredbrk.cpp
   ${ICU_VERSION_DIR}/source/common/filterednormalizer2.cpp
+  ${ICU_VERSION_DIR}/source/common/fixedstring.cpp
   ${ICU_VERSION_DIR}/source/common/icudataver.cpp
   ${ICU_VERSION_DIR}/source/common/icuplug.cpp
   ${ICU_VERSION_DIR}/source/common/loadednormalizer2impl.cpp
@@ -241,8 +242,8 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/propsvec.cpp
   ${ICU_VERSION_DIR}/source/common/punycode.cpp
   ${ICU_VERSION_DIR}/source/common/putil.cpp
-  ${ICU_VERSION_DIR}/source/common/rbbi_cache.cpp
   ${ICU_VERSION_DIR}/source/common/rbbi.cpp
+  ${ICU_VERSION_DIR}/source/common/rbbi_cache.cpp
   ${ICU_VERSION_DIR}/source/common/rbbidata.cpp
   ${ICU_VERSION_DIR}/source/common/rbbinode.cpp
   ${ICU_VERSION_DIR}/source/common/rbbirb.cpp
@@ -250,8 +251,8 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/rbbisetb.cpp
   ${ICU_VERSION_DIR}/source/common/rbbistbl.cpp
   ${ICU_VERSION_DIR}/source/common/rbbitblb.cpp
-  ${ICU_VERSION_DIR}/source/common/resbund_cnv.cpp
   ${ICU_VERSION_DIR}/source/common/resbund.cpp
+  ${ICU_VERSION_DIR}/source/common/resbund_cnv.cpp
   ${ICU_VERSION_DIR}/source/common/resource.cpp
   ${ICU_VERSION_DIR}/source/common/restrace.cpp
   ${ICU_VERSION_DIR}/source/common/ruleiter.cpp
@@ -270,8 +271,8 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/stringtriebuilder.cpp
   ${ICU_VERSION_DIR}/source/common/uarrsort.cpp
   ${ICU_VERSION_DIR}/source/common/ubidi.cpp
-  ${ICU_VERSION_DIR}/source/common/ubidiln.cpp
   ${ICU_VERSION_DIR}/source/common/ubidi_props.cpp
+  ${ICU_VERSION_DIR}/source/common/ubidiln.cpp
   ${ICU_VERSION_DIR}/source/common/ubiditransform.cpp
   ${ICU_VERSION_DIR}/source/common/ubidiwrt.cpp
   ${ICU_VERSION_DIR}/source/common/ubrk.cpp
@@ -280,35 +281,35 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/ucasemap_titlecase_brkiter.cpp
   ${ICU_VERSION_DIR}/source/common/ucat.cpp
   ${ICU_VERSION_DIR}/source/common/uchar.cpp
-  ${ICU_VERSION_DIR}/source/common/ucharstriebuilder.cpp
   ${ICU_VERSION_DIR}/source/common/ucharstrie.cpp
+  ${ICU_VERSION_DIR}/source/common/ucharstriebuilder.cpp
   ${ICU_VERSION_DIR}/source/common/ucharstrieiterator.cpp
   ${ICU_VERSION_DIR}/source/common/uchriter.cpp
   ${ICU_VERSION_DIR}/source/common/ucln_cmn.cpp
   ${ICU_VERSION_DIR}/source/common/ucmndata.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnv.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv2022.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_bld.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvbocu.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_cb.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_cnv.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnv.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_ct.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvdisp.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_err.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_ext.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvhz.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_io.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvisci.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvlat1.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_lmb.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvmbcs.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvscsu.cpp
-  ${ICU_VERSION_DIR}/source/common/ucnvsel.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_set.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_u16.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_u32.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_u7.cpp
   ${ICU_VERSION_DIR}/source/common/ucnv_u8.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvbocu.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvdisp.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvhz.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvisci.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvlat1.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvmbcs.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvscsu.cpp
+  ${ICU_VERSION_DIR}/source/common/ucnvsel.cpp
   ${ICU_VERSION_DIR}/source/common/ucol_swp.cpp
   ${ICU_VERSION_DIR}/source/common/ucptrie.cpp
   ${ICU_VERSION_DIR}/source/common/ucurr.cpp
@@ -336,49 +337,49 @@ SET(ICU_COMMON_SOURCES
   ${ICU_VERSION_DIR}/source/common/unifiedcache.cpp
   ${ICU_VERSION_DIR}/source/common/unifilt.cpp
   ${ICU_VERSION_DIR}/source/common/unifunct.cpp
-  ${ICU_VERSION_DIR}/source/common/uniset_closure.cpp
   ${ICU_VERSION_DIR}/source/common/uniset.cpp
+  ${ICU_VERSION_DIR}/source/common/uniset_closure.cpp
   ${ICU_VERSION_DIR}/source/common/uniset_props.cpp
   ${ICU_VERSION_DIR}/source/common/unisetspan.cpp
+  ${ICU_VERSION_DIR}/source/common/unistr.cpp
   ${ICU_VERSION_DIR}/source/common/unistr_case.cpp
   ${ICU_VERSION_DIR}/source/common/unistr_case_locale.cpp
   ${ICU_VERSION_DIR}/source/common/unistr_cnv.cpp
-  ${ICU_VERSION_DIR}/source/common/unistr.cpp
   ${ICU_VERSION_DIR}/source/common/unistr_props.cpp
   ${ICU_VERSION_DIR}/source/common/unistr_titlecase_brkiter.cpp
-  ${ICU_VERSION_DIR}/source/common/unormcmp.cpp
   ${ICU_VERSION_DIR}/source/common/unorm.cpp
+  ${ICU_VERSION_DIR}/source/common/unormcmp.cpp
   ${ICU_VERSION_DIR}/source/common/uobject.cpp
   ${ICU_VERSION_DIR}/source/common/uprops.cpp
-  ${ICU_VERSION_DIR}/source/common/uresbund.cpp
   ${ICU_VERSION_DIR}/source/common/ures_cnv.cpp
+  ${ICU_VERSION_DIR}/source/common/uresbund.cpp
   ${ICU_VERSION_DIR}/source/common/uresdata.cpp
   ${ICU_VERSION_DIR}/source/common/usc_impl.cpp
   ${ICU_VERSION_DIR}/source/common/uscript.cpp
   ${ICU_VERSION_DIR}/source/common/uscript_props.cpp
   ${ICU_VERSION_DIR}/source/common/uset.cpp
-  ${ICU_VERSION_DIR}/source/common/usetiter.cpp
   ${ICU_VERSION_DIR}/source/common/uset_props.cpp
+  ${ICU_VERSION_DIR}/source/common/usetiter.cpp
   ${ICU_VERSION_DIR}/source/common/ushape.cpp
   ${ICU_VERSION_DIR}/source/common/usprep.cpp
   ${ICU_VERSION_DIR}/source/common/ustack.cpp
+  ${ICU_VERSION_DIR}/source/common/ustr_cnv.cpp
+  ${ICU_VERSION_DIR}/source/common/ustr_titlecase_brkiter.cpp
+  ${ICU_VERSION_DIR}/source/common/ustr_wcs.cpp
   ${ICU_VERSION_DIR}/source/common/ustrcase.cpp
   ${ICU_VERSION_DIR}/source/common/ustrcase_locale.cpp
-  ${ICU_VERSION_DIR}/source/common/ustr_cnv.cpp
   ${ICU_VERSION_DIR}/source/common/ustrenum.cpp
   ${ICU_VERSION_DIR}/source/common/ustrfmt.cpp
   ${ICU_VERSION_DIR}/source/common/ustring.cpp
-  ${ICU_VERSION_DIR}/source/common/ustr_titlecase_brkiter.cpp
   ${ICU_VERSION_DIR}/source/common/ustrtrns.cpp
-  ${ICU_VERSION_DIR}/source/common/ustr_wcs.cpp
   ${ICU_VERSION_DIR}/source/common/utext.cpp
   ${ICU_VERSION_DIR}/source/common/utf_impl.cpp
   ${ICU_VERSION_DIR}/source/common/util.cpp
   ${ICU_VERSION_DIR}/source/common/util_props.cpp
   ${ICU_VERSION_DIR}/source/common/utrace.cpp
-  ${ICU_VERSION_DIR}/source/common/utrie2_builder.cpp
-  ${ICU_VERSION_DIR}/source/common/utrie2.cpp
   ${ICU_VERSION_DIR}/source/common/utrie.cpp
+  ${ICU_VERSION_DIR}/source/common/utrie2.cpp
+  ${ICU_VERSION_DIR}/source/common/utrie2_builder.cpp
   ${ICU_VERSION_DIR}/source/common/utrie_swap.cpp
   ${ICU_VERSION_DIR}/source/common/uts46.cpp
   ${ICU_VERSION_DIR}/source/common/utypes.cpp
@@ -742,10 +743,10 @@ ADD_DEPENDENCIES(icu_all icuuc icui18n icustubdata)
 # ../source/configure --with-data-packaging=files
 # make
 # cd data/out/build
-# tar cvf icudt77l.tar icudt77l/brkitr icudt77l/*.icu
+# tar cvf icudt79l.tar icudt79l/brkitr icudt79l/*.icu
 #
 # Solaris sparc, same thing, but:
-# tar cvf icudt77b.tar icudt77b/brkitr icudt77b/*.icu
+# tar cvf icudt79b.tar icudt79b/brkitr icudt79b/*.icu
 #
 # Copy the tarballs, unpack them, and do 'git add'.
 
