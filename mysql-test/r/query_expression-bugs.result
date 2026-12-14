@@ -1227,3 +1227,67 @@ SELECT * FROM t0 RIGHT JOIN t1 ON t0.c1 > t1.c1;
 c0	c1	c0	c1
 NULL	NULL	NULL	NULL
 DROP TABLE t0, t1;
+#
+# EXISTS/IN over a derived set operation must keep qualifying outer
+# rows when semijoin is enabled. The set operation stays inside the
+# subquery instead of being scanned as a semijoin inner table.
+#
+SET @save_optimizer_switch = @@optimizer_switch;
+SET SESSION optimizer_switch = 'semijoin=on';
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+1
+1
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a INTERSECT SELECT 1) AS d
+);
+1
+1
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 1) AS d
+);
+1
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+1
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 1) AS d
+);
+1
+1
+SET SESSION optimizer_switch = 'semijoin=on,materialization=off';
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+1
+1
+SET SESSION optimizer_switch = 'semijoin=off';
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+1
+1
+SET SESSION optimizer_switch = @save_optimizer_switch;

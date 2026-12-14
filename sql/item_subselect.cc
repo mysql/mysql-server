@@ -1594,6 +1594,43 @@ bool Item_exists_subselect::transformer(THD *, Item **) {
   return false;
 }
 
+/**
+  True when @p qb reads a derived table or view whose query expression uses
+  UNION, EXCEPT, or INTERSECT, including one nested inside another derived
+  table.
+
+  The set operation fills its derived table. Semijoin flattening then scans
+  that table from the outer query. For a small set operation the table is
+  marked materialized while the outer query is optimized, and the semijoin
+  scan runs without executing the set operation, so a qualifying outer row
+  disappears. Keeping the predicate as a subquery runs the set operation in
+  its own query expression.
+*/
+static bool contains_set_operation(const Query_block *qb) {
+  if (qb == nullptr) return false;
+  for (const Table_ref *tl = qb->leaf_tables; tl != nullptr;
+       tl = tl->next_leaf) {
+    if (!tl->is_view_or_derived() || tl->is_recursive_reference()) continue;
+    const Query_expression *unit = tl->derived_query_expression();
+    if (unit->query_term() == nullptr) continue;
+    for (Query_term *qt : unit->query_terms<>()) {
+      switch (qt->term_type()) {
+        case QT_UNION:
+        case QT_EXCEPT:
+        case QT_INTERSECT:
+          return true;
+        default:
+          break;
+      }
+    }
+    if (unit->is_simple()) {
+      const Query_block *nested = unit->first_query_block();
+      if (nested != qb && contains_set_operation(nested)) return true;
+    }
+  }
+  return false;
+}
+
 bool Item_exists_subselect::is_semijoin_candidate(THD *thd) const {
   // Not supported for quantified comparison predicates, only EXISTS and IN
   if (subquery_type() == Item_subselect::ANY_SUBQUERY ||
@@ -1654,6 +1691,8 @@ bool Item_exists_subselect::is_semijoin_candidate(THD *thd) const {
           expressions, are compatible with the transformation.
       14. Antijoins are supported, or it's not an antijoin (it's a semijoin).
       15. OFFSET starts from the first row and LIMIT is not 0.
+      16. No derived table in the subquery is a UNION, EXCEPT, or INTERSECT.
+          See contains_set_operation().
   */
   SecondaryEngineFlags engine_flags = 0;
   if (const handlerton *secondary_engine = SecondaryEngineHandlerton(thd);
@@ -1684,7 +1723,8 @@ bool Item_exists_subselect::is_semijoin_candidate(THD *thd) const {
       is_deterministic &&                                                  // 12
       allow_table_subquery_transform() &&                                  // 13
       !(use_anti_join_transform() && cannot_do_antijoin) &&                // 14
-      inner->limit_offset_preserves_first_row()) {                         // 15
+      inner->limit_offset_preserves_first_row() &&                         // 15
+      !contains_set_operation(inner)) {                                    // 16
     return true;
   }
   return false;
