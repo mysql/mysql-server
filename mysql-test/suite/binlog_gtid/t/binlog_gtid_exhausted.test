@@ -37,9 +37,12 @@ INSERT INTO t1 VALUES (1);
 INSERT INTO t1 VALUES (2);
 
 # BUG26035544 Assert that an error was logged to the server error log.
---let $assert_select = Impossible to generate GTID: the integer component reached the maximum value. Restart the server with a new server_uuid. Hence turning logging off for the whole duration of the MySQL server process. To turn it on again: fix the cause, shutdown the MySQL server and restart it.
+--let $assert_select = Impossible to generate GTID: the integer component reached the maximum value. Restart the server with a new server_uuid.
 --let $assert_count = 1
 --let $assert_text = ER_GNO_EXHAUSTED found in server error log
+--source include/assert_grep.inc
+--let $assert_select = See the preceding binlog write or sync error. Hence turning logging off for the whole duration of the MySQL server process.
+--let $assert_text = Binlog closure found in server error log
 --source include/assert_grep.inc
 
 # Check that transaction is committed

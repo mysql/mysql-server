@@ -1,0 +1,19 @@
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+INSERT INTO t1 VALUES (1);
+include/assert.inc [The server has executed GTIDs before RESET]
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (2);
+RESET BINARY LOGS AND GTIDS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+include/assert.inc [RESET closed the binary log after the sync error]
+include/assert.inc [RESET cleared the executed GTIDs]
+# restart
+DROP TABLE t1;

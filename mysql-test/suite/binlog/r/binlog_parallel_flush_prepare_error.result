@@ -1,0 +1,78 @@
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+call mtr.add_suppression("Attempting backtrace. You can use the following information to find out");
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+# Prepare failure before parallel flush enters async mode.
+FLUSH BINARY LOGS;
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+INSERT INTO t1 VALUES (1);
+SET SESSION debug = '-d,binlog_parallel_flush_prepare_error';
+include/assert.inc [The prepare failure closed the binary log]
+SELECT * FROM t1;
+id
+1
+# restart
+# Prepare failure while an earlier sync is in progress.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (2);
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+SET DEBUG_SYNC = 'before_binlog_closed_due_to_error SIGNAL prepare_failed';
+INSERT INTO t1 VALUES (3);
+SET DEBUG_SYNC = 'now WAIT_FOR prepare_failed';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET SESSION debug = '-d,binlog_parallel_flush_prepare_error';
+include/assert.inc [The prepare failure closed the binary log after draining]
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+# restart
+# Prepare failure waits for an earlier leader to publish its group.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copy_ready WAIT_FOR release_copy';
+INSERT INTO t1 VALUES (4);
+SET DEBUG_SYNC = 'now WAIT_FOR copy_ready';
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+SET DEBUG_SYNC = 'waiting_for_prepared_xids SIGNAL close_waiting';
+INSERT INTO t1 VALUES (5);
+SET DEBUG_SYNC = 'now WAIT_FOR close_waiting';
+SET DEBUG_SYNC = 'now SIGNAL release_copy';
+SET SESSION debug = '-d,binlog_parallel_flush_prepare_error';
+include/assert.inc [The prepare failure closed the binary log after copy]
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+4
+5
+# restart
+# Buffer replacement is rejected when copying fails.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET SESSION debug = '+d,simulate_do_write_cache_failure';
+SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL resize_copy_ready WAIT_FOR release_resize_copy';
+INSERT INTO t1 VALUES (7);
+SET DEBUG_SYNC = 'now WAIT_FOR resize_copy_ready';
+SET GLOBAL binlog_buffer_size = 24 * 1024 * 1024;
+SET DEBUG_SYNC = 'now SIGNAL release_resize_copy';
+ERROR HY000: Cannot resize the binlog buffer after a binlog failure
+SET SESSION debug = '-d,simulate_do_write_cache_failure';
+include/assert.inc [The original buffer is retained after the copy fails]
+include/assert.inc [The copy failure reporter closed the binary log]
+# restart
+# ABORT_SERVER stops the server on a prepare failure.
+SET GLOBAL binlog_error_action = ABORT_SERVER;
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+INSERT INTO t1 VALUES (6);
+SELECT COUNT(*) FROM t1 WHERE id = 6;
+COUNT(*)
+0
+DROP TABLE t1;

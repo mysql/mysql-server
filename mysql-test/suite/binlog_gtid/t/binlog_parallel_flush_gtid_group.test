@@ -1,0 +1,68 @@
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("The integer component of the GTID number is high");
+call mtr.add_suppression("Impossible to generate GTID");
+call mtr.add_suppression("turning logging off for the whole duration");
+--let $saved_error_action = `SELECT @@GLOBAL.binlog_error_action`
+--let $saved_order = `SELECT @@GLOBAL.binlog_order_commits`
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+
+# Exercise mixed groups through both buffered and direct writes. One transaction
+# receives the last available GNO and the other fails to acquire one.
+--let $direct = 0
+while ($direct <= 1)
+{
+  RESET BINARY LOGS AND GTIDS;
+  SET GLOBAL gtid_purged = CONCAT(@@GLOBAL.server_uuid, ':1-9223372036854775805');
+  --connect (leader, localhost, root,,)
+  SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+  if ($direct)
+  {
+    --send_eval INSERT INTO t1 VALUES (3, REPEAT('x', $large))
+  }
+  if (!$direct)
+  {
+    --send INSERT INTO t1 VALUES (1, 'buffered')
+  }
+  --connection default
+  SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+  --connect (follower, localhost, root,,)
+  if ($direct)
+  {
+    --send INSERT INTO t1 VALUES (4, 'follower')
+  }
+  if (!$direct)
+  {
+    --send INSERT INTO t1 VALUES (2, 'follower')
+  }
+  --connection default
+  --let $wait_condition = SELECT COUNT(*) = 2 FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE 'INSERT INTO t1 VALUES (%' AND PROCESSLIST_STATE = 'waiting for handler commit'
+  --source include/wait_condition.inc
+  SET DEBUG_SYNC = 'now SIGNAL go';
+  --connection leader
+  --error ER_GNO_EXHAUSTED
+  --reap
+  --disconnect leader
+  --connection follower
+  --reap
+  --disconnect follower
+  --connection default
+  SELECT id FROM t1 ORDER BY id;
+  --let $assert_text = The binary log is closed after GNO exhaustion
+  --let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+  --source include/assert.inc
+  --source include/restart_mysqld.inc
+  SET GLOBAL binlog_error_action = IGNORE_ERROR;
+  --inc $direct
+}
+
+RESET BINARY LOGS AND GTIDS;
+DROP TABLE t1;
+--replace_result $saved_error_action SAVED_ACTION
+--eval SET GLOBAL binlog_error_action = '$saved_error_action'
+--replace_result $saved_order SAVED_ORDER
+--eval SET GLOBAL binlog_order_commits = $saved_order

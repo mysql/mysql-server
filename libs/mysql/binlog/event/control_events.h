@@ -1192,6 +1192,13 @@ class Gtid_event : public Binary_log_event,
   /// length
   void update_tagged_transaction_length(std::size_t trx_len_without_event_len);
 
+  /// @brief Computes the serialized size of the GTID_TAGGED_LOG_EVENT
+  /// payload from the widths of its fields. Returns the same value as
+  /// Encoder_type::get_size(*this) without walking define_fields(), which
+  /// builds the field tuple and its functors on every call.
+  /// @return Payload size in bytes, without the log event header
+  std::size_t get_tagged_payload_size() const;
+
  protected:
   static const int ENCODED_FLAG_LENGTH = 1;
   static const int ENCODED_SID_LENGTH = 16;  // Uuid::BYTE_LENGTH;

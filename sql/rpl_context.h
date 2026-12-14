@@ -390,6 +390,9 @@ class Binlog_group_commit_ctx {
   /// the max size has not been reached.
   void set_force_rotate() { m_force_rotate = true; }
 
+  /// Return whether this session requested a forced rotation.
+  bool force_rotate() const { return m_force_rotate; }
+
   /// Aggregate the rotate requests over all sessions in queue
   ///
   /// @return The first element states whether any session

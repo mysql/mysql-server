@@ -1,0 +1,164 @@
+call mtr.add_suppression("Could not write the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("Failed to run 'after_flush' hooks");
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("Attempting backtrace. You can use the following information to find out");
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+#
+# 1. IGNORE_ERROR: a write error of the flush thread.
+#
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+INSERT INTO t1 VALUES (1);
+SET GLOBAL debug = '+d,binlog_parallel_flush_write_error';
+INSERT INTO t1 VALUES (2);
+SET GLOBAL debug = '-d,binlog_parallel_flush_write_error';
+INSERT INTO t1 VALUES (3);
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+include/assert.inc [The binary log is closed]
+include/assert_grep.inc [The write error closed the binary log]
+include/assert_grep.inc [The write error reports the flush stage]
+# restart
+# The group written before the injected flush error is retained.
+2
+# 1b. Unsynced groups stop waiting after a later write failure.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL unexpected_after_sync';
+SET DEBUG_SYNC = 'after_wait_for_binlog_synced SIGNAL prior_wait_returned WAIT_FOR release_prior';
+INSERT INTO t1 VALUES (101);
+SET GLOBAL debug = '+d,binlog_parallel_flush_write_error';
+SET DEBUG_SYNC = 'after_wait_for_binlog_synced SIGNAL failed_wait_returned WAIT_FOR release_failed';
+INSERT INTO t1 VALUES (102);
+SET DEBUG_SYNC = 'now WAIT_FOR failed_wait_returned';
+SET DEBUG_SYNC = 'now WAIT_FOR prior_wait_returned';
+SET GLOBAL debug = '-d,binlog_parallel_flush_write_error';
+SET GLOBAL debug = '+d,sync_binlog_thread_print_log';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+include/wait_for_pattern_in_file.inc [binlog synced by Binlog_parallel_flush::sync]
+SET GLOBAL debug = '-d,sync_binlog_thread_print_log';
+SET DEBUG_SYNC = 'now SIGNAL release_prior';
+SET DEBUG_SYNC = 'now SIGNAL release_failed';
+SET DEBUG_SYNC = 'now WAIT_FOR unexpected_after_sync TIMEOUT 0';
+Warnings:
+Warning	1639	debug sync point wait timed out
+# restart
+DELETE FROM t1 WHERE id IN (101, 102);
+#
+# 2. IGNORE_ERROR: a sync error while a drain waits under LOCK_log.
+#
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (4);
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+INSERT INTO t1 VALUES (5);
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+4
+5
+include/assert.inc [The binary log is closed]
+include/assert_grep.inc [The sync error closed the binary log]
+include/assert_grep.inc [The sync error reports the sync stage]
+# restart
+# The group written before the failed sync is kept in the binary log.
+1
+# 2b. A sync failure while rotation drains an already committed group.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (104);
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+include/assert.inc [A sync failure during the rotation drain closes the binary log]
+# restart
+DELETE FROM t1 WHERE id = 104;
+# 2c. A rotation-triggering group commits after a concurrent sync error.
+SET GLOBAL binlog_order_commits = ON;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (105);
+SET SESSION debug = '+d,force_rotate';
+INSERT INTO t1 VALUES (106);
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+include/assert.inc [A sync failure prevents the group from rotating the binary log]
+# restart
+DELETE FROM t1 WHERE id IN (105, 106);
+#
+# 3. IGNORE_ERROR: an after_flush hook error of the flush thread.
+#
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_after_flush_hook_error';
+INSERT INTO t1 VALUES (6);
+SET GLOBAL debug = '-d,binlog_parallel_flush_after_flush_hook_error';
+INSERT INTO t1 VALUES (7);
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+4
+5
+6
+7
+include/assert.inc [The binary log is closed]
+include/assert_grep.inc [The hook error closed the binary log]
+# restart
+# The group flushed before its hook failed is kept in the binary log.
+1
+# 3b. An after-flush hook error skips after_sync for the group.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_after_flush_hook_error';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL flushed_after_sync';
+INSERT INTO t1 VALUES (103);
+SET GLOBAL debug = '-d,binlog_parallel_flush_after_flush_hook_error';
+SET DEBUG_SYNC = 'now WAIT_FOR flushed_after_sync TIMEOUT 0';
+Warnings:
+Warning	1639	debug sync point wait timed out
+# restart
+DELETE FROM t1 WHERE id = 103;
+#
+# 4. ABORT_SERVER: a write error stops the server.
+#
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = ABORT_SERVER;
+SET GLOBAL debug = '+d,binlog_parallel_flush_write_error';
+INSERT INTO t1 VALUES (8);
+ERROR HY000: Lost connection to MySQL server during query
+# The transaction not written is rolled back at restart.
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+4
+5
+6
+7
+DROP TABLE t1;

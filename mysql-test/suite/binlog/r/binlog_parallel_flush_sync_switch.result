@@ -1,0 +1,37 @@
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (100 + 1);
+SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL at WAIT_FOR go';
+INSERT INTO t1 VALUES (1);
+SET DEBUG_SYNC = 'now WAIT_FOR at';
+SET GLOBAL sync_binlog = 0;
+SET DEBUG_SYNC = 'now SIGNAL go';
+include/assert.inc [Case 1: the commit does not wait for the fallback timeout]
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (100 + 2);
+SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL at WAIT_FOR go';
+INSERT INTO t1 VALUES (2);
+SET DEBUG_SYNC = 'now WAIT_FOR at';
+SET GLOBAL sync_binlog = 1000;
+SET DEBUG_SYNC = 'now SIGNAL go';
+include/assert.inc [Case 2: the commit does not wait for the fallback timeout]
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (100 + 3);
+SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL at WAIT_FOR go';
+SET DEBUG_SYNC = 'before_wait_for_binlog_synced SIGNAL at2 WAIT_FOR go2';
+INSERT INTO t1 VALUES (3);
+SET DEBUG_SYNC = 'now WAIT_FOR at';
+SET GLOBAL sync_binlog = 0;
+SET DEBUG_SYNC = 'now SIGNAL go';
+SET DEBUG_SYNC = 'now WAIT_FOR at2';
+SET DEBUG_SYNC = 'now SIGNAL go2';
+include/assert.inc [Case 3: the commit does not wait for the fallback timeout]
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL sync_binlog_interval = 1000000;
+SET GLOBAL binlog_order_commits = 1;
+SET GLOBAL replica_preserve_commit_order = 1;

@@ -1,0 +1,124 @@
+SET @saved_debug = @@GLOBAL.debug;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = ON;
+# 1. The later group waits for the earlier one.
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+INSERT INTO t1 VALUES (1, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL later_after_sync';
+INSERT INTO t1 VALUES (2, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR later_after_sync';
+include/assert.inc [The later group is not visible before the earlier one]
+SET DEBUG_SYNC = 'now SIGNAL go';
+include/assert.inc [Both groups are committed]
+# 2. binlog_order_commits=OFF: no wait.
+SET GLOBAL binlog_order_commits = OFF;
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+INSERT INTO t1 VALUES (3, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+INSERT INTO t1 VALUES (4, 'a');
+include/assert.inc [The later group is visible first]
+SET DEBUG_SYNC = 'now SIGNAL go';
+# 3. A new ordered epoch starts past an unordered group in flight.
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+INSERT INTO t1 VALUES (5, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+SET GLOBAL binlog_order_commits = ON;
+INSERT INTO t1 VALUES (6, 'a');
+include/assert.inc [The new ordered epoch does not wait for the unordered group]
+SET DEBUG_SYNC = 'now SIGNAL go';
+include/assert.inc [The unordered group is committed too]
+# 4. A group larger than the buffer after an ordered group.
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+INSERT INTO t1 VALUES (7, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+INSERT INTO t1 VALUES (8, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+include/assert.inc [The large group waits for the ordered group]
+SET DEBUG_SYNC = 'now SIGNAL go';
+# 5. An ordered group after a group larger than the buffer.
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+INSERT INTO t1 VALUES (9, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+INSERT INTO t1 VALUES (10, 'a');
+include/assert.inc [The ordered group waits for the large group]
+SET DEBUG_SYNC = 'now SIGNAL go';
+# 6. A later group can commit while the predecessor is in after-commit.
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_commit SIGNAL before_after_commit WAIT_FOR release_after_commit';
+INSERT INTO t1 VALUES (11, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR before_after_commit';
+INSERT INTO t1 VALUES (12, 'a');
+include/assert.inc [The next group commits while the earlier after-commit waits]
+SET DEBUG_SYNC = 'now SIGNAL release_after_commit';
+# 7. A new ordered epoch does not wait for an older after-commit.
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_commit SIGNAL old_epoch WAIT_FOR release_old_epoch';
+INSERT INTO t1 VALUES (13, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR old_epoch';
+SET GLOBAL binlog_order_commits = OFF;
+INSERT INTO t1 VALUES (14, 'a');
+SET GLOBAL binlog_order_commits = ON;
+INSERT INTO t1 VALUES (15, 'a');
+include/assert.inc [The new epoch commits while the old after-commit is held]
+SET DEBUG_SYNC = 'now SIGNAL release_old_epoch';
+# 8. Old and new ordered epochs use the commit and after-commit stages.
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_commit SIGNAL old_epoch_pending WAIT_FOR old_epoch_finish';
+INSERT INTO t1 VALUES (19, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR old_epoch_pending';
+INSERT INTO t1 VALUES (20, 'a');
+SET GLOBAL binlog_order_commits = OFF;
+INSERT INTO t1 VALUES (21, 'a');
+SET GLOBAL binlog_order_commits = ON;
+INSERT INTO t1 VALUES (22, 'a');
+include/assert.inc [Old and new epochs commit before the earlier after-commit ends]
+SET DEBUG_SYNC = 'now SIGNAL old_epoch_finish';
+# 9. A late old group cannot move the new epoch's enrollment backward.
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL old_group_waiting WAIT_FOR release_old_group';
+INSERT INTO t1 VALUES (23, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR old_group_waiting';
+SET GLOBAL binlog_order_commits = OFF;
+INSERT INTO t1 VALUES (24, 'a');
+SET GLOBAL binlog_order_commits = ON;
+INSERT INTO t1 VALUES (25, 'a');
+SET DEBUG_SYNC = 'now SIGNAL release_old_group';
+INSERT INTO t1 VALUES (26, 'a');
+# 10. The next group can enroll before the first group commits.
+SET DEBUG_SYNC = 'binlog_parallel_flush_after_commit_stage_enroll SIGNAL first_enrolled WAIT_FOR release_first';
+INSERT INTO t1 VALUES (27, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR first_enrolled';
+SET DEBUG_SYNC = 'binlog_parallel_flush_after_commit_stage_enroll SIGNAL second_enrolled';
+INSERT INTO t1 VALUES (28, 'a');
+SET DEBUG_SYNC = 'now WAIT_FOR second_enrolled';
+include/assert.inc [Both groups are enrolled before either commits]
+SET DEBUG_SYNC = 'now SIGNAL release_first';
+SELECT id, LENGTH(b) FROM t1 ORDER BY id;
+id	LENGTH(b)
+1	1
+2	1
+3	1
+4	1
+5	1
+6	1
+7	1
+8	2097152
+9	2097152
+10	1
+11	1
+12	1
+13	1
+14	1
+15	1
+19	1
+20	1
+21	1
+22	1
+23	1
+24	1
+25	1
+26	1
+27	1
+28	1
+SET GLOBAL debug = @saved_debug;
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1;
+SET GLOBAL binlog_order_commits = 1;
+SET GLOBAL replica_preserve_commit_order = 1;

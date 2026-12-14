@@ -47,9 +47,10 @@ INSERT INTO aliases(name) VALUES
 ('slave_parallel_workers'), ('slave_pending_jobs_size_max'),
 ('pseudo_slave_mode'), ('skip_slave_start');
 
-include/assert.inc [Expect 111 variables in the table.]
+include/assert.inc [Expect 113 variables in the table.]
 
 # Test SET PERSIST_ONLY
+SET PERSIST_ONLY binlog_buffer_size = @@GLOBAL.binlog_buffer_size;
 SET PERSIST_ONLY binlog_cache_size = @@GLOBAL.binlog_cache_size;
 SET PERSIST_ONLY binlog_checksum = @@GLOBAL.binlog_checksum;
 SET PERSIST_ONLY binlog_direct_non_transactional_updates = @@GLOBAL.binlog_direct_non_transactional_updates;
@@ -62,7 +63,13 @@ Warnings:
 Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
 Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
 SET PERSIST_ONLY binlog_group_commit_sync_delay = @@GLOBAL.binlog_group_commit_sync_delay;
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
 SET PERSIST_ONLY binlog_group_commit_sync_no_delay_count = @@GLOBAL.binlog_group_commit_sync_no_delay_count;
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_no_delay_count' is deprecated and will be removed in a future release.
+Warning	1287	'@@binlog_group_commit_sync_no_delay_count' is deprecated and will be removed in a future release.
 SET PERSIST_ONLY binlog_gtid_simple_recovery = @@GLOBAL.binlog_gtid_simple_recovery;
 SET PERSIST_ONLY binlog_max_flush_queue_time = @@GLOBAL.binlog_max_flush_queue_time;
 Warnings:
@@ -247,6 +254,7 @@ Warnings:
 Warning	1287	'@@sql_slave_skip_counter' is deprecated and will be removed in a future release. Please use sql_replica_skip_counter instead.
 Warning	1287	'@@sql_slave_skip_counter' is deprecated and will be removed in a future release. Please use sql_replica_skip_counter instead.
 SET PERSIST_ONLY sync_binlog = @@GLOBAL.sync_binlog;
+SET PERSIST_ONLY sync_binlog_interval = @@GLOBAL.sync_binlog_interval;
 SET PERSIST_ONLY sync_master_info = @@GLOBAL.sync_master_info;
 Warnings:
 Warning	1287	'@@sync_master_info' is deprecated and will be removed in a future release. Please use sync_source_info instead.
@@ -258,20 +266,21 @@ Warning	1287	'@@sync_relay_log_info' is deprecated and will be removed in a futu
 Warning	1287	'@@sync_relay_log_info' is deprecated and will be removed in a future release.
 SET PERSIST_ONLY sync_source_info = @@GLOBAL.sync_source_info;
 
-include/assert.inc [Expect 100 persisted variables in persisted_variables table.]
+include/assert.inc [Expect 102 persisted variables in persisted_variables table.]
 
 ############################################################
 # 2. Restart server, it must preserve the persisted variable
 #    settings. Verify persisted configuration.
 # restart
 
-include/assert.inc [Expect 100 persisted variables in persisted_variables table.]
-include/assert.inc [Expect 100 persisted variables shown as PERSISTED in variables_info table.]
-include/assert.inc [Expect 100 persisted variables with matching persisted and global values.]
+include/assert.inc [Expect 102 persisted variables in persisted_variables table.]
+include/assert.inc [Expect 102 persisted variables shown as PERSISTED in variables_info table.]
+include/assert.inc [Expect 102 persisted variables with matching persisted and global values.]
 
 ############################################################
 # 3. Test RESET PERSIST. Verify persisted variable settings
 #    are removed.
+RESET PERSIST binlog_buffer_size;
 RESET PERSIST binlog_cache_size;
 RESET PERSIST binlog_checksum;
 RESET PERSIST binlog_direct_non_transactional_updates;
@@ -367,6 +376,7 @@ RESET PERSIST skip_replica_start;
 RESET PERSIST source_verify_checksum;
 RESET PERSIST sql_replica_skip_counter;
 RESET PERSIST sync_binlog;
+RESET PERSIST sync_binlog_interval;
 RESET PERSIST sync_relay_log;
 RESET PERSIST sync_relay_log_info;
 RESET PERSIST sync_source_info;

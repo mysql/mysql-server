@@ -35,11 +35,6 @@ class Binlog_tc_log : public Binlog_tc_log_processing {
 
   [[nodiscard]] virtual int prepare(MYSQL_BIN_LOG *binlog, THD *thd,
                                     bool all) override;
-  [[nodiscard]] virtual THD *fetch_and_process_flush_stage_queue(
-      bool check_and_skip_flush_logs) override;
-  [[nodiscard]] virtual int process_flush_stage_queue(
-      MYSQL_BIN_LOG *binlog, my_off_t *total_bytes_var,
-      THD **out_queue_var) override;
   [[nodiscard]] virtual bool rollback_in_engines(THD *thd, bool all) override;
   virtual void finish_transaction_in_engines(THD *thd, bool all,
                                              bool run_after_commit) override;

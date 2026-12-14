@@ -1,0 +1,38 @@
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (a INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (a INT PRIMARY KEY) ENGINE = MyISAM;
+DELETE FROM t1;
+DELETE FROM t2;
+INSERT INTO t1 VALUES (1);
+Warnings:
+Warning	6414	Combining the storage engines InnoDB and MyISAM is deprecated, but the statement or transaction updates both the InnoDB table test.t1 and the MyISAM table test.t2.
+INSERT INTO t2 VALUES (1);
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL parallel';
+RESET BINARY LOGS AND GTIDS;
+UPDATE t1, t2 SET t1.a = t1.a + 1, t2.a = t2.a + 1;
+Warnings:
+Warning	6414	Combining the storage engines MyISAM and InnoDB is deprecated, but the statement or transaction updates both the MyISAM table test.t2 and the InnoDB table test.t1.
+SET DEBUG_SYNC = 'now WAIT_FOR parallel';
+INSERT INTO t2 VALUES (10);
+BEGIN;
+INSERT INTO t1 VALUES (20);
+INSERT INTO t2 VALUES (20);
+Warnings:
+Warning	6414	Combining the storage engines MyISAM and InnoDB is deprecated, but the statement or transaction updates both the MyISAM table test.t2 and the InnoDB table test.t1.
+COMMIT;
+SET DEBUG_SYNC = 'RESET';
+FLUSH BINARY LOGS;
+# The transactions and their timestamps, as the regular flush stage
+# wrote them.
+last_committed=0	sequence_number=1
+### UPDATE `test`.`t2`
+last_committed=1	sequence_number=2
+### UPDATE `test`.`t1`
+last_committed=1	sequence_number=3
+### INSERT INTO `test`.`t2`
+last_committed=1	sequence_number=4
+### INSERT INTO `test`.`t2`
+last_committed=4	sequence_number=5
+### INSERT INTO `test`.`t1`
+DROP TABLE t1, t2;
+SET GLOBAL binlog_order_commits = SAVED;

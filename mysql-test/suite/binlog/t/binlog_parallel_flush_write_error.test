@@ -1,0 +1,283 @@
+# ==== Purpose ====
+#
+# A failed write or sync of the binary log by binlog_parallel_flush follows
+# binlog_error_action, as the regular flush and sync stages do:
+# - IGNORE_ERROR: the transactions commit, the binary log is closed, and
+#   nothing waits for a write that never comes,
+#   also a drain that holds LOCK_log while the sync fails;
+# - ABORT_SERVER: the server stops, and the transaction that was not written
+#   is rolled back at restart.
+#
+# ==== Implementation ====
+#
+# 1. IGNORE_ERROR, the flush thread fails to write a group.
+# 2. IGNORE_ERROR, the sync thread fails while a leader waits for the sync
+#    and FLUSH BINARY LOGS waits under LOCK_log to drain the queue.
+# 3. IGNORE_ERROR, after_flush fails after the flush thread writes a group.
+# 4. ABORT_SERVER, the flush thread fails to write a group.
+# 5. A later write failure releases groups waiting for an in-flight sync.
+# 6. A group skips after_sync when its after-flush hook fails.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("Could not write the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("Failed to run 'after_flush' hooks");
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("Attempting backtrace. You can use the following information to find out");
+
+--let $datadir = `SELECT @@datadir`
+--let $error_log = $MYSQLTEST_VARDIR/log/mysqld.1.err
+# Count only the messages of this test.
+--let $assert_only_after = CURRENT_TEST: binlog.binlog_parallel_flush_write_error
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+
+--echo #
+--echo # 1. IGNORE_ERROR: a write error of the flush thread.
+--echo #
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+INSERT INTO t1 VALUES (1);
+SET GLOBAL debug = '+d,binlog_parallel_flush_write_error';
+# The injected error happens after write(), before the flush completes.
+INSERT INTO t1 VALUES (2);
+SET GLOBAL debug = '-d,binlog_parallel_flush_write_error';
+# Subsequent commits bypass binlog writes while the flush thread handles closure.
+INSERT INTO t1 VALUES (3);
+SELECT * FROM t1 ORDER BY id;
+
+--let $assert_text = The binary log is closed
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+
+--let $assert_file = $error_log
+--let $assert_select = Could not write the binary log file
+--let $assert_count = 1
+--let $assert_text = The write error closed the binary log
+--source include/assert_grep.inc
+--let $assert_select = An error occurred during flush stage of the commit
+--let $assert_text = The write error reports the flush stage
+--source include/assert_grep.inc
+
+--source include/restart_mysqld.inc
+--echo # The group written before the injected flush error is retained.
+--exec $MYSQL_BINLOG $datadir/$binlog_file > /dev/null
+--exec $MYSQL_BINLOG -v $datadir/$binlog_file | grep -c "### INSERT INTO"
+
+--echo # 1b. Unsynced groups stop waiting after a later write failure.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connect (prior_group, localhost, root,,)
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL unexpected_after_sync';
+SET DEBUG_SYNC = 'after_wait_for_binlog_synced SIGNAL prior_wait_returned WAIT_FOR release_prior';
+--send INSERT INTO t1 VALUES (101)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'INSERT INTO t1 VALUES (101)' AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL debug = '+d,binlog_parallel_flush_write_error';
+--connect (failed_group, localhost, root,,)
+SET DEBUG_SYNC = 'after_wait_for_binlog_synced SIGNAL failed_wait_returned WAIT_FOR release_failed';
+--send INSERT INTO t1 VALUES (102)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR failed_wait_returned';
+SET DEBUG_SYNC = 'now WAIT_FOR prior_wait_returned';
+SET GLOBAL debug = '-d,binlog_parallel_flush_write_error';
+SET GLOBAL debug = '+d,sync_binlog_thread_print_log';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+# Let the in-flight sync succeed before either leader continues.
+--let $grep_file = $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let $grep_pattern = binlog synced by Binlog_parallel_flush::sync
+--let $wait_timeout = 30
+--source include/wait_for_pattern_in_file.inc
+SET GLOBAL debug = '-d,sync_binlog_thread_print_log';
+SET DEBUG_SYNC = 'now SIGNAL release_prior';
+SET DEBUG_SYNC = 'now SIGNAL release_failed';
+--connection prior_group
+--reap
+--disconnect prior_group
+--connection failed_group
+--reap
+--disconnect failed_group
+--connection default
+# Neither group runs after_sync, even though the in-flight sync succeeded.
+SET DEBUG_SYNC = 'now WAIT_FOR unexpected_after_sync TIMEOUT 0';
+--source include/restart_mysqld.inc
+DELETE FROM t1 WHERE id IN (101, 102);
+
+--echo #
+--echo # 2. IGNORE_ERROR: a sync error while a drain waits under LOCK_log.
+--echo #
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+
+--connect (con1, localhost, root,,)
+--send INSERT INTO t1 VALUES (4)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+
+--connect (con2, localhost, root,,)
+--send FLUSH BINARY LOGS
+--connection default
+# It holds LOCK_log and waits for con1's group to commit before it drains.
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'FLUSH BINARY LOGS'
+--source include/wait_condition.inc
+
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+
+--connection con1
+--reap
+--disconnect con1
+--connection con2
+--reap
+--disconnect con2
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+INSERT INTO t1 VALUES (5);
+SELECT * FROM t1 ORDER BY id;
+
+--let $assert_text = The binary log is closed
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+
+--let $assert_file = $error_log
+--let $assert_select = Could not sync the binary log file
+--let $assert_count = 1
+--let $assert_text = The sync error closed the binary log
+--source include/assert_grep.inc
+--let $assert_select = An error occurred during sync stage of the commit
+--let $assert_text = The sync error reports the sync stage
+--source include/assert_grep.inc
+
+--source include/restart_mysqld.inc
+--echo # The group written before the failed sync is kept in the binary log.
+--exec $MYSQL_BINLOG $datadir/$binlog_file > /dev/null
+--exec $MYSQL_BINLOG -v $datadir/$binlog_file | grep -c "### INSERT INTO"
+
+--echo # 2b. A sync failure while rotation drains an already committed group.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (104);
+--connect (draining_group, localhost, root,,)
+--send FLUSH BINARY LOGS
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'FLUSH BINARY LOGS' AND PROCESSLIST_STATE = 'Waiting for binlog write queue empty'
+--source include/wait_condition.inc
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection draining_group
+--reap
+--disconnect draining_group
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+--let $assert_text = A sync failure during the rotation drain closes the binary log
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+--source include/restart_mysqld.inc
+DELETE FROM t1 WHERE id = 104;
+
+--echo # 2c. A rotation-triggering group commits after a concurrent sync error.
+SET GLOBAL binlog_order_commits = ON;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connect (earlier_group, localhost, root,,)
+--send INSERT INTO t1 VALUES (105)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'INSERT INTO t1 VALUES (105)' AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+--connect (rotating_group, localhost, root,,)
+SET SESSION debug = '+d,force_rotate';
+--send INSERT INTO t1 VALUES (106)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'INSERT INTO t1 VALUES (106)' AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection earlier_group
+--reap
+--disconnect earlier_group
+--connection rotating_group
+--reap
+--disconnect rotating_group
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+--let $assert_text = A sync failure prevents the group from rotating the binary log
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+--source include/restart_mysqld.inc
+DELETE FROM t1 WHERE id IN (105, 106);
+
+--echo #
+--echo # 3. IGNORE_ERROR: an after_flush hook error of the flush thread.
+--echo #
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+SET GLOBAL debug = '+d,binlog_parallel_flush_after_flush_hook_error';
+INSERT INTO t1 VALUES (6);
+SET GLOBAL debug = '-d,binlog_parallel_flush_after_flush_hook_error';
+INSERT INTO t1 VALUES (7);
+SELECT * FROM t1 ORDER BY id;
+
+--let $assert_text = The binary log is closed
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+
+--let $assert_file = $error_log
+--let $assert_select = Failed to run 'after_flush' hooks
+--let $assert_count = 1
+--let $assert_text = The hook error closed the binary log
+--source include/assert_grep.inc
+
+--source include/restart_mysqld.inc
+--echo # The group flushed before its hook failed is kept in the binary log.
+--exec $MYSQL_BINLOG -v $datadir/$binlog_file | grep -c "### INSERT INTO"
+
+--echo # 3b. An after-flush hook error skips after_sync for the group.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_after_flush_hook_error';
+--connect (flushed_group, localhost, root,,)
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL flushed_after_sync';
+INSERT INTO t1 VALUES (103);
+--disconnect flushed_group
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_after_flush_hook_error';
+# TIMEOUT 0 produces a warning only when after_sync was not reached.
+SET DEBUG_SYNC = 'now WAIT_FOR flushed_after_sync TIMEOUT 0';
+--source include/restart_mysqld.inc
+DELETE FROM t1 WHERE id = 103;
+
+--echo #
+--echo # 4. ABORT_SERVER: a write error stops the server.
+--echo #
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = ABORT_SERVER;
+--exec echo "wait" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
+SET GLOBAL debug = '+d,binlog_parallel_flush_write_error';
+--error CR_SERVER_LOST
+INSERT INTO t1 VALUES (8);
+--source include/wait_until_disconnected.inc
+--exec echo "restart" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
+--source include/wait_until_connected_again.inc
+--echo # The transaction not written is rolled back at restart.
+SELECT * FROM t1 ORDER BY id;
+
+DROP TABLE t1;

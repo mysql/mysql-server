@@ -1,0 +1,112 @@
+# ==== Purpose ====
+#
+# With replica_preserve_commit_order=ON and binlog parallel flush the
+# replica writes its binary log in the source's commit order, also when an
+# earlier transaction commits through the regular path and a later one
+# through parallel flush.
+#
+# ==== Implementation ====
+#
+# 1. T1 is too large for parallel flush on the replica. Its applier gives the
+#    turn to the next applier when it enters the flush queue, and is held
+#    there before its group takes LOCK_log.
+# 2. T2, independent of T1, is applied meanwhile and chooses parallel flush.
+#    It must not be written to the binary log before T1.
+# 3. Many small independent transactions are applied with parallel flush and
+#    the replica's binary log keeps the source's order.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+--let $rpl_skip_start_slave = 1
+--source include/rpl/init_source_replica.inc
+
+--source include/rpl/connection_replica.inc
+SET @save_replica_parallel_workers = @@GLOBAL.replica_parallel_workers;
+SET @save_replica_preserve_commit_order = @@GLOBAL.replica_preserve_commit_order;
+SET @save_binlog_order_commits = @@GLOBAL.binlog_order_commits;
+SET GLOBAL replica_parallel_workers = 4;
+SET GLOBAL replica_preserve_commit_order = ON;
+SET GLOBAL binlog_order_commits = OFF;
+--source include/rpl/start_replica.inc
+
+--source include/rpl/connection_source.inc
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+CREATE TABLE t2 (id INT PRIMARY KEY) ENGINE = InnoDB;
+--source include/rpl/sync_to_replica.inc
+
+--echo # 1. T1 takes the regular path and is held after giving the turn.
+--let $debug_point = syncpoint_after_binlog_leader_wait_100
+--source include/add_debug_point.inc
+
+--source include/rpl/connection_source.inc
+# T1 and T2 can be applied in parallel.
+--let $debug_point = set_commit_parent_100
+--source include/add_debug_point.inc
+SET TIMESTAMP = 100;
+# Larger than half of binlog_buffer_size, so it is not committed in parallel.
+INSERT INTO t1 VALUES (1, REPEAT('x', 11 * 1048576));
+SET TIMESTAMP = 101;
+INSERT INTO t2 VALUES (1);
+SET TIMESTAMP = DEFAULT;
+--let $debug_point = set_commit_parent_100
+--source include/remove_debug_point.inc
+
+--source include/rpl/connection_replica.inc
+SET DEBUG_SYNC = 'now WAIT_FOR reached_after_binlog_leader_wait_100';
+--echo # 2. T2 is applied meanwhile.
+# Give T2 time to reach the commit; it must wait behind T1.
+--sleep 1
+--let $debug_point = syncpoint_after_binlog_leader_wait_100
+--source include/remove_debug_point.inc
+SET DEBUG_SYNC = 'now SIGNAL continue_after_binlog_leader_wait_100';
+
+--source include/rpl/connection_source.inc
+--echo # 3. Independent small transactions.
+--let $debug_point = set_commit_parent_100
+--source include/add_debug_point.inc
+--let $i = 2
+--disable_query_log
+while ($i <= 200)
+{
+  --eval INSERT INTO t2 VALUES ($i)
+  --inc $i
+}
+--enable_query_log
+--let $debug_point = set_commit_parent_100
+--source include/remove_debug_point.inc
+--source include/rpl/sync_to_replica.inc
+
+--echo # The replica's binary log has the source's order.
+--source include/rpl/connection_source.inc
+--let $source_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+FLUSH BINARY LOGS;
+--source include/rpl/connection_replica.inc
+--let $replica_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+FLUSH BINARY LOGS;
+--let $source_datadir = `SELECT @@datadir`
+--source include/rpl/connection_source.inc
+--let $source_datadir = `SELECT @@datadir`
+--source include/rpl/connection_replica.inc
+--let $replica_datadir = `SELECT @@datadir`
+--let $source_order = $MYSQLTEST_VARDIR/tmp/source_order.txt
+--let $replica_order = $MYSQLTEST_VARDIR/tmp/replica_order.txt
+--exec $MYSQL_BINLOG -v $source_datadir/$source_file | grep -E "^### INSERT INTO|^### +@1=" | grep -A1 "INSERT INTO" | grep -E "@1=" > $source_order
+--exec $MYSQL_BINLOG -v $replica_datadir/$replica_file | grep -E "^### INSERT INTO|^### +@1=" | grep -A1 "INSERT INTO" | grep -E "@1=" > $replica_order
+--exec $MYSQL_BINLOG -v $source_datadir/$source_file | grep -E "^### INSERT INTO" | sed 's/.*INSERT INTO //' > $source_order.tables
+--exec $MYSQL_BINLOG -v $replica_datadir/$replica_file | grep -E "^### INSERT INTO" | sed 's/.*INSERT INTO //' > $replica_order.tables
+--diff_files $source_order $replica_order
+--diff_files $source_order.tables $replica_order.tables
+--exec head -2 $replica_order.tables
+--remove_files_wildcard $MYSQLTEST_VARDIR/tmp *_order.txt*
+
+--source include/rpl/connection_source.inc
+DROP TABLE t1, t2;
+--source include/rpl/sync_to_replica.inc
+--source include/rpl/stop_replica.inc
+SET GLOBAL replica_parallel_workers = @save_replica_parallel_workers;
+SET GLOBAL replica_preserve_commit_order = @save_replica_preserve_commit_order;
+SET GLOBAL binlog_order_commits = @save_binlog_order_commits;
+SET DEBUG_SYNC = 'RESET';
+--source include/rpl/start_replica.inc
+--source include/rpl/deinit.inc

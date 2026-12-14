@@ -10,12 +10,13 @@ Note	####	Storing MySQL user name or password information in the connection meta
 [connection master]
 SET @save_sync_binlog = @@GLOBAL.sync_binlog;
 SET GLOBAL sync_binlog = 1;
-SET DEBUG_SYNC = 'before_sync_binlog_file WAIT_FOR continue';
+SET @saved_debug = @@GLOBAL.debug;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
 CREATE TABLE t1(c1 INT);
 [connection slave]
 include/assert.inc ["CREATE TABLE t1 is not be replicated"]
 [connection default]
-SET DEBUG_SYNC = "now SIGNAL continue";
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
 [connection master]
 include/rpl/sync_to_replica.inc
 [connection master]
@@ -24,10 +25,10 @@ include/rpl/sync_to_replica.inc
 #         disk when sync_binlog is 1.
 #
 SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
 DROP TABLE t1;
 include/rpl/sync_to_replica.inc
-SET DEBUG_SYNC = "now SIGNAL continue";
 [connection master]
-SET DEBUG_SYNC = 'RESET';
+SET GLOBAL debug = @saved_debug;
 SET GLOBAL sync_binlog = @save_sync_binlog;
 include/rpl/deinit.inc

@@ -1,0 +1,178 @@
+# ==== Purpose ====
+#
+# With binlog parallel flush the dump thread must not send events that are
+# not yet synced when sync_binlog=1. With other sync_binlog values it may send
+# them once they are flushed.
+#
+# ==== Implementation ====
+#
+# 1. Hold the binlog sync thread before its fsync.
+# 2. With sync_binlog=1, commit a transaction. Once it is written to the
+#    binlog file, verify the replica has not received it.
+# 3. Release the sync thread and verify the replica receives it.
+# 4. With sync_binlog=1000 and the sync thread held, a transaction commits
+#    and the replica receives it.
+# 5. Change sync_binlog in both directions with groups waiting for flush or
+#    sync, and verify when each batch becomes visible.
+
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+--source include/rpl/init_source_replica.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_sync_binlog = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+# Parallel flush is not used while commit order is preserved.
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (1);
+--source include/rpl/sync_to_replica.inc
+
+--echo #
+--echo # 1. sync_binlog=1: the replica receives the events only after the sync.
+--echo #
+--source include/rpl/connection_source.inc
+--let $pos_before = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+
+--source include/rpl/connection_source1.inc
+--send INSERT INTO t1 VALUES (2)
+
+--source include/rpl/connection_source.inc
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+# Wait until the flush thread has written the transaction.
+--let $pos_after = $pos_before
+--let $tries = 300
+while ($pos_after == $pos_before)
+{
+  --sleep 0.1
+  --let $pos_after = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+  --dec $tries
+  if (!$tries)
+  {
+    --die The transaction was not written to the binary log
+  }
+}
+# Give the dump thread time to send whatever it is allowed to send.
+--sleep 1
+
+--source include/rpl/connection_replica.inc
+--let $read_pos = query_get_value(SHOW REPLICA STATUS, Read_Source_Log_Pos, 1)
+--let $assert_text = The replica has not received the events that are not synced
+--let $assert_cond = $read_pos <= $pos_before
+--source include/assert.inc
+
+--source include/rpl/connection_source.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--source include/rpl/connection_source1.inc
+--reap
+--source include/rpl/connection_source.inc
+--source include/rpl/sync_to_replica.inc
+--let $assert_text = The replica has applied the transaction after the sync
+--let $assert_cond = [SELECT COUNT(*) FROM t1 WHERE id = 2] = 1
+--source include/assert.inc
+
+--echo #
+--echo # 2. sync_binlog=1000: the replica receives the events after the flush.
+--echo #
+--source include/rpl/connection_source.inc
+SET GLOBAL sync_binlog = 1000;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (3);
+--source include/rpl/sync_to_replica.inc
+--let $assert_text = The replica has applied the transaction while the sync thread is held
+--let $assert_cond = [SELECT COUNT(*) FROM t1 WHERE id = 3] = 1
+--source include/assert.inc
+
+--source include/rpl/connection_source.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--source include/rpl/sync_to_replica.inc
+
+--echo #
+--echo # 3. A later flush-only group can publish an earlier unsynced group.
+--echo #
+--source include/rpl/connection_source.inc
+SET GLOBAL sync_binlog = 1;
+# Drain earlier groups before holding the sync of the next transaction.
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync,binlog_parallel_flush_log_sync_capture';
+--source include/rpl/connection_source1.inc
+--send INSERT INTO t1 VALUES (4)
+--source include/rpl/connection_source.inc
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+# The sync thread must capture the first group's position before the switch.
+--let $grep_file = $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let $grep_pattern = Parallel flush test captured the sync position
+--let $wait_timeout = 30
+--source include/wait_for_pattern_in_file.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_log_sync_capture';
+SET GLOBAL sync_binlog = 0;
+INSERT INTO t1 VALUES (5);
+--source include/rpl/connection_replica.inc
+--let $wait_condition = SELECT COUNT(*) = 2 FROM t1 WHERE id IN (4, 5)
+--source include/wait_condition.inc
+--let $assert_text = Both groups are published by the later flush
+--let $assert_cond = [SELECT COUNT(*) FROM t1 WHERE id IN (4, 5)] = 2
+--source include/assert.inc
+--source include/rpl/connection_source.inc
+# Verify the old sync position is smaller and cannot move the end position back.
+SET GLOBAL debug = '+d,binlog_parallel_flush_check_sync_position';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--source include/rpl/connection_source1.inc
+--reap
+--source include/rpl/connection_source.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_check_sync_position';
+--source include/rpl/sync_to_replica.inc
+--let $assert_text = Both groups reach the replica after sync
+--let $assert_cond = [SELECT COUNT(*) FROM t1 WHERE id IN (4, 5)] = 2
+--source include/assert.inc
+
+--echo #
+--echo # 4. A mixed flush batch is published only after sync.
+--echo #
+--source include/rpl/connection_source.inc
+SET GLOBAL sync_binlog = 0;
+--let $pos_before = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_flush,binlog_parallel_flush_hold_sync';
+--source include/rpl/connection_source1.inc
+--send INSERT INTO t1 VALUES (6)
+--source include/rpl/connection_source.inc
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be written into binlog file'
+--source include/wait_condition.inc
+SET GLOBAL sync_binlog = 1;
+--connect (source2, 127.0.0.1, root,,test, $MASTER_MYPORT)
+--send INSERT INTO t1 VALUES (7)
+--source include/rpl/connection_source.inc
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_flush';
+--source include/rpl/connection_source1.inc
+--reap
+--sleep 1
+--source include/rpl/connection_replica.inc
+--let $read_pos = query_get_value(SHOW REPLICA STATUS, Read_Source_Log_Pos, 1)
+--let $assert_text = The mixed batch is not published before sync
+--let $assert_cond = $read_pos <= $pos_before
+--source include/assert.inc
+--source include/rpl/connection_source.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection source2
+--reap
+--disconnect source2
+--source include/rpl/connection_source.inc
+--source include/rpl/sync_to_replica.inc
+--let $assert_text = Both groups reach the replica after sync
+--let $assert_cond = [SELECT COUNT(*) FROM t1 WHERE id IN (6, 7)] = 2
+--source include/assert.inc
+
+--source include/rpl/connection_source.inc
+DROP TABLE t1;
+--eval SET GLOBAL sync_binlog = $saved_sync_binlog
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order
+--source include/rpl/deinit.inc

@@ -1,0 +1,63 @@
+--- a/sql/binlog_parallel_flush.cc
++++ b/sql/binlog_parallel_flush.cc
+@@ -30,6 +30,9 @@
+ #include <cstring>
+ #include <limits>
+ #include <thread>
++#ifdef HAVE_SYS_PRCTL_H
++#include <sys/prctl.h>
++#endif
+ 
+ #include "mysql/my_loglevel.h"
+ #include "my_sys.h"           // my_micro_time, my_mkdir
+@@ -78,6 +81,7 @@
+ #define relax_store(t, v) t.store(v, std::memory_order_relaxed)
+ 
+ bool opt_binlog_parallel_flush_force_direct = true;
++uint opt_binlog_parallel_flush_delay = 2;
+ uint opt_binlog_buffer_size = 20 * 1024 * 1024;
+ 
+ static PSI_thread_key key_thread_binlog_flush;
+@@ -1453,6 +1457,16 @@
+   // As in the regular flush stage: the queue is not taken yet.
+   DEBUG_SYNC(thd, "waiting_in_the_middle_of_flush_stage");
+ 
++  const uint delay = opt_binlog_parallel_flush_delay;
++  if (delay != 0 && !opt_binlog_parallel_flush_force_direct) {
++#ifdef HAVE_SYS_PRCTL_H
++    static thread_local const bool timer_slack_initialized =
++        prctl(PR_SET_TIMERSLACK, 1000UL, 0UL, 0UL, 0UL) == 0;
++    (void)timer_slack_initialized;
++#endif
++    std::this_thread::sleep_for(std::chrono::microseconds(delay));
++  }
++
+   /*
+     Step 1: Flush prepare
+ 
+--- a/sql/binlog_parallel_flush.h
++++ b/sql/binlog_parallel_flush.h
+@@ -544,6 +544,7 @@
+ extern Binlog_parallel_flush binlog_parallel_flush;
+ /* Option globals of the parallel binlog flush feature. */
+ extern bool opt_binlog_parallel_flush_force_direct;
++extern uint opt_binlog_parallel_flush_delay;
+ extern uint opt_binlog_buffer_size;
+ /** Smallest and default binlog_buffer_size. */
+ static constexpr uint BINLOG_BUFFER_MIN_SIZE = 1024 * 1024;
+--- a/sql/sys_vars.cc
++++ b/sql/sys_vars.cc
+@@ -6307,6 +6307,13 @@
+     GLOBAL_VAR(opt_binlog_parallel_flush_force_direct), CMD_LINE(OPT_ARG),
+     DEFAULT(true), NO_MUTEX_GUARD, NOT_IN_BINLOG);
+ 
++static Sys_var_uint Sys_binlog_parallel_flush_delay(
++    "binlog_parallel_flush_delay",
++    "Microseconds the parallel flush leader waits before fetching its group",
++    GLOBAL_VAR(opt_binlog_parallel_flush_delay), CMD_LINE(REQUIRED_ARG),
++    VALID_RANGE(0, 1000000), DEFAULT(2), BLOCK_SIZE(1), NO_MUTEX_GUARD,
++    NOT_IN_BINLOG);
++
+ /**
+   binlog_buffer_size replaces the buffer of binlog_parallel_flush when it is
+   set, under the global variable locks, once the groups in the old buffer

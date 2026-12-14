@@ -25,13 +25,25 @@ include/assert.inc [Assert that server is running in read-only.]
 Warnings:
 Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
 Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_no_delay_count' is deprecated and will be removed in a future release.
+Warnings:
 Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_no_delay_count' is deprecated and will be removed in a future release.
 Warnings:
 Warning	1681	'group_replication_ip_allowlist' is deprecated and will be removed in a future release.
 
 # 6. Cleanup.
 Warnings:
 Warning	1287	'@@binlog_format' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_no_delay_count' is deprecated and will be removed in a future release.
 Warnings:
 Warning	1681	'group_replication_ip_allowlist' is deprecated and will be removed in a future release.
 [connection server2]

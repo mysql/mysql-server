@@ -1,0 +1,19 @@
+# Direct writes use their actual length even with the buffer-bound debug hook set.
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+RESET BINARY LOGS AND GTIDS;
+--let $datadir = `SELECT @@datadir`
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+
+SET SESSION debug = '+d,reserve_pos_shorter';
+--eval INSERT INTO t1 VALUES (1, REPEAT('x', $large))
+SET SESSION debug = '-d,reserve_pos_shorter';
+INSERT INTO t1 VALUES (2, 'buffered');
+--eval INSERT INTO t1 VALUES (3, REPEAT('x', $large))
+INSERT INTO t1 VALUES (4, 'buffered');
+
+--exec $MYSQL_BINLOG --force-if-open -v $datadir/$binlog_file | grep -A2 '### INSERT INTO .*t1' | grep -o '@1=[0-9]*'
+DROP TABLE t1;

@@ -1,0 +1,293 @@
+# ==== Purpose ====
+#
+# Within a continuous ordered epoch, binlog_parallel_flush commits groups in
+# the engines in binlog order. A new ordered epoch is not ordered against
+# groups from an earlier epoch:
+#
+# 1. A synced group is not visible before an earlier group in the same epoch
+#    is committed.
+# 2. With binlog_order_commits=OFF the later group does not wait.
+# 3. A new ordered epoch does not order against an unordered group allocated
+#    before it.
+# 4. A group larger than binlog_buffer_size, which its leader writes
+#    straight into the file, after an ordered group waits for it.
+# 5. An ordered group after such a group waits for it.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+--source include/have_binlog_format_row.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+SET @saved_debug = @@GLOBAL.debug;
+
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = ON;
+--connect (con1, localhost, root,,)
+--connect (con2, localhost, root,,)
+--connect (reader, localhost, root,,)
+--connection default
+--let $visible = SELECT COUNT(*) FROM t1 WHERE id =
+
+--echo # 1. The later group waits for the earlier one.
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+--send INSERT INTO t1 VALUES (1, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+--connection con2
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL later_after_sync';
+--send INSERT INTO t1 VALUES (2, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR later_after_sync';
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for earlier binlog groups to commit'
+--source include/wait_condition.inc
+--connection reader
+--let $assert_text = The later group is not visible before the earlier one
+--let $assert_cond = [$visible 2] = 0
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection con1
+--reap
+--connection con2
+--reap
+--connection reader
+--let $assert_text = Both groups are committed
+--let $assert_cond = [$visible 1] = 1 AND [$visible 2] = 1
+--source include/assert.inc
+
+--echo # 2. binlog_order_commits=OFF: no wait.
+--connection default
+SET GLOBAL binlog_order_commits = OFF;
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+--send INSERT INTO t1 VALUES (3, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+--connection con2
+INSERT INTO t1 VALUES (4, 'a');
+--connection reader
+--let $assert_text = The later group is visible first
+--let $assert_cond = [$visible 3] = 0 AND [$visible 4] = 1
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection con1
+--reap
+
+--echo # 3. A new ordered epoch starts past an unordered group in flight.
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+--send INSERT INTO t1 VALUES (5, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+SET GLOBAL binlog_order_commits = ON;
+--connection con2
+--send INSERT INTO t1 VALUES (6, 'a')
+--connection default
+--sleep 1
+--connection reader
+--let $assert_text = The new ordered epoch does not wait for the unordered group
+--let $assert_cond = [$visible 5] = 0 AND [$visible 6] = 1
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection con1
+--reap
+--connection con2
+--reap
+--connection reader
+--let $assert_text = The unordered group is committed too
+--let $assert_cond = [$visible 5] = 1 AND [$visible 6] = 1
+--source include/assert.inc
+
+--echo # 4. A group larger than the buffer after an ordered group.
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+--send INSERT INTO t1 VALUES (7, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+--connection con2
+# Larger than binlog_buffer_size, so its leader writes it into the file.
+--send INSERT INTO t1 VALUES (8, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size))
+--connection default
+--sleep 1
+--connection reader
+--let $assert_text = The large group waits for the ordered group
+--let $assert_cond = [$visible 7] = 0 AND [$visible 8] = 0
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection con1
+--reap
+--connection con2
+--reap
+
+--echo # 5. An ordered group after a group larger than the buffer.
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL synced WAIT_FOR go';
+--send INSERT INTO t1 VALUES (9, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size))
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR synced';
+--connection con2
+--send INSERT INTO t1 VALUES (10, 'a')
+--connection default
+--sleep 1
+--connection reader
+--let $assert_text = The ordered group waits for the large group
+--let $assert_cond = [$visible 9] = 0 AND [$visible 10] = 0
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection con1
+--reap
+--connection con2
+--reap
+
+--echo # 6. A later group can commit while the predecessor is in after-commit.
+--connection con1
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_commit SIGNAL before_after_commit WAIT_FOR release_after_commit';
+--send INSERT INTO t1 VALUES (11, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR before_after_commit';
+--connection con2
+--send INSERT INTO t1 VALUES (12, 'a')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE id = 12
+--source include/wait_condition.inc
+--connection reader
+--let $assert_text = The next group commits while the earlier after-commit waits
+--let $assert_cond = [$visible 11] = 1 AND [$visible 12] = 1
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL release_after_commit';
+--connection con1
+--reap
+--connection con2
+--reap
+
+--echo # 7. A new ordered epoch does not wait for an older after-commit.
+--connection con1
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_commit SIGNAL old_epoch WAIT_FOR release_old_epoch';
+--send INSERT INTO t1 VALUES (13, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR old_epoch';
+SET GLOBAL binlog_order_commits = OFF;
+--connection con2
+INSERT INTO t1 VALUES (14, 'a');
+--connection default
+SET GLOBAL binlog_order_commits = ON;
+--connection con2
+--send INSERT INTO t1 VALUES (15, 'a')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE id = 15
+--source include/wait_condition.inc
+--connection reader
+--let $assert_text = The new epoch commits while the old after-commit is held
+--let $assert_cond = [$visible 13] = 1 AND [$visible 14] = 1 AND [$visible 15] = 1
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL release_old_epoch';
+--connection con1
+--reap
+--connection con2
+--reap
+
+--echo # 8. Old and new ordered epochs use the commit and after-commit stages.
+--connect (con3, localhost, root,,)
+--connection con1
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_commit SIGNAL old_epoch_pending WAIT_FOR old_epoch_finish';
+--send INSERT INTO t1 VALUES (19, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR old_epoch_pending';
+--connection con2
+--send INSERT INTO t1 VALUES (20, 'a')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE id = 20
+--source include/wait_condition.inc
+SET GLOBAL binlog_order_commits = OFF;
+--connection con3
+INSERT INTO t1 VALUES (21, 'a');
+--connection default
+SET GLOBAL binlog_order_commits = ON;
+--connection con3
+--send INSERT INTO t1 VALUES (22, 'a')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE id = 22
+--source include/wait_condition.inc
+--connection reader
+--let $assert_text = Old and new epochs commit before the earlier after-commit ends
+--let $assert_cond = [$visible 19] = 1 AND [$visible 20] = 1 AND [$visible 21] = 1 AND [$visible 22] = 1
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL old_epoch_finish';
+--connection con1
+--reap
+--connection con2
+--reap
+--connection con3
+--reap
+--disconnect con3
+
+--echo # 9. A late old group cannot move the new epoch's enrollment backward.
+--connection con1
+SET DEBUG_SYNC = 'bgc_after_sync_stage_before_commit_stage SIGNAL old_group_waiting WAIT_FOR release_old_group';
+--send INSERT INTO t1 VALUES (23, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR old_group_waiting';
+SET GLOBAL binlog_order_commits = OFF;
+--connection con2
+INSERT INTO t1 VALUES (24, 'a');
+--connection default
+SET GLOBAL binlog_order_commits = ON;
+--connection con2
+INSERT INTO t1 VALUES (25, 'a');
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL release_old_group';
+--connection con1
+--reap
+--connection con2
+--send INSERT INTO t1 VALUES (26, 'a')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM t1 WHERE id = 26
+--source include/wait_condition.inc
+--connection con2
+--reap
+
+--echo # 10. The next group can enroll before the first group commits.
+--connection con1
+SET DEBUG_SYNC = 'binlog_parallel_flush_after_commit_stage_enroll SIGNAL first_enrolled WAIT_FOR release_first';
+--send INSERT INTO t1 VALUES (27, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR first_enrolled';
+--connection con2
+SET DEBUG_SYNC = 'binlog_parallel_flush_after_commit_stage_enroll SIGNAL second_enrolled';
+--send INSERT INTO t1 VALUES (28, 'a')
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR second_enrolled';
+--connection reader
+--let $assert_text = Both groups are enrolled before either commits
+--let $assert_cond = [$visible 27] = 0 AND [$visible 28] = 0
+--source include/assert.inc
+--connection default
+SET DEBUG_SYNC = 'now SIGNAL release_first';
+--connection con1
+--reap
+--connection con2
+--reap
+
+--connection reader
+SELECT id, LENGTH(b) FROM t1 ORDER BY id;
+
+--connection default
+--disconnect con1
+--disconnect con2
+--disconnect reader
+SET GLOBAL debug = @saved_debug;
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1;
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order

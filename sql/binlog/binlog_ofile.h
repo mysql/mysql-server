@@ -108,6 +108,7 @@ class MYSQL_BIN_LOG::Binlog_ofile : public Basic_ostream {
      @retval true  Error
   */
   [[nodiscard]] virtual bool truncate(my_off_t offset);
+  [[nodiscard]] virtual bool seek(my_off_t offset);
 
   [[nodiscard]] virtual bool flush();
   [[nodiscard]] virtual bool sync();

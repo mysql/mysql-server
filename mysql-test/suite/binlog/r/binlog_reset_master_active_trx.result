@@ -51,7 +51,7 @@ SET debug_sync="RESET";
 [connection conn1]
 BEGIN;
 INSERT INTO t1 VALUES (1);
-SET debug_sync="bgc_after_flush_stage_before_sync_stage SIGNAL reached WAIT_FOR insert_continue";
+SET debug_sync="bgc_between_flush_and_sync SIGNAL reached WAIT_FOR insert_continue";
 COMMIT;
 [connection conn2]
 SET debug_sync="now WAIT_FOR reached";
@@ -138,7 +138,7 @@ SET debug_sync="RESET";
 [connection conn1]
 BEGIN;
 INSERT INTO t1 VALUES (1);
-SET debug_sync="bgc_after_flush_stage_before_sync_stage SIGNAL reached WAIT_FOR insert_continue";
+SET debug_sync="bgc_between_flush_and_sync SIGNAL reached WAIT_FOR insert_continue";
 COMMIT;
 [connection conn2]
 SET debug_sync="now WAIT_FOR reached";
@@ -235,7 +235,7 @@ SET debug_sync="RESET";
 [connection conn1]
 BEGIN;
 INSERT INTO t1 VALUES (1);
-SET debug_sync="bgc_after_flush_stage_before_sync_stage SIGNAL reached WAIT_FOR insert_continue";
+SET debug_sync="bgc_between_flush_and_sync SIGNAL reached WAIT_FOR insert_continue";
 COMMIT;
 [connection conn2]
 SET debug_sync="now WAIT_FOR reached";

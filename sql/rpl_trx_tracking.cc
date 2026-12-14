@@ -355,15 +355,14 @@ void Transaction_dependency_tracker::get_dependency(
 */
 void Transaction_dependency_tracker::update_max_committed(THD *thd) {
   Transaction_ctx *trn_ctx = thd->get_transaction();
-  m_commit_order.update_max_committed(trn_ctx->sequence_number);
+  m_commit_order.update_max_committed(
+      trn_ctx->sequence_number +
+      m_commit_order.get_max_committed_transaction().get_offset());
   /*
     sequence_number timestamp isn't needed anymore, so it's cleared off.
   */
   trn_ctx->sequence_number = SEQ_UNINIT;
 
-  assert(trn_ctx->last_committed == SEQ_UNINIT ||
-         thd->commit_error == THD::CE_FLUSH_ERROR ||
-         thd->commit_error == THD::CE_FLUSH_GNO_EXHAUSTED_ERROR);
 }
 
 int64 Transaction_dependency_tracker::step() { return m_commit_order.step(); }

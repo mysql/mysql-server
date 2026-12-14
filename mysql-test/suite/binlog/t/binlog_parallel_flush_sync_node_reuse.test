@@ -1,0 +1,105 @@
+# A write node cannot be reused until its previous group has been synced.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+
+--let $saved_order = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_sync = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_interval = `SELECT @@GLOBAL.sync_binlog_interval`
+--let $saved_error_action = `SELECT @@GLOBAL.binlog_error_action`
+
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+delimiter |;
+CREATE PROCEDURE fill_queue()
+BEGIN
+  DECLARE i INT DEFAULT 1;
+  WHILE i <= 5200 AND IS_FREE_LOCK('pf_sync_node_reuse_stop') DO
+    INSERT INTO t1 VALUES (i);
+    COMMIT;
+    SET i = i + 1;
+  END WHILE;
+END|
+delimiter ;|
+FLUSH BINARY LOGS;
+
+--connect (sync_waiter, localhost, root,,)
+--let $waiter_id = `SELECT CONNECTION_ID()`
+--connect (writer, localhost, root,,)
+--let $writer_id = `SELECT CONNECTION_ID()`
+--connection default
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--send INSERT INTO t1 VALUES (0)
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $waiter_id AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+
+SET GLOBAL sync_binlog = 0;
+--connection writer
+--send CALL fill_queue()
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $writer_id AND PROCESSLIST_STATE = 'Waiting for binlog write queue node available'
+--source include/wait_condition.inc
+
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--reap
+--connection writer
+--reap
+--connection default
+SELECT COUNT(*) FROM t1;
+
+# A failed sync must also release a writer waiting to reuse a node.
+TRUNCATE TABLE t1;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--send INSERT INTO t1 VALUES (0)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $waiter_id AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL sync_binlog = 0;
+--connection writer
+--send CALL fill_queue()
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $writer_id AND PROCESSLIST_STATE = 'Waiting for binlog write queue node available'
+--source include/wait_condition.inc
+# Stop the procedure after the blocked group returns. This test verifies node
+# reuse, not new statements racing with the binlog closing.
+--let $last_committed = `SELECT MAX(id) FROM t1`
+SELECT GET_LOCK('pf_sync_node_reuse_stop', 0);
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--reap
+--disconnect sync_waiter
+--connection writer
+--reap
+--disconnect writer
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+SELECT RELEASE_LOCK('pf_sync_node_reuse_stop');
+--let $last_after_failure = `SELECT MAX(id) FROM t1`
+--let $assert_text = The group waiting for node reuse committed
+--let $assert_cond = $last_after_failure = $last_committed + 1
+--source include/assert.inc
+--let $assert_text = The sync error closed the binary log
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+--source include/restart_mysqld.inc
+DROP PROCEDURE fill_queue;
+DROP TABLE t1;
+--eval SET GLOBAL binlog_error_action = $saved_error_action
+--eval SET GLOBAL sync_binlog = $saved_sync
+--eval SET GLOBAL sync_binlog_interval = $saved_interval
+--eval SET GLOBAL binlog_order_commits = $saved_order

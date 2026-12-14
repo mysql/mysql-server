@@ -18,7 +18,7 @@
 # - before_invoke_before_commit_hook (prepared in engine, not broadcast)
 # - bgc_after_enrolling_for_flush_stage (prepared in engine, broadcast,
 #   but not written to binlog)
-# - bgc_after_enrolling_for_sync_stage (prepared in engine, broadcast,
+# - after_binlog_write_before_engine_commit (prepared in engine, broadcast,
 #   written to binlog, but not committed in engine)
 #
 # After restart, we verify that:
@@ -321,7 +321,7 @@ END_OF_PROCEDURE
 while ($i < 4) {
   if ($i == 0) {
     # After write to binlog, before commit/prepare_in_tc
-    --let $sync_point = bgc_after_enrolling_for_sync_stage
+    --let $sync_point = after_binlog_write_before_engine_commit
     --let $action = complete
   }
   if ($i == 1) {

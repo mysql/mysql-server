@@ -1,0 +1,100 @@
+# ==== Purpose ====
+#
+# binlog_buffer_size, sync_binlog and binlog_order_commits can be changed while sessions commit. The replica must
+# end with the same data.
+#
+# ==== Implementation ====
+#
+# 1. Eight sessions commit single-row transactions and, every 50th, a
+#    transaction of about 1.3 MB.
+# 2. Meanwhile the buffer size, sync_binlog and binlog_order_commits change,
+#    and the binary log rotates.
+# 3. The replica applies everything and its table equals the source's.
+
+--source include/have_binlog_format_row.inc
+--source include/rpl/init_source_replica.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_binlog_buffer_size = `SELECT @@GLOBAL.binlog_buffer_size`
+--let $saved_sync_binlog = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, session INT, b MEDIUMBLOB)
+  ENGINE = InnoDB;
+
+--delimiter |
+CREATE PROCEDURE load_t1(session INT, n INT)
+BEGIN
+  DECLARE i INT DEFAULT 0;
+  WHILE i < n DO
+    IF i % 50 = 0 THEN
+      START TRANSACTION;
+      INSERT INTO t1 (session, b) SELECT session, REPEAT('x', 65536)
+        FROM (SELECT 1 FROM t1 LIMIT 20) AS rows20;
+      COMMIT;
+    ELSE
+      INSERT INTO t1 (session, b) VALUES (session, REPEAT('y', 100 + i % 900));
+    END IF;
+    SET i = i + 1;
+  END WHILE;
+END|
+--delimiter ;
+INSERT INTO t1 (session, b) SELECT 0, 'z' FROM performance_schema.setup_instruments LIMIT 20;
+--source include/rpl/sync_to_replica.inc
+
+--source include/rpl/connection_source.inc
+--let $sessions = 8
+--let $s = 1
+while ($s <= $sessions)
+{
+  --connect (con$s, localhost, root,,)
+  --send_eval CALL load_t1($s, 1500)
+  --inc $s
+}
+
+--connection default
+--disable_query_log
+--let $i = 0
+while ($i < 60)
+{
+  --eval SET GLOBAL binlog_buffer_size = (20 + ($i % 4) * 4) * 1048576
+  --eval SET GLOBAL sync_binlog = IF($i % 2 = 0, 1, 0)
+  --eval SET GLOBAL binlog_order_commits = IF($i % 7 < 3, 'ON', 'OFF')
+  if (`SELECT $i % 10 = 9`)
+  {
+    FLUSH BINARY LOGS;
+  }
+  --sleep 0.1
+  --inc $i
+}
+--enable_query_log
+
+--let $s = 1
+while ($s <= $sessions)
+{
+  --connection con$s
+  --reap
+  --disconnect con$s
+  --inc $s
+}
+
+--source include/rpl/connection_source.inc
+SELECT session, COUNT(*) FROM t1 GROUP BY session ORDER BY session;
+--let $assert_text = The buffer was allocated again and again
+--let $assert_cond = [SELECT COUNT_ALLOC FROM performance_schema.memory_summary_global_by_event_name WHERE EVENT_NAME LIKE "%Async_writer::binlog_buffer"] >= 20
+--source include/assert.inc
+--source include/rpl/sync_to_replica.inc
+--let $diff_tables = server_1:t1, server_2:t1
+--source include/diff_tables.inc
+
+--source include/rpl/connection_source.inc
+DROP PROCEDURE load_t1;
+DROP TABLE t1;
+--eval SET GLOBAL sync_binlog = $saved_sync_binlog
+--eval SET GLOBAL binlog_buffer_size = $saved_binlog_buffer_size
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order
+--source include/rpl/deinit.inc

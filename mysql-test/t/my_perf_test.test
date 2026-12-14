@@ -1,0 +1,65 @@
+--source include/big_test.inc
+#--source include/have_innodb.inc
+#--source include/have_binlog_format_statement.inc
+SET GLOBAL general_log = OFF;
+
+--delimiter |
+CREATE PROCEDURE s_v(IN var VARCHAR(200))
+BEGIN
+  SELECT * FROM performance_schema.global_variables
+           WHERE variable_name LIKE CONCAT("%", var, "%");
+  SELECT * FROM performance_schema.session_variables
+           WHERE variable_name LIKE CONCAT("%", var, "%");
+END |
+
+CREATE PROCEDURE perf_mode_0()
+BEGIN
+  SET GLOBAL sync_binlog = 0;
+  SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+END |
+
+CREATE PROCEDURE perf_mode_1()
+BEGIN
+  SET GLOBAL sync_binlog = 1;
+  SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+END |
+
+CREATE PROCEDURE perf_mode_2()
+BEGIN
+  SET GLOBAL sync_binlog = 1000;
+  SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+END |
+
+CREATE PROCEDURE show_perf_mode()
+BEGIN
+  SHOW VARIABLES WHERE variable_name IN (
+    "sync_binlog",
+    "innodb_flush_log_at_trx_commit"
+  );
+END |
+--delimiter ;
+--source include/have_binlog_format_row.inc
+#call dbms_admin.del_flashback_snapshots("2025-1-1", 'DESC');
+CREATE DATABASE sbtest;
+
+#UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME LIKE "wait/synch/mutex/innodb/%";
+#UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME LIKE "wait/synch/mutex/innodb/%" and NAME > "wait/synch/mutex/innodb/z";
+#UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME LIKE "wait/synch/mutex/innodb/%" and NAME > "wait/synch/mutex/innodb/trx_p" AND NAME < "wait/synch/mutex/innodb/trx_sys";
+#UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME = "wait/synch/mutex/innodb/srv_threads_mutex";
+UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME = "wait/synch/mutex/innodb/sync_array_mutex";
+UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME = "wait/synch/mutex/innodb/trx_sys_mutex";
+UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME = "wait/synch/mutex/innodb/trx_mutex";
+#UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME = "wait/synch/mutex/innodb/undo_space_rseg_mutex";
+#UPDATE performance_schema.setup_instruments SET ENABLED="NO" WHERE NAME = "wait/synch/mutex/innodb/zip_pad_mutex";
+#UPDATE performance_schema.setup_instruments SET ENABLED="YES" WHERE NAME = "wait/synch/mutex/innodb/";
+
+CREATE USER sb_test_user@'%' IDENTIFIED BY "My@test123";
+GRANT ALL PRIVILEGES ON *.* TO sb_test_user@'%';
+#SET GLOBAL thread_pool_enabled = ON;
+SHOW VARIABLES LIKE "sync_binlog";
+#SHOW VARIABLES LIKE "%innodb%";
+#SET GLOBAL innodb_thread_concurrency = 128;
+
+CREATE TABLE t1(c1 INT);
+--sleep 1000000000
+

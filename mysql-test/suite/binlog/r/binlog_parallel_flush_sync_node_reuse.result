@@ -1,0 +1,50 @@
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE PROCEDURE fill_queue()
+BEGIN
+DECLARE i INT DEFAULT 1;
+WHILE i <= 5200 AND IS_FREE_LOCK('pf_sync_node_reuse_stop') DO
+INSERT INTO t1 VALUES (i);
+COMMIT;
+SET i = i + 1;
+END WHILE;
+END|
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (0);
+SET GLOBAL sync_binlog = 0;
+CALL fill_queue();
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SELECT COUNT(*) FROM t1;
+COUNT(*)
+5201
+TRUNCATE TABLE t1;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (0);
+SET GLOBAL sync_binlog = 0;
+CALL fill_queue();
+SELECT GET_LOCK('pf_sync_node_reuse_stop', 0);
+GET_LOCK('pf_sync_node_reuse_stop', 0)
+1
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+SELECT RELEASE_LOCK('pf_sync_node_reuse_stop');
+RELEASE_LOCK('pf_sync_node_reuse_stop')
+1
+include/assert.inc [The group waiting for node reuse committed]
+include/assert.inc [The sync error closed the binary log]
+# restart
+DROP PROCEDURE fill_queue;
+DROP TABLE t1;
+SET GLOBAL binlog_error_action = ABORT_SERVER;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL sync_binlog_interval = 1000000;
+SET GLOBAL binlog_order_commits = 1;

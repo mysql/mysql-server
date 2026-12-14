@@ -29,6 +29,7 @@
 #include "mysql/serialization/read_archive_binary.h"
 #include "mysql/serialization/serialization_error_type.h"
 #include "mysql/serialization/serializer_default.h"
+#include "mysql/serialization/variable_length_integers.h"
 #include "mysql/serialization/write_archive_binary.h"
 #include "mysql_com.h"  // net_field_length
 #include "sql/log.h"
@@ -635,7 +636,7 @@ void Gtid_event::set_commit_group_ticket_and_update_transaction_length(
 
   if (is_tagged()) {
     auto transaction_length_overhead =
-        transaction_length - Encoder_type::get_size(*this);
+        transaction_length - get_tagged_payload_size();
     commit_group_ticket = value;
     update_tagged_transaction_length(transaction_length_overhead);
   } else {
@@ -685,8 +686,48 @@ void Gtid_event::update_tagged_transaction_length(
   uint64_t current_length = trx_len_without_event_len;
   do {
     transaction_length = current_length;
-    current_length = trx_len_without_event_len + Encoder_type::get_size(*this);
+    current_length = trx_len_without_event_len + get_tagged_payload_size();
   } while (current_length != transaction_length);
+}
+
+std::size_t Gtid_event::get_tagged_payload_size() const {
+  using mysql::serialization::detail::get_size_integer_varlen;
+  // Mirrors Serializer_default::get_size_serializable() for the fields of
+  // define_fields() const. Every field is preceded by its field id; ids 0-11
+  // take one byte. Optional fields count only when their encode predicate
+  // holds.
+  static_assert(
+      std::tuple_size_v<
+          decltype(std::declval<const Gtid_event &>().define_fields())> == 12,
+      "update get_tagged_payload_size() when changing the fields");
+  constexpr std::size_t id_size = 1;
+  std::size_t uuid_size = 0;
+  for (auto byte : tsid_parent_struct.get_uuid().bytes)
+    uuid_size += get_size_integer_varlen(byte);
+  const auto &tag = tsid_parent_struct.get_tag().get_data();
+
+  std::size_t body = 0;
+  body += id_size + get_size_integer_varlen(gtid_flags);
+  body += id_size + uuid_size;
+  body += id_size + get_size_integer_varlen(gtid_info_struct.rpl_gtid_gno);
+  body += id_size + get_size_integer_varlen(tag.length()) + tag.length();
+  body += id_size + get_size_integer_varlen(last_committed);
+  body += id_size + get_size_integer_varlen(sequence_number);
+  body += id_size + get_size_integer_varlen(immediate_commit_timestamp);
+  if (original_commit_timestamp != immediate_commit_timestamp)
+    body += id_size + get_size_integer_varlen(original_commit_timestamp);
+  body += id_size + get_size_integer_varlen(transaction_length);
+  body += id_size + get_size_integer_varlen(immediate_server_version);
+  if (original_server_version != immediate_server_version)
+    body += id_size + get_size_integer_varlen(original_server_version);
+  if (commit_group_ticket != kGroupTicketUnset)
+    body += id_size + get_size_integer_varlen(commit_group_ticket);
+
+  // Serializable header: the format id, the body size and the id after the
+  // last non-ignorable field, which is 0 since every field is ignorable.
+  std::size_t size = id_size + get_size_integer_varlen(body) + 1 + body;
+  assert(size == Encoder_type::get_size(*this));
+  return size;
 }
 
 Previous_gtids_event::Previous_gtids_event(const char *buffer,

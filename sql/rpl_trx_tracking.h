@@ -192,7 +192,6 @@ class Transaction_dependency_tracker {
 
   void update_max_committed(THD *thd);
   int64 get_max_committed_timestamp();
-
   int64 step();
   void rotate();
 

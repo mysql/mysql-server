@@ -1,0 +1,18 @@
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+SET GLOBAL binlog_order_commits = OFF;
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+INSERT INTO t1 VALUES (1);
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+INSERT INTO t1 VALUES (2);
+INSERT INTO t1 VALUES (3);
+INSERT INTO t1 VALUES (4);
+SET DEBUG_SYNC = 'now SIGNAL go';
+SELECT * FROM t1 ORDER BY id;
+id
+1
+2
+3
+4
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+SET GLOBAL binlog_order_commits = 1;

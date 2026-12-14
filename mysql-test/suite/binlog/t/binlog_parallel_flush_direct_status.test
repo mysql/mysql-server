@@ -1,0 +1,59 @@
+# Count buffered and direct parallel flush groups.
+--source include/have_binlog_format_row.inc
+--source include/have_debug_sync.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+CREATE TABLE t2 (id INT PRIMARY KEY) ENGINE = MyISAM;
+INSERT INTO t2 VALUES (1);
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+
+SET @base_direct = (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+                    WHERE VARIABLE_NAME = 'Binlog_direct_write_groups');
+SET @base_total = (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+                   WHERE VARIABLE_NAME = 'Binlog_total_write_groups');
+--let $check_groups = SELECT VARIABLE_NAME, CAST(VARIABLE_VALUE AS UNSIGNED) - IF(VARIABLE_NAME = 'Binlog_direct_write_groups', @base_direct, @base_total) AS groups_written FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Binlog_direct_write_groups', 'Binlog_total_write_groups') ORDER BY VARIABLE_NAME
+
+INSERT INTO t1 VALUES (1, 'buffered');
+--eval $check_groups
+
+# Count a direct group even after the session has disconnected.
+--connect (writer, localhost, root,,)
+--eval INSERT INTO t1 VALUES (2, REPEAT('x', $large))
+--disconnect writer
+--connection default
+--eval $check_groups
+
+# A multi-table update creates two caches, each a binlog transaction.
+--eval UPDATE t1, t2 SET t1.b = REPEAT('x', $large), t2.id = t2.id + 1 WHERE t1.id = 1
+--eval $check_groups
+
+# The leader and follower together count as one group.
+--connect (leader, localhost, root,,)
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+--send_eval INSERT INTO t1 VALUES (4, REPEAT('x', $large))
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+--connect (follower, localhost, root,,)
+--send INSERT INTO t1 VALUES (5, 'follower')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 2 FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE 'INSERT INTO t1 VALUES (%' AND PROCESSLIST_STATE = 'waiting for handler commit'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL go';
+--connection leader
+--reap
+--disconnect leader
+--connection follower
+--reap
+--disconnect follower
+--connection default
+--eval $check_groups
+
+# Aggregated global status persists across FLUSH STATUS.
+FLUSH STATUS;
+--eval $check_groups
+DROP TABLE t1, t2;
+SET DEBUG_SYNC = 'RESET';
+--replace_result $saved_binlog_order_commits SAVED
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits

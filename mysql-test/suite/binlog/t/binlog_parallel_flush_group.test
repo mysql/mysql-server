@@ -1,0 +1,52 @@
+# ==== Purpose ====
+#
+# A group committed by binlog_parallel_flush with followers: the leader
+# commits the followers' transactions, also in a debug build, where it waits
+# until each follower declares that it can be preempted.
+#
+# ==== Implementation ====
+#
+# The leader is held after it took LOCK_log and before it takes the flush
+# queue, so the sessions committing meanwhile join its group as followers.
+
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+SET GLOBAL binlog_order_commits = OFF;
+--connect (con1, localhost, root,,)
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+--send INSERT INTO t1 VALUES (1)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+
+--let $sessions = 4
+--let $s = 2
+while ($s <= $sessions)
+{
+  --connect (con$s, localhost, root,,)
+  --send_eval INSERT INTO t1 VALUES ($s)
+  --inc $s
+}
+--connection default
+# The leader at its sync point and the followers in its queue.
+--let $wait_condition = SELECT COUNT(*) = $sessions FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE 'INSERT INTO t1 VALUES (%' AND PROCESSLIST_STATE = 'waiting for handler commit'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL go';
+
+--let $s = 1
+while ($s <= $sessions)
+{
+  --connection con$s
+  --reap
+  --disconnect con$s
+  --inc $s
+}
+--connection default
+SELECT * FROM t1 ORDER BY id;
+
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits

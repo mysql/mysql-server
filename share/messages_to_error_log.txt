@@ -13560,6 +13560,9 @@ ER_MRS_COMPONENT_WARNING
 ER_MRS_COMPONENT_ERROR
   eng "%s"
 
+ER_FAILED_TO_CREATE_BINLOG_WRITER_THREAD
+  eng "Failed to create binlog %s thread (error %d)."
+
 #
 # End of "9.7 cal-ver compatibility lineage (starts from 26.7)" messages intended to be written to the server error log.
 #

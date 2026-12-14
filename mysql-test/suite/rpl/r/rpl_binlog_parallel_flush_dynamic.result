@@ -1,0 +1,58 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, session INT, b MEDIUMBLOB)
+ENGINE = InnoDB;
+CREATE PROCEDURE load_t1(session INT, n INT)
+BEGIN
+DECLARE i INT DEFAULT 0;
+WHILE i < n DO
+IF i % 50 = 0 THEN
+START TRANSACTION;
+INSERT INTO t1 (session, b) SELECT session, REPEAT('x', 65536)
+FROM (SELECT 1 FROM t1 LIMIT 20) AS rows20;
+COMMIT;
+ELSE
+INSERT INTO t1 (session, b) VALUES (session, REPEAT('y', 100 + i % 900));
+END IF;
+SET i = i + 1;
+END WHILE;
+END|
+INSERT INTO t1 (session, b) SELECT 0, 'z' FROM performance_schema.setup_instruments LIMIT 20;
+include/rpl/sync_to_replica.inc
+[connection master]
+CALL load_t1(1, 1500);
+CALL load_t1(2, 1500);
+CALL load_t1(3, 1500);
+CALL load_t1(4, 1500);
+CALL load_t1(5, 1500);
+CALL load_t1(6, 1500);
+CALL load_t1(7, 1500);
+CALL load_t1(8, 1500);
+[connection master]
+SELECT session, COUNT(*) FROM t1 GROUP BY session ORDER BY session;
+session	COUNT(*)
+0	20
+1	2070
+2	2070
+3	2070
+4	2070
+5	2070
+6	2070
+7	2070
+8	2070
+include/assert.inc [The buffer was allocated again and again]
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [server_1:t1, server_2:t1]
+[connection master]
+DROP PROCEDURE load_t1;
+DROP TABLE t1;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL binlog_buffer_size = 1048576;
+SET GLOBAL binlog_order_commits = 1;
+SET GLOBAL replica_preserve_commit_order = 1;
+include/rpl/deinit.inc

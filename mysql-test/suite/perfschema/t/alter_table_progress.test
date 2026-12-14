@@ -119,12 +119,19 @@ select "After payload";
 
 --echo Dumping ALTER TABLE stages
 
-# Print all stages for this ALTER TABLE statement
+# Exclude parallel binlog waits and only a duplicate stage resumed after one.
 select EVENT_NAME, WORK_COMPLETED, WORK_ESTIMATED
-  from performance_schema.events_stages_history_long
-  where (thread_id = @con1_thread_id)
-  and (nesting_event_id = @con1_stmt_id)
-  order by thread_id, event_id;
+  from (select EVENT_NAME, WORK_COMPLETED, WORK_ESTIMATED, EVENT_ID,
+               lag(EVENT_NAME) over (order by EVENT_ID) as PREVIOUS_EVENT,
+               lag(EVENT_NAME, 2) over (order by EVENT_ID) as BEFORE_WAIT
+          from performance_schema.events_stages_history_long
+          where thread_id = @con1_thread_id
+            and nesting_event_id = @con1_stmt_id) as stages
+  where EVENT_NAME not like 'stage/sql/Waiting for binlog%'
+    and (PREVIOUS_EVENT is null or BEFORE_WAIT is null or
+         PREVIOUS_EVENT not like 'stage/sql/Waiting for binlog%' or
+         EVENT_NAME <> BEFORE_WAIT)
+  order by EVENT_ID;
 
 SET DEBUG_SYNC='RESET';
 

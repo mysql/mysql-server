@@ -1,0 +1,48 @@
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, s INT) ENGINE = InnoDB;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1000;
+FLUSH BINARY LOGS;
+#
+# 1. Tagged automatic GNOs 63..66 in one group, sequence numbers 1..4.
+#
+#
+# 2. Sequence numbers and last_committed across 63..64, tagged.
+#
+SET gtid_next = 'AUTOMATIC:tq';
+SET gtid_next = 'AUTOMATIC';
+#
+# 3. Tagged GNOs 8190..8193 in one group, mixed with untagged and with
+#    an assigned tagged GTID.
+#
+#
+# 4. Sequence numbers and last_committed across 8191..8192, tagged.
+#
+CREATE PROCEDURE commit_n(n INT)
+BEGIN
+DECLARE i INT DEFAULT 0;
+WHILE i < n DO
+INSERT INTO t1 (s) VALUES (0);
+SET i = i + 1;
+END WHILE;
+END|
+SET gtid_next = 'AUTOMATIC:tq';
+SET gtid_next = 'AUTOMATIC';
+DROP PROCEDURE commit_n;
+#
+# 5. Every event of the binary log is readable and the GTIDs are those
+#    expected.
+#
+SELECT GTID_SUBSET(CONCAT(@@GLOBAL.server_uuid, ':tg:1-66:th:1-8193:tx:63:tx:8192'), @@GLOBAL.gtid_executed) AS all_executed;
+all_executed
+1
+FLUSH BINARY LOGS;
+include/assert_grep.inc [The binary log has the tagged GTID events of the groups]
+include/assert_grep.inc [The groups cross the sequence numbers 63..64 and 8191..8192]
+SELECT COUNT(*) AS rows_committed FROM t1;
+rows_committed
+8192
+SHOW BINLOG EVENTS IN 'binlog.000002';
+DROP TABLE t1;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL binlog_order_commits = 1;
+SET DEBUG_SYNC = 'RESET';

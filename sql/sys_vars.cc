@@ -103,6 +103,7 @@
 #include "sql/auth/auth_acls.h"
 #include "sql/auth/auth_common.h"  // validate_user_plugins
 #include "sql/binlog.h"            // mysql_bin_log
+#include "sql/binlog_parallel_flush.h"  // parallel binlog flush options
 #include "sql/changestreams/apply/replication_thread_status.h"
 #include "sql/clone_handler.h"
 #include "sql/conn_handler/connection_handler_impl.h"  // Per_thread_connection_handler
@@ -1327,22 +1328,20 @@ static Sys_var_int32 Sys_binlog_max_flush_queue_time(
 
 static Sys_var_long Sys_binlog_group_commit_sync_delay(
     "binlog_group_commit_sync_delay",
-    "The number of microseconds the server waits for the "
-    "binary log group commit sync queue to fill before "
-    "continuing. Default: 0. Min: 0. Max: 1000000.",
+    "This option is deprecated and has no effect. The binary log is synced "
+    "without a delay.",
     GLOBAL_VAR(opt_binlog_group_commit_sync_delay), CMD_LINE(REQUIRED_ARG),
     VALID_RANGE(0, 1000000 /* max 1 sec */), DEFAULT(0), BLOCK_SIZE(1),
-    NO_MUTEX_GUARD, NOT_IN_BINLOG);
+    NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(nullptr), ON_UPDATE(nullptr),
+    DEPRECATED_VAR(""));
 
 static Sys_var_ulong Sys_binlog_group_commit_sync_no_delay_count(
     "binlog_group_commit_sync_no_delay_count",
-    "If there are this many transactions in the commit sync "
-    "queue and the server is waiting for more transactions "
-    "to be enqueued (as set using --binlog-group-commit-sync-delay), "
-    "the commit procedure resumes.",
+    "This option is deprecated and has no effect.",
     GLOBAL_VAR(opt_binlog_group_commit_sync_no_delay_count),
     CMD_LINE(REQUIRED_ARG), VALID_RANGE(0, 100000 /* max connections */),
-    DEFAULT(0), BLOCK_SIZE(1), NO_MUTEX_GUARD, NOT_IN_BINLOG);
+    DEFAULT(0), BLOCK_SIZE(1), NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(nullptr),
+    ON_UPDATE(nullptr), DEPRECATED_VAR(""));
 
 static bool check_outside_trx(sys_var *var, THD *thd, set_var *) {
   if (thd->in_active_multi_stmt_transaction()) {
@@ -6297,7 +6296,27 @@ static Sys_var_uint Sys_sync_binlog_period(
     " every #th write to the file. Use 0 to disable synchronous"
     " flushing",
     GLOBAL_VAR(sync_binlog_period), CMD_LINE(REQUIRED_ARG),
-    VALID_RANGE(0, UINT_MAX), DEFAULT(1), BLOCK_SIZE(1));
+    VALID_RANGE(0, UINT_MAX), DEFAULT(1), BLOCK_SIZE(1), NO_MUTEX_GUARD,
+    NOT_IN_BINLOG, ON_CHECK(nullptr), ON_UPDATE(update_sync_binlog_period));
+
+static Sys_var_uint Sys_sync_binlog_interval(
+    "sync_binlog_interval",
+    "Sync binlog to file every sync_binlog_interval microsecond",
+    GLOBAL_VAR(opt_sync_binlog_interval), CMD_LINE(REQUIRED_ARG),
+    VALID_RANGE(1, 100000000), DEFAULT(1000000), BLOCK_SIZE(1), NO_MUTEX_GUARD,
+    NOT_IN_BINLOG, ON_CHECK(nullptr), ON_UPDATE(update_sync_binlog_interval));
+
+/**
+  binlog_buffer_size replaces the buffer of binlog_parallel_flush when it is
+  set, under the global variable locks, once the groups in the old buffer
+  are written.
+*/
+static Sys_var_uint Sys_binlog_buffer_size(
+    "binlog_buffer_size", "Size of the buffer of binlog_parallel_flush",
+    GLOBAL_VAR(opt_binlog_buffer_size), CMD_LINE(REQUIRED_ARG),
+    VALID_RANGE(BINLOG_BUFFER_MIN_SIZE, 1024 * 1024 * 1024),
+    DEFAULT(BINLOG_BUFFER_MIN_SIZE), BLOCK_SIZE(1), NO_MUTEX_GUARD,
+    NOT_IN_BINLOG, ON_CHECK(nullptr), ON_UPDATE(update_binlog_buffer_size));
 
 static Sys_var_uint Sys_sync_source_info(
     "sync_source_info",
