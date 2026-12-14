@@ -4052,8 +4052,41 @@ bool Item_func_nullif::resolve_type(THD *thd) {
   return resolve_type_inner(thd);
 }
 
+bool Item_func_nullif::set_cmp_func() {
+  /*
+    Re-setup (ROLLUP, scalar-subquery replacement) must compare the converted
+    constant, then leave the original expression in args[0] for the result.
+  */
+  Item *result_arg = nullptr;
+  if (m_cmp_arg0 != nullptr) {
+    result_arg = args[0];
+    args[0] = m_cmp_arg0;
+  }
+  const bool err = Item_bool_func2::set_cmp_func();
+  if (m_cmp_arg0 != nullptr) {
+    cmp.preserve_left_operand(args, args[0]);
+    args[0] = result_arg;
+  }
+  return err;
+}
+
 bool Item_func_nullif::resolve_type_inner(THD *thd) {
+  /*
+    Item_bool_func2::resolve_type() may replace a constant argument with a
+    value converted to the other argument's field type. That converted value
+    is what "=" compares, but args[0] is also the value NULLIF returns.
+    Keep the converted item for the comparator and put the original
+    expression back so the result type and value stay those of expr1.
+  */
+  m_cmp_arg0 = nullptr;
+  Item *original_arg0 = args[0];
   if (Item_bool_func2::resolve_type(thd)) return true;
+
+  if (args[0] != original_arg0) {
+    m_cmp_arg0 = args[0];
+    cmp.preserve_left_operand(args, m_cmp_arg0);
+    args[0] = original_arg0;
+  }
 
   set_nullable(true);
   set_data_type_from_item(args[0]);
