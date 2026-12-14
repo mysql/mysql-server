@@ -160,6 +160,7 @@ c1
 1
 SET GLOBAL debug= @saved_debug;
 CALL mtr.add_suppression("Failed to run 'after_sync' hook");
+CALL mtr.add_suppression("See the preceding binlog write or sync error");
 include/rpl/restart_server.inc [server_number=1]
 [connection slave]
 include/rpl/start_receiver.inc

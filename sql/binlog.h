@@ -69,6 +69,7 @@ class Transaction_boundary_parser;
 class binlog_cache_data;
 class user_var_entry;
 class Binlog_cache_storage;
+class Binlog_parallel_flush;
 
 struct Gtid;
 
@@ -106,6 +107,8 @@ struct Binlog_user_var_event {
   (mmap+fsync is two times faster than write+fsync)
 */
 class MYSQL_BIN_LOG : public TC_LOG {
+  friend class Binlog_parallel_flush;
+
  public:
   class Binlog_ofile;
 
@@ -134,8 +137,6 @@ class MYSQL_BIN_LOG : public TC_LOG {
   PSI_mutex_key m_key_LOCK_done;
   /** The PFS instrumentation key for @ LOCK_flush_queue. */
   PSI_mutex_key m_key_LOCK_flush_queue;
-  /** The PFS instrumentation key for @ LOCK_sync_queue. */
-  PSI_mutex_key m_key_LOCK_sync_queue;
   /** The PFS instrumentation key for @ LOCK_wait_for_group_turn. */
   PSI_mutex_key m_key_LOCK_wait_for_group_turn;
   /** The PFS instrumentation key for @ COND_done. */
@@ -205,11 +206,12 @@ class MYSQL_BIN_LOG : public TC_LOG {
   /**
     Increment the prepared XID counter.
    */
-  void inc_prep_xids(THD *thd);
+  void inc_prep_xids();
 
   /**
     Decrement the prepared XID counter.
 
+    @param thd  Session owning the reference, or nullptr for a group reference
     Signal m_prep_xids_cond if the counter reaches zero.
    */
   void dec_prep_xids(THD *thd);
@@ -327,7 +329,7 @@ class MYSQL_BIN_LOG : public TC_LOG {
       PSI_mutex_key key_LOCK_after_commit_queue, PSI_mutex_key key_LOCK_done,
       PSI_mutex_key key_LOCK_flush_queue, PSI_mutex_key key_LOCK_log,
       PSI_mutex_key key_LOCK_binlog_end_pos, PSI_mutex_key key_LOCK_sync,
-      PSI_mutex_key key_LOCK_sync_queue, PSI_mutex_key key_LOCK_xids,
+      PSI_mutex_key key_LOCK_xids,
       PSI_mutex_key key_LOCK_log_info,
       PSI_mutex_key key_LOCK_wait_for_group_turn, PSI_cond_key key_COND_done,
       PSI_cond_key key_COND_flush_queue, PSI_cond_key key_update_cond,
@@ -342,7 +344,6 @@ class MYSQL_BIN_LOG : public TC_LOG {
     m_key_LOCK_after_commit_queue = key_LOCK_after_commit_queue;
     m_key_LOCK_done = key_LOCK_done;
     m_key_LOCK_flush_queue = key_LOCK_flush_queue;
-    m_key_LOCK_sync_queue = key_LOCK_sync_queue;
 
     m_key_LOCK_log = key_LOCK_log;
     m_key_LOCK_binlog_end_pos = key_LOCK_binlog_end_pos;
@@ -498,6 +499,7 @@ class MYSQL_BIN_LOG : public TC_LOG {
     @param[in] queue  Thread queue for the stage
     @param[in] leave_mutex  Mutex that will be released when changing stage
     @param[in] enter_mutex  Mutex that will be taken when changing stage
+    @param[in] parallel_flush_index  Ordered parallel-flush group index, or 0
 
     @retval true  In case this thread did not become leader, the function
                   returns true *after* the leader has completed the commit
@@ -509,7 +511,8 @@ class MYSQL_BIN_LOG : public TC_LOG {
                   the processing.
   */
   bool change_stage(THD *thd, Commit_stage_manager::StageID stage, THD *queue,
-                    mysql_mutex_t *leave_mutex, mysql_mutex_t *enter_mutex);
+                    mysql_mutex_t *leave_mutex, mysql_mutex_t *enter_mutex,
+                    uint64_t parallel_flush_index = 0);
 
   /**
     Set thread variables used while flushing a transaction.
@@ -525,9 +528,6 @@ class MYSQL_BIN_LOG : public TC_LOG {
   void init_thd_variables(THD *thd, bool all, bool skip_commit);
 
   [[nodiscard]] int flush_cache_to_file(my_off_t *flush_end_pos);
-  [[nodiscard]] std::pair<int, my_off_t> flush_thread_caches(THD *thd);
-  void handle_binlog_flush_or_sync_error(THD *thd, bool need_lock_log,
-                                         const char *message);
   void reset_thread_caches(THD *thd);
 
   [[nodiscard]] std::pair<bool, bool> sync_binlog_file(bool force);
@@ -666,7 +666,12 @@ class MYSQL_BIN_LOG : public TC_LOG {
   void set_max_size(ulong max_size_arg);
 
   void update_binlog_end_pos(bool need_lock = true);
-  void update_binlog_end_pos(const char *file, my_off_t pos);
+  /**
+    Publish a binlog position and notify readers.
+
+    @param pos  Position to publish in the active binlog.
+  */
+  void update_binlog_end_pos(my_off_t pos);
 
   /**
     Wait until we get a signal that the binary log has been updated.
@@ -740,7 +745,8 @@ class MYSQL_BIN_LOG : public TC_LOG {
   bool assign_automatic_gtids_to_flush_group(THD *first_seen);
   bool write_transaction(THD *thd, binlog_cache_data *cache_data,
                          Binlog_event_writer *writer,
-                         bool parallelization_barrier);
+                         ulonglong immediate_commit_timestamp,
+                         int64 sequence_number, int64 last_committed);
 
   /**
      Write a dml into statement cache and then flush it into binlog. It writes

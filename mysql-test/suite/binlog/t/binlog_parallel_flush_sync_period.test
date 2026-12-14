@@ -1,0 +1,103 @@
+# ==== Purpose ====
+#
+# With sync_binlog=N > 1 the binary log is synced once N groups are written,
+# whether the flush thread writes them from the buffer or their leaders
+# write them straight into the file because they do not fit the buffer:
+#
+# 1. Two groups copied into the buffer.
+# 2. Two groups larger than the buffer.
+# 3. One group of each kind.
+#
+# In each case no sync follows the first group and one follows the second,
+# long before the fallback sync of sync_binlog_interval (100 s here).
+#
+# ==== Implementation ====
+#
+# The syncs of the binary log file are counted in
+# performance_schema.file_summary_by_event_name (COUNT_MISC). Each case
+# starts right after a sync woken for sync_binlog, so the count of groups
+# written since then is 0.
+
+--source include/have_binlog_format_row.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_sync_binlog = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_sync_binlog_interval = `SELECT @@GLOBAL.sync_binlog_interval`
+--let $saved_binlog_buffer_size = `SELECT @@GLOBAL.binlog_buffer_size`
+
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+SET GLOBAL binlog_buffer_size = 1048576;
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, b LONGBLOB) ENGINE = InnoDB;
+
+CREATE VIEW binlog_syncs AS
+  SELECT COUNT_MISC AS n FROM performance_schema.file_summary_by_event_name
+  WHERE EVENT_NAME = 'wait/io/file/sql/binlog';
+--let $syncs = SELECT n FROM binlog_syncs
+--let $small = INSERT INTO t1 (b) VALUES ('a')
+--let $large = INSERT INTO t1 (b) VALUES (REPEAT('x', 2 * 1048576))
+
+# Drain previous groups, then reach a sync_binlog=2 threshold so the
+# preserved counter starts the measured cases at zero.
+SET GLOBAL sync_binlog = 1;
+--eval $small
+SET GLOBAL sync_binlog = 2;
+--sleep 1
+--let $syncs_before_warmup = `$syncs`
+--disable_query_log
+--eval $small
+--let $syncs_after_warmup = `$syncs`
+if ($syncs_after_warmup == $syncs_before_warmup)
+{
+  --eval $small
+}
+--enable_query_log
+
+--let $case = 1
+while ($case <= 3)
+{
+  if ($case == 1)
+  {
+    --echo # 1. Two groups in the buffer.
+    --let $first = $small
+    --let $second = $small
+  }
+  if ($case == 2)
+  {
+    --echo # 2. Two groups written straight into the file.
+    --let $first = $large
+    --let $second = $large
+  }
+  if ($case == 3)
+  {
+    --echo # 3. One group of each kind.
+    --let $first = $small
+    --let $second = $large
+  }
+  --let $before = `$syncs`
+  --disable_query_log
+  --eval $first
+  --enable_query_log
+  --sleep 1
+  --let $assert_text = Case $case: no sync after the first group
+  --let $assert_cond = [$syncs] = $before
+  --source include/assert.inc
+
+  --disable_query_log
+  --eval $second
+  --enable_query_log
+  --let $wait_timeout = 20
+  --let $wait_condition = SELECT n > $before FROM binlog_syncs
+  --source include/wait_condition.inc
+  --let $assert_text = Case $case: one sync after the second group
+  --let $assert_cond = [$syncs] = $before + 1
+  --source include/assert.inc
+  --inc $case
+}
+
+DROP VIEW binlog_syncs;
+DROP TABLE t1;
+--eval SET GLOBAL binlog_buffer_size = $saved_binlog_buffer_size
+--eval SET GLOBAL sync_binlog_interval = $saved_sync_binlog_interval
+--eval SET GLOBAL sync_binlog = $saved_sync_binlog
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits

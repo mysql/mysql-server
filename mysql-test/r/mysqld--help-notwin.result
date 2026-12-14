@@ -110,6 +110,8 @@ The following options may be given as the first argument:
  System. Attempt to specify a network namespace for a
  platform that doesn't support it results in error during
  socket creation.
+ --binlog-buffer-size=#
+ Size of the buffer of binlog_parallel_flush
  --binlog-cache-size=# 
  The size of the transactional cache for updates to
  transactional engines for the binary log. If you often
@@ -157,15 +159,10 @@ The following options may be given as the first argument:
  query accessing an NDBCLUSTER table. This option is
  deprecated and will be removed in a future version.
  --binlog-group-commit-sync-delay=# 
- The number of microseconds the server waits for the
- binary log group commit sync queue to fill before
- continuing. Default: 0. Min: 0. Max: 1000000.
+ This option is deprecated and has no effect. The binary
+ log is synced without a delay.
  --binlog-group-commit-sync-no-delay-count=# 
- If there are this many transactions in the commit sync
- queue and the server is waiting for more transactions to
- be enqueued (as set using
- --binlog-group-commit-sync-delay), the commit procedure
- resumes.
+ This option is deprecated and has no effect.
  --binlog-gtid-simple-recovery 
  If this option is enabled, the server does not open more
  than two binary logs when initializing GTID_PURGED and
@@ -1526,6 +1523,9 @@ The following options may be given as the first argument:
  removed in a future release).
  --sync-binlog=#     Synchronously flush binary log to disk after every #th
  write to the file. Use 0 to disable synchronous flushing
+ --sync-binlog-interval=#
+ Sync binlog to file every sync_binlog_interval
+ microsecond
  --sync-master-info=# 
  This option is deprecated. Use sync_source_info instead.
  --sync-relay-log=#  Synchronously flush relay log to disk after every #th
@@ -1693,6 +1693,7 @@ automatic-sp-privileges TRUE
 back-log 10000
 big-tables FALSE
 bind-address *
+binlog-buffer-size 1048576
 binlog-cache-size 32768
 binlog-checksum CRC32
 binlog-direct-non-transactional-updates FALSE
@@ -2068,6 +2069,7 @@ stored-program-definition-cache 256
 super-read-only FALSE
 symbolic-links FALSE
 sync-binlog 1
+sync-binlog-interval 1000000
 sync-master-info 10000
 sync-relay-log 10000
 sync-relay-log-info 10000

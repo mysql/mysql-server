@@ -39,6 +39,7 @@ INSERT INTO t1 VALUES(1);
 SELECT * FROM t1;
 SET GLOBAL debug= @saved_debug;
 CALL mtr.add_suppression("Failed to run 'after_sync' hook");
+CALL mtr.add_suppression("See the preceding binlog write or sync error");
 # Binlog is closed due to above error. Restart the server to
 # enable the binlog again to continue the test.
 --let $rpl_server_number= 1

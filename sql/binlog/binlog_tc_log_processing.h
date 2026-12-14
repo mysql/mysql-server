@@ -54,37 +54,6 @@ class Binlog_tc_log_processing {
                                     bool all) = 0;
 
   /**
-   *  Fetch and empty BINLOG_FLUSH_STAGE and COMMIT_ORDER_FLUSH_STAGE flush
-   *  queues and flush transactions to the disk, and unblock threads executing
-   *  slave preserve commit order.
-   *
-   *  @param[in] check_and_skip_flush_logs
-   *               if false then flush prepared records of transactions to the
-   *  log of storage engine. if true then flush prepared records of transactions
-   *  to the log of storage engine only if COMMIT_ORDER_FLUSH_STAGE queue is
-   *               non-empty.
-   *  @return Pointer to the first session of the BINLOG_FLUSH_STAGE stage
-   * queue.
-   */
-  [[nodiscard]] virtual THD *fetch_and_process_flush_stage_queue(
-      bool check_and_skip_flush_logs) = 0;
-
-  /**
-   * Execute the flush stage.
-   *
-   * @param binlog An instance of MYSQL_BIN_LOG upon which the
-   *               process_flush_stage_queue method executes
-   * @param[out] total_bytes_var Pointer to variable that will be set to total
-   *                             number of bytes flushed, or NULL.
-   *
-   * @param[out] out_queue_var  Pointer to the sessions queue in flush stage.
-   * @return Error code on error, zero on success
-   */
-  [[nodiscard]] virtual int process_flush_stage_queue(MYSQL_BIN_LOG *binlog,
-                                                      my_off_t *total_bytes_var,
-                                                      THD **out_queue_var) = 0;
-
-  /**
    * Rolls back the underlying transaction in storage engines.
    * Determines if the transaction to rollback is attached to the `thd`
    * parameter or, instead, the `thd` parameter holds the XID for a detached

@@ -18,6 +18,8 @@ activate_all_roles_on_login
 activate_all_roles_on_login
 authentication_policy
 authentication_policy
+binlog_buffer_size
+binlog_buffer_size
 binlog_encryption
 binlog_encryption
 binlog_expire_logs_auto_purge
@@ -171,6 +173,8 @@ sql_require_primary_key
 sql_slave_skip_counter
 sql_slave_skip_counter
 statement_id
+sync_binlog_interval
+sync_binlog_interval
 sync_master_info
 sync_master_info
 temptable_max_mmap

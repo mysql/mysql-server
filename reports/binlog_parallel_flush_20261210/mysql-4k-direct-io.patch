@@ -1,0 +1,51 @@
+--- a/storage/innobase/fil/fil0fil.cc
++++ b/storage/innobase/fil/fil0fil.cc
+@@ -5122,7 +5122,7 @@
+ 
+   /* Align the memory for file i/o if we might have O_DIRECT set */
+   auto page = ut::make_unique_aligned<byte[]>(
+-      UNIV_SECTOR_SIZE, page_size.physical() + page_size.logical());
++      UNIV_PAGE_SIZE_MAX, page_size.physical() + page_size.logical());
+ 
+   fsp_header_init_fields(page.get(), space_id, space_flags);
+   mach_write_to_4(page.get() + FIL_PAGE_ARCH_LOG_NO_OR_SPACE_ID, space_id);
+--- a/storage/innobase/os/os0file.cc
++++ b/storage/innobase/os/os0file.cc
+@@ -998,7 +998,7 @@
+ }
+ 
+ byte *os_block_get_frame(const file::Block *block) noexcept {
+-  return (static_cast<byte *>(ut_align(block->m_ptr, UNIV_SECTOR_SIZE)));
++  return (static_cast<byte *>(ut_align(block->m_ptr, UNIV_PAGE_SIZE_MAX)));
+ }
+ 
+ file::Block *os_alloc_block() noexcept {
+@@ -1019,7 +1019,7 @@
+ 
+       ptr = static_cast<byte *>(ut::malloc_withkey(
+           UT_NEW_THIS_FILE_PSI_KEY,
+-          sizeof(*block) + UNIV_PAGE_SIZE + UNIV_SECTOR_SIZE - 1));
++          sizeof(*block) + UNIV_PAGE_SIZE + UNIV_PAGE_SIZE_MAX - 1));
+ 
+       block = new (ptr) file::Block();
+       block->m_ptr = static_cast<byte *>(ptr + sizeof(*block));
+@@ -5161,8 +5161,8 @@
+ 
+   ut_ad(buf_size != 0);
+ 
+-  /* Align the buffer for possible unbuffered IO. */
+-  auto buf = ut::make_unique_aligned<byte[]>(UNIV_SECTOR_SIZE, buf_size);
++  /* Direct I/O can require a larger alignment than UNIV_SECTOR_SIZE. */
++  auto buf = ut::make_unique_aligned<byte[]>(UNIV_PAGE_SIZE_MAX, buf_size);
+ 
+   const auto end_offset = offset + length;
+   os_offset_t bytes_written_since_last_flush = 0;
+@@ -5951,7 +5951,7 @@
+     ut_a(it->m_ptr == nullptr);
+ 
+     it->m_ptr = static_cast<byte *>(ut::aligned_alloc_withkey(
+-        UT_NEW_THIS_FILE_PSI_KEY, UNIV_PAGE_SIZE, UNIV_SECTOR_SIZE));
++        UT_NEW_THIS_FILE_PSI_KEY, UNIV_PAGE_SIZE, UNIV_PAGE_SIZE_MAX));
+ 
+     ut_a(it->m_ptr != nullptr);
+   }

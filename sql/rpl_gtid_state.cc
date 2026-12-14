@@ -158,7 +158,6 @@ void Gtid_state::broadcast_owned_sidnos(const THD *thd) {
 
 void Gtid_state::update_commit_group(THD *first_thd) {
   DBUG_TRACE;
-  mysql_mutex_assert_owner(mysql_bin_log.get_commit_lock());
 
   for (THD *thd = first_thd; thd != nullptr; thd = thd->next_to_commit) {
     thd->call_actions_before_gtid_state_update(thd->commit_error !=
@@ -178,7 +177,16 @@ void Gtid_state::update_commit_group(THD *first_thd) {
   global_tsid_lock->rdlock();
   DEBUG_SYNC(first_thd, "update_gtid_state_after_global_tsid_lock");
 
-  update_gtids_impl_lock_sidnos(first_thd);
+  Prealloced_array<bool, 64> commit_group_sidnos(
+      key_memory_Gtid_state_group_commit_sidno,
+      static_cast<size_t>(tsid_map->get_max_sidno()) + 1);
+  if (commit_group_sidnos.size() !=
+      static_cast<size_t>(tsid_map->get_max_sidno()) + 1) {
+    global_tsid_lock->unlock();
+    return;
+  }
+
+  update_gtids_impl_lock_sidnos(first_thd, &commit_group_sidnos);
 
   for (THD *thd = first_thd; thd != nullptr; thd = thd->next_to_commit) {
     bool is_commit = (thd->commit_error != THD::CE_COMMIT_ERROR);
@@ -205,7 +213,7 @@ void Gtid_state::update_commit_group(THD *first_thd) {
     update_gtids_impl_end(thd, more_trx_with_same_gtid_next);
   }
 
-  update_gtids_impl_broadcast_and_unlock_sidnos();
+  update_gtids_impl_broadcast_and_unlock_sidnos(&commit_group_sidnos);
 
   global_tsid_lock->unlock();
 
@@ -602,7 +610,6 @@ enum_return_status Gtid_state::ensure_sidno() {
     PROPAGATE_REPORTED_ERROR(lost_gtids.ensure_sidno(sidno));
     PROPAGATE_REPORTED_ERROR(owned_gtids.ensure_sidno(sidno));
     PROPAGATE_REPORTED_ERROR(tsid_locks.ensure_index(sidno));
-    PROPAGATE_REPORTED_ERROR(ensure_commit_group_sidnos(sidno));
     sidno = tsid_map->get_max_sidno();
     assert(executed_gtids.get_max_sidno() >= sidno);
     assert(gtids_only_in_table.get_max_sidno() >= sidno);
@@ -610,7 +617,6 @@ enum_return_status Gtid_state::ensure_sidno() {
     assert(lost_gtids.get_max_sidno() >= sidno);
     assert(owned_gtids.get_max_sidno() >= sidno);
     assert(tsid_locks.get_max_index() >= sidno);
-    assert(commit_group_sidnos.size() >= (unsigned int)sidno);
   }
   RETURN_OK;
 }
@@ -893,25 +899,27 @@ void Gtid_state::update_gtids_impl_lock_sidno(rpl_sidno sidno) {
   lock_sidno(sidno);
 }
 
-void Gtid_state::update_gtids_impl_lock_sidnos(THD *first_thd) {
-  /* Define which sidnos should be locked to be updated */
+void Gtid_state::update_gtids_impl_lock_sidnos(
+    THD *first_thd, Prealloced_array<bool, 64> *commit_group_sidnos) {
+  /* Define which sidnos should be locked to be updated. */
   for (THD *thd = first_thd; thd != nullptr; thd = thd->next_to_commit) {
     if (thd->owned_gtid.sidno > 0) {
       DBUG_PRINT("info",
                  ("Setting sidno %d to be locked", thd->owned_gtid.sidno));
-      commit_group_sidnos[thd->owned_gtid.sidno] = true;
+      (*commit_group_sidnos)[thd->owned_gtid.sidno] = true;
     } else if (thd->owned_gtid.sidno == THD::OWNED_SIDNO_GTID_SET)
 #ifdef HAVE_GTID_NEXT_LIST
       for (rpl_sidno i = 1; i < thd->owned_gtid_set.max_sidno; i++)
-        if (owned_gtid_set.contains_sidno(i)) commit_group_sidnos[i] = true;
+        if (owned_gtid_set.contains_sidno(i)) (*commit_group_sidnos)[i] = true;
 #else
       assert(0);
 #endif
   }
 
-  /* Take the sidno_locks in order */
-  for (rpl_sidno i = 1; i < (rpl_sidno)commit_group_sidnos.size(); i++)
-    if (commit_group_sidnos[i]) update_gtids_impl_lock_sidno(i);
+  /* Take the sidno_locks in order. */
+  for (rpl_sidno i = 1; i < static_cast<rpl_sidno>(commit_group_sidnos->size());
+       i++)
+    if ((*commit_group_sidnos)[i]) update_gtids_impl_lock_sidno(i);
 }
 
 void Gtid_state::update_gtids_impl_own_gtid(THD *thd, bool is_commit) {
@@ -982,12 +990,12 @@ void Gtid_state::update_gtids_impl_broadcast_and_unlock_sidno(rpl_sidno sidno) {
   unlock_sidno(sidno);
 }
 
-void Gtid_state::update_gtids_impl_broadcast_and_unlock_sidnos() {
-  for (rpl_sidno i = 1; i < (rpl_sidno)commit_group_sidnos.size(); i++)
-    if (commit_group_sidnos[i]) {
+void Gtid_state::update_gtids_impl_broadcast_and_unlock_sidnos(
+    Prealloced_array<bool, 64> *commit_group_sidnos) {
+  for (rpl_sidno i = 1; i < static_cast<rpl_sidno>(commit_group_sidnos->size());
+       i++)
+    if ((*commit_group_sidnos)[i])
       update_gtids_impl_broadcast_and_unlock_sidno(i);
-      commit_group_sidnos[i] = false;
-    }
 }
 
 void Gtid_state::update_gtids_impl_own_anonymous(THD *thd, bool *more_trx) {
@@ -1020,20 +1028,4 @@ void Gtid_state::update_gtids_impl_own_nothing(THD *thd [[maybe_unused]]) {
 
 void Gtid_state::update_gtids_impl_end(THD *thd, bool more_trx) {
   if (!more_trx) end_gtid_violating_transaction(thd);
-}
-
-enum_return_status Gtid_state::ensure_commit_group_sidnos(rpl_sidno sidno) {
-  DBUG_TRACE;
-  tsid_lock->assert_some_wrlock();
-  /*
-    As we use the sidno as index of commit_group_sidnos and there is no
-    sidno=0, the array size must be at least sidno + 1.
-  */
-  while ((commit_group_sidnos.size()) < (size_t)sidno + 1) {
-    if (commit_group_sidnos.push_back(false)) goto error;
-  }
-  RETURN_OK;
-error:
-  BINLOG_ERROR(("Out of memory."), (ER_OUT_OF_RESOURCES, MYF(0)));
-  RETURN_REPORTED_ERROR;
 }

@@ -1,0 +1,149 @@
+!include include/default_mysqld.cnf
+
+[mysqld]
+#
+# Common configuration of online instances
+#
+loose_performance_point_enabled=on
+loose_performance_tcp_write_wait_time_enabled=off
+loose_performance_point_iostat_interval=5
+loose_performance_point_lock_rwlock_enabled=off
+loose_opt_outline_enabled=off
+loose_opt_tablestat=off
+loose_opt_indexstat=off
+#character_set_server = utf8mb4
+#collation_server = utf8_general_ci
+max_heap_table_size = 67108864
+max_allowed_packet = 1073741824
+thread_stack = 262144
+interactive_timeout = 7200
+wait_timeout = 86400
+sort_buffer_size = 2097152
+read_buffer_size = 1048576
+read_rnd_buffer_size = 256K
+net_buffer_length = 16384
+thread_cache_size = 100
+ft_min_word_len = 4
+transaction_isolation = READ-COMMITTED
+tmp_table_size = 2097152
+core-file
+skip_name_resolve
+#skip_ssl
+
+loose_default_authentication_plugin = mysql_native_password
+max_connections = 5000
+max_user_connections = 5000
+max_prepared_stmt_count = 1728000
+
+binlog_cache_size = 1048576
+max_binlog_size = 500M
+sync_binlog = 1000
+binlog_format = ROW
+loose_gtid_mode = ON
+loose_enforce-gtid-consistency = 1
+
+innodb_buffer_pool_instances = 8
+innodb_file_per_table
+innodb_flush_log_at_trx_commit = 2
+innodb_log_buffer_size = 8M
+loose_innodb_log_files_in_group = 2
+loose_innod_redo_log_capacity = 8G
+innodb_max_dirty_pages_pct = 75
+innodb_flush_method = O_DIRECT
+innodb_lock_wait_timeout = 50
+innodb_doublewrite = 0
+innodb_rollback_on_timeout = OFF
+innodb_autoinc_lock_mode = 2
+innodb_purge_threads = 8
+innodb_io_capacity = 20000
+innodb_io_capacity_max = 40000
+innodb_buffer_pool_chunk_size=33554432
+
+autocommit = ON
+innodb_deadlock_detect = ON
+event_scheduler = OFF
+performance_schema = ON
+
+#
+# 8C16G configuration by default
+#
+join_buffer_size = 1048576
+innodb_buffer_pool_size = 12884901888
+loose_innodb_log_file_size = 8G
+loose_innodb_redo_log_capacity = 6G
+innodb_lru_scan_depth = 1024
+innodb_open_files = 2000
+
+table_open_cache = 2048
+table_open_cache_instances = 8
+
+innodb_read_io_threads = 4
+innodb_write_io_threads = 4
+
+
+loose_thread_pool_enabled=off
+loose_binlog_buffer_size = 100000000
+table_open_cache = 8000
+table_open_cache_instances=8
+innodb_buffer_pool_size = 197568495616
+loose_innodb_log_file_size = 10G
+innodb_lru_scan_depth = 8192
+innodb_open_files = 8000
+table_open_cache = 8192
+table_open_cache_instances = 16
+
+innodb_read_io_threads = 8
+innodb_write_io_threads = 8
+#
+# For performance test.
+#
+max-binlog-size=1GB
+loose_enforce-gtid-consistency=on
+binlog-order-commits=0
+binlog-checksum=0
+loose_replica_preserve_commit_order=OFF
+#transaction_write_set_extraction=ON
+thread-cache-size=1000
+loose_persist_binlog_to_redo=on
+
+#innodb_numa_interleave=1
+#innodb_checksum_algorithm=none
+innodb_sync_array_size=128
+#innodb_log_checksums=0
+innodb_doublewrite=0
+innodb_use_native_aio=1
+#innodb_spin_wait_delay=6
+loose_innodb_log_file_size=10G
+#innodb_log_compressed_pages=off
+#innodb_flush_sync=off
+#innodb_undo_log_truncate=off
+#innodb_change_buffering=all
+loose_innodb_rds_flashback_enabled=off
+loose_innodb_rds_flashback_task_enabled=off
+
+#large-pages=on
+general_log=0
+back_log=1500
+max_prepared_stmt_count=512000
+#ssl=0
+
+# Monitoring
+innodb_monitor_enable = '%'
+performance_schema=OFF
+#performance-schema-instrument='wait/%=OFF'
+#performance-schema-instrument='%=OFF'
+#performance-schema-instrument='memory/%=OFF'
+#performance-schema-instrument='stage/%=OFF'
+#performance-schema-instrument='wait/io/%=OFF'
+#performance-schema-instrument='wait/synch/mutex/innodb/%=OFF'
+
+#loose-thread-pool-size=1
+loose-thread-pool-oversubscribe=64
+loose-thread-pool-normal-weights=50
+#loose-thread-pool-enabled=1
+
+[mysqld.1]
+port=4000
+[ENV]
+MASTER_MYPORT=              @mysqld.1.port
+MASTER_MYSOCK=              @mysqld.1.socket

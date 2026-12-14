@@ -1,0 +1,81 @@
+# ==== Purpose ====
+#
+# Rotating the binary log waits until every transaction of a parallel flush
+# group is committed in the engines, not only its leader, so that crash
+# recovery, which reads only the last binary log, never needs an earlier one.
+#
+# ==== Implementation ====
+#
+# 1. A leader (timestamp 100) and a follower (timestamp 200) commit in one
+#    group: the leader is held after it took LOCK_log and before it takes
+#    the flush queue until the follower joins, then just before it commits
+#    the follower in the engines.
+# 2. FLUSH BINARY LOGS must wait for prepared transactions.
+# 3. Once the follower is committed, the rotation completes.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+# Parallel flush is not used while commit order is preserved.
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+--let $file_before = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+--let $debug_point = syncpoint_before_commit_in_engines_200
+--source include/add_debug_point.inc
+
+--echo # 1. Leader and follower in one group.
+--connect (con_leader, localhost, root,,)
+SET TIMESTAMP = 100;
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+--send INSERT INTO t1 VALUES (1)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+--connect (con_follower, localhost, root,,)
+SET TIMESTAMP = 200;
+--send INSERT INTO t1 VALUES (2)
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'INSERT INTO t1 VALUES (2)' AND PROCESSLIST_STATE = 'waiting for handler commit'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL go';
+SET DEBUG_SYNC = 'now WAIT_FOR reached_before_commit_in_engines_200';
+
+--echo # 2. The follower is prepared, the rotation waits.
+--connect (con_flush, localhost, root,,)
+--send FLUSH BINARY LOGS
+--connection default
+--sleep 1
+--let $assert_text = FLUSH BINARY LOGS is still waiting
+--let $assert_cond = [SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_INFO = "FLUSH BINARY LOGS"] = 1
+--source include/assert.inc
+
+--echo # 3. The follower is committed, the rotation completes.
+--let $debug_point = syncpoint_before_commit_in_engines_200
+--source include/remove_debug_point.inc
+SET DEBUG_SYNC = 'now SIGNAL continue_before_commit_in_engines_200';
+--connection con_flush
+--reap
+--connection con_leader
+--reap
+--connection con_follower
+--reap
+--connection default
+--let $file_after = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $assert_text = The binary log rotated
+--let $assert_cond = "$file_before" != "$file_after"
+--source include/assert.inc
+SELECT * FROM t1 ORDER BY id;
+
+--disconnect con_leader
+--disconnect con_follower
+--disconnect con_flush
+DROP TABLE t1;
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order
+SET DEBUG_SYNC = 'RESET';

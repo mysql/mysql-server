@@ -4024,7 +4024,7 @@ class Gtid_log_event : public mysql::binlog::event::Gtid_event,
 
   size_t get_data_size() override {
     if (is_tagged()) {
-      auto size_calculated = Encoder_type::get_size(*this);
+      auto size_calculated = get_tagged_payload_size();
       DBUG_EXECUTE_IF("add_unknown_ignorable_fields_to_gtid_log_event",
                       { size_calculated += 2; });
       return size_calculated;

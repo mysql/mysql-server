@@ -1,0 +1,56 @@
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+CREATE PROCEDURE fill_queue()
+BEGIN
+DECLARE i INT DEFAULT 1;
+WHILE i <= 5118 DO
+INSERT INTO t1 VALUES (i, 'buffered');
+COMMIT;
+SET i = i + 1;
+END WHILE;
+END|
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (0, 'sync');
+SET GLOBAL sync_binlog = 0;
+CALL fill_queue();
+SET DEBUG_SYNC = 'binlog_parallel_flush_direct_before_publish SIGNAL direct_written';
+INSERT INTO t1 VALUES (6000, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET DEBUG_SYNC = 'now WAIT_FOR direct_written';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SELECT COUNT(*) FROM t1;
+COUNT(*)
+5120
+TRUNCATE TABLE t1;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (0, 'sync');
+SET GLOBAL sync_binlog = 0;
+CALL fill_queue();
+SET DEBUG_SYNC = 'binlog_parallel_flush_direct_before_publish SIGNAL failed_direct_written';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL unexpected_after_sync';
+INSERT INTO t1 VALUES (6000, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET DEBUG_SYNC = 'now WAIT_FOR failed_direct_written';
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+SET DEBUG_SYNC = 'now WAIT_FOR unexpected_after_sync TIMEOUT 0';
+Warnings:
+Warning	1639	debug sync point wait timed out
+SELECT COUNT(*) FROM t1;
+COUNT(*)
+5120
+SET DEBUG_SYNC = 'RESET';
+# restart
+DROP PROCEDURE fill_queue;
+DROP TABLE t1;
+SET GLOBAL binlog_error_action = 'SAVED_ACTION';
+SET GLOBAL sync_binlog = SAVED_SYNC;
+SET GLOBAL sync_binlog_interval = SAVED_INTERVAL;
+SET GLOBAL binlog_order_commits = SAVED_ORDER;

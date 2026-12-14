@@ -7,6 +7,26 @@ AS unified_parent_thread_id,
 FROM performance_schema.threads
 WHERE name LIKE 'thread/sql%'
 ORDER BY name;
+name	thread/sql/binlog_flush_thread
+type	BACKGROUND
+processlist_user	NULL
+processlist_host	NULL
+processlist_db	NULL
+processlist_command	NULL
+processlist_info	NULL
+unified_parent_thread_id	unified parent_thread_id
+role	NULL
+instrumented	YES
+name	thread/sql/binlog_sync_thread
+type	BACKGROUND
+processlist_user	NULL
+processlist_host	NULL
+processlist_db	NULL
+processlist_command	NULL
+processlist_info	NULL
+unified_parent_thread_id	unified parent_thread_id
+role	NULL
+instrumented	YES
 name	thread/sql/compress_gtid_table
 type	FOREGROUND
 processlist_user	NULL
@@ -123,6 +143,8 @@ WHERE t1.name LIKE 'thread/sql%'
 ORDER BY parent_thread_name, child_thread_name;
 parent_thread_name	child_thread_name
 thread/sql/event_scheduler	thread/sql/event_worker
+thread/sql/main	thread/sql/binlog_flush_thread
+thread/sql/main	thread/sql/binlog_sync_thread
 thread/sql/main	thread/sql/compress_gtid_table
 thread/sql/main	thread/sql/one_connection
 thread/sql/main	thread/sql/rpl_opt_tracker

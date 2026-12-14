@@ -1,31 +1,9 @@
 # ==== Purpose ====
 #
-# This test tries to sync the binary log in the middle of a rotate,
-# when the old binlog file has been closed and new binlog file has not yet
-# opened.
-#
-# This cannot happen when the syncing client updates an InnoDB table,
-# because InnoDB will increment MYSQL_BIN_LOG::m_prep_xids before
-# flush and decrement it after commit, and rotate will only close the
-# file when m_prep_xids==0, and the rotate holds LOCK_log to prevent
-# new threads from entering the flush stage and subsequently the sync
-# stage while the binlog is closed.
-#
-# But if the syncing client only updates a MyISAM table, it does not
-# increment m_prep_xids.  Then we rely on a different mechanism to
-# avoid calling sync on a closed file descriptor: rotate holds
-# LOCK_sync while closing the file and setting it to NULL.  It is
-# still possible that INSERT tries to sync while the file is closed:
-# between the flush and sync stages there is a point in time where it
-# is has released LOCK_log and not yet acquired LOCK_sync.  If the
-# syncing client is in this stage while the rotating thread closes the
-# file, then the syncing client can go ahead and try to sync the file
-# after the rotating client has released LOCK_sync.  However, at this
-# point the file is NULL, and that will make the syncing client skip
-# the sync.
-#
-# We test exactly this scenario, to verify that sync does not crash
-# even if the file is NULL.
+# A MyISAM group paused between flush and sync keeps a prepared-XID
+# reference in parallel flush. Rotation must wait for the group to finish
+# before closing the binary log, then it may proceed without a sync on a
+# closed file.
 #
 # ==== Related Bugs and Worklogs ====
 #
@@ -64,14 +42,14 @@ SET DEBUG_SYNC= 'now WAIT_FOR holding_between_flush_and_sync';
 # the new file.
 SET DEBUG_SYNC= 'binlog_rotate_between_close_and_open SIGNAL
   holding_between_close_and_open WAIT_FOR continue_rotate_binlog_file';
+SET DEBUG_SYNC= 'waiting_for_prepared_xids SIGNAL rotation_waiting_for_group';
 # Rotate the binary log
 --send FLUSH LOGS
 
-# Wait until the server reaches the debug sync point while rotating the
-# binary log
+# Rotation must wait for the MyISAM group to leave parallel flush.
 --let $rpl_connection_name= default
 --source include/connection.inc
-SET DEBUG_SYNC= 'now WAIT_FOR holding_between_close_and_open';
+SET DEBUG_SYNC= 'now WAIT_FOR rotation_waiting_for_group';
 
 # Let the INSERT sync and continue
 SET DEBUG_SYNC= 'now SIGNAL continue_between_flush_and_sync';
@@ -83,6 +61,7 @@ SET DEBUG_SYNC= 'now SIGNAL continue_between_flush_and_sync';
 
 --let $rpl_connection_name= default
 --source include/connection.inc
+SET DEBUG_SYNC= 'now WAIT_FOR holding_between_close_and_open';
 # Let the binary log rotate to continue
 SET DEBUG_SYNC = 'now SIGNAL continue_rotate_binlog_file';
 

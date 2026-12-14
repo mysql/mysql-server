@@ -1,0 +1,24 @@
+--source include/have_log_bin.inc
+
+let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`;
+let $saved_sync_binlog = `SELECT @@GLOBAL.sync_binlog`;
+
+CREATE TABLE t1 (id INT PRIMARY KEY, value INT) ENGINE = InnoDB;
+
+# With sync_binlog=1, the committing session waits for the sync thread.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (1, 10);
+
+INSERT INTO t1 VALUES (2, 20);
+
+# With any other sync period, it waits only for the flush thread.
+SET GLOBAL sync_binlog = 1000;
+INSERT INTO t1 VALUES (3, 30);
+INSERT INTO t1 VALUES (4, 40);
+
+SELECT * FROM t1 ORDER BY id;
+
+DROP TABLE t1;
+eval SET GLOBAL sync_binlog = $saved_sync_binlog;
+eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits;

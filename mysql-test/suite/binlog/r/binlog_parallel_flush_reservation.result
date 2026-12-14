@@ -1,0 +1,30 @@
+call mtr.add_suppression("Buffered binlog copy .* reserved");
+call mtr.add_suppression("Attempting backtrace. You can use the following information to find out");
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE=InnoDB;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (1);
+SET SESSION debug = '+d,reserve_pos_shorter';
+INSERT INTO t1 VALUES (2);
+ERROR HY000: Lost connection to MySQL server during query
+SELECT * FROM t1 ORDER BY id;
+id
+1
+include/assert_grep.inc [The reservation violation is logged]
+1
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (1);
+SET SESSION debug = '+d,reserve_pos_longer';
+INSERT INTO t1 VALUES (2);
+ERROR HY000: Lost connection to MySQL server during query
+SELECT * FROM t1 ORDER BY id;
+id
+1
+include/assert_grep.inc [The reservation violation is logged]
+1
+DROP TABLE t1;

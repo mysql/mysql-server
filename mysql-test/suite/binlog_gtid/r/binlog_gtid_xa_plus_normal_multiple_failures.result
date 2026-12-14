@@ -40,36 +40,36 @@ INSERT INTO t VALUES (20);
 XA END '20';
 XA PREPARE '20';
 ==== 2. Issue all the statements that hang on sync points ====
-* 1: COMMIT @ bgc_after_enrolling_for_sync_stage
+* 1: COMMIT @ after_binlog_write_before_engine_commit
 SET @@session.gtid_next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1';
 BEGIN; INSERT INTO t VALUES (1);;
-include/execute_to_conditional_timestamp_sync_point.inc [bgc_after_enrolling_for_sync_stage]
+include/execute_to_conditional_timestamp_sync_point.inc [after_binlog_write_before_engine_commit]
 COMMIT;
 Expected recovery action for 1: C
 Expected resulting transaction state for 1: C
-* 2: XA PREPARE '2' @ bgc_after_enrolling_for_sync_stage
+* 2: XA PREPARE '2' @ after_binlog_write_before_engine_commit
 SET @@session.gtid_next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:2';
 XA START '2'; INSERT INTO t VALUES (2); XA END '2';;
-include/execute_to_conditional_timestamp_sync_point.inc [bgc_after_enrolling_for_sync_stage]
+include/execute_to_conditional_timestamp_sync_point.inc [after_binlog_write_before_engine_commit]
 XA PREPARE '2';
 Expected recovery action for 2: P
 Expected resulting transaction state for 2: P
-* 3: XA COMMIT '3' ONE PHASE @ bgc_after_enrolling_for_sync_stage
+* 3: XA COMMIT '3' ONE PHASE @ after_binlog_write_before_engine_commit
 SET @@session.gtid_next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:3';
 XA START '3'; INSERT INTO t VALUES (3); XA END '3';;
-include/execute_to_conditional_timestamp_sync_point.inc [bgc_after_enrolling_for_sync_stage]
+include/execute_to_conditional_timestamp_sync_point.inc [after_binlog_write_before_engine_commit]
 XA COMMIT '3' ONE PHASE;
 Expected recovery action for 3: C
 Expected resulting transaction state for 3: C
-* 4: XA COMMIT '4' @ bgc_after_enrolling_for_sync_stage
+* 4: XA COMMIT '4' @ after_binlog_write_before_engine_commit
 SET @@session.gtid_next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:4';
-include/execute_to_conditional_timestamp_sync_point.inc [bgc_after_enrolling_for_sync_stage]
+include/execute_to_conditional_timestamp_sync_point.inc [after_binlog_write_before_engine_commit]
 XA COMMIT '4';
 Expected recovery action for 4: C
 Expected resulting transaction state for 4: C
-* 5: XA ROLLBACK '5' @ bgc_after_enrolling_for_sync_stage
+* 5: XA ROLLBACK '5' @ after_binlog_write_before_engine_commit
 SET @@session.gtid_next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:5';
-include/execute_to_conditional_timestamp_sync_point.inc [bgc_after_enrolling_for_sync_stage]
+include/execute_to_conditional_timestamp_sync_point.inc [after_binlog_write_before_engine_commit]
 XA ROLLBACK '5';
 Expected recovery action for 5: R
 Expected resulting transaction state for 5: R

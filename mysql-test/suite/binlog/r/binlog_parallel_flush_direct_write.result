@@ -1,0 +1,56 @@
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL max_allowed_packet = 67108864;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+RESET BINARY LOGS AND GTIDS;
+#
+# 1. A large group behind a group held in the buffer.
+#
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_flush';
+INSERT INTO t1 VALUES (1, 'a');
+INSERT INTO t1 VALUES (2, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_flush';
+# The large group follows the one written before it.
+@1=1
+@1=2
+#
+# 2. With sync_binlog=1 the large group waits for the sync thread.
+#
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (3, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+include/assert.inc [The synced direct write advances the published binlog position]
+#
+# A direct-write group with sync_binlog=0 does not wait for sync.
+#
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (5, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL sync_binlog = 1;
+DELETE FROM t1 WHERE id = 5;
+#
+# 3. IGNORE_ERROR: the write of a large group fails.
+#
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET SESSION debug = '+d,simulate_do_write_cache_failure';
+INSERT INTO t1 VALUES (4, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET SESSION debug = '-d,simulate_do_write_cache_failure';
+SELECT id, LENGTH(b) FROM t1 ORDER BY id;
+id	LENGTH(b)
+1	1
+2	2097152
+3	2097152
+4	2097152
+include/assert.inc [The binary log is closed]
+include/assert_grep.inc [The failed write closed the binary log]
+# restart
+# Nothing of the failed group is in the binary log.
+@1=1
+@1=2
+@1=3
+@1=5
+DROP TABLE t1;
+SET GLOBAL max_allowed_packet = SAVED;

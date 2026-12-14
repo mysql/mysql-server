@@ -1,0 +1,162 @@
+# ==== Purpose ====
+#
+# The flush and sync threads of binlog_parallel_flush are created at startup
+# and run until shutdown. The buffer is allocated at startup and replaced only
+# by binlog_buffer_size (1 MB to 1 GB):
+#
+# 1. The threads and a buffer of binlog_buffer_size bytes exist.
+# 2. A new binlog_buffer_size replaces the buffer when it is set, after the
+#    groups in the old buffer are written.
+# 3. Sizes below 1 MB are raised to 1 MB.
+# 4. A size which cannot be allocated is refused and the buffer is kept.
+# 5. A transaction larger than the buffer is written by the regular flush
+#    stage while the binary log stays open.
+#
+# The binary log written meanwhile must be readable.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+--source include/have_binlog_format_row.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_binlog_buffer_size = `SELECT @@GLOBAL.binlog_buffer_size`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+SET @saved_debug = @@GLOBAL.debug;
+
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, b LONGBLOB) ENGINE = InnoDB;
+
+--let $mb = 1048576
+# In MB, since a debug build counts a small header for each allocation.
+CREATE VIEW buffer_memory AS
+  SELECT CURRENT_NUMBER_OF_BYTES_USED DIV 1048576 AS mb
+  FROM performance_schema.memory_summary_global_by_event_name
+  WHERE EVENT_NAME =
+    'memory/sql/Binlog_parallel_flush::binlog_buffer';
+CREATE VIEW writer_threads AS
+  SELECT COUNT(*) AS n FROM performance_schema.threads
+  WHERE NAME IN ('thread/sql/binlog_flush_thread',
+                 'thread/sql/binlog_sync_thread');
+--let $buffer_mb = SELECT mb FROM buffer_memory
+--let $threads = SELECT n FROM writer_threads
+
+--echo # 1. The threads and the buffer.
+--let $assert_text = Two threads and a buffer of binlog_buffer_size
+--let $assert_cond = [$buffer_mb] = @@GLOBAL.binlog_buffer_size DIV $mb AND [$threads] = 2
+--source include/assert.inc
+INSERT INTO t1 (b) VALUES ('a');
+INSERT INTO t1 (b) VALUES ('b');
+
+--connect (con1, localhost, root,,)
+--connect (con2, localhost, root,,)
+--connection default
+--echo # 2. A new size replaces the buffer when it is set.
+--eval SET GLOBAL binlog_buffer_size = 28 * $mb
+--let $assert_text = The buffer has the new size before any commit
+--let $assert_cond = [$buffer_mb] = 28
+--source include/assert.inc
+INSERT INTO t1 (b) VALUES ('e');
+
+--connection con1
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copied WAIT_FOR publish';
+--send INSERT INTO t1 (b) VALUES (REPEAT('p', 1000))
+
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR copied';
+--connect (con3, localhost, root,,)
+--connection con2
+--send_eval SET GLOBAL binlog_buffer_size = 36 * $mb
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog write queue empty' AND PROCESSLIST_INFO LIKE 'SET GLOBAL binlog_buffer_size%'
+--source include/wait_condition.inc
+# The new buffer is allocated before the old one is drained and freed.
+--let $assert_text = The old buffer is not freed while a group is in it
+--let $assert_cond = [$buffer_mb] = 28 + 36
+--source include/assert.inc
+# A concurrent SET replaces the buffer after the first one, so the buffer
+# and the variable end with the same size. The first SET holds the global
+# variable locks while it waits, so con3 is connected before.
+--connection con3
+--send_eval SET GLOBAL binlog_buffer_size = 44 * $mb
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE 'SET GLOBAL binlog_buffer_size = 44%'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL publish';
+
+--connection con1
+--reap
+--connection con2
+--reap
+--connection con3
+--reap
+--disconnect con3
+--connection default
+--let $assert_text = The buffer is replaced by the last SET, as the variable
+--let $assert_cond = [$buffer_mb] = 44 AND @@GLOBAL.binlog_buffer_size = 44 * $mb
+--source include/assert.inc
+INSERT INTO t1 (b) VALUES ('f');
+
+--echo # 3. Sizes below 1 MB are raised to 1 MB.
+SET GLOBAL binlog_buffer_size = 0;
+--let $assert_text = The buffer has the smallest size
+--let $assert_cond = [$buffer_mb] = 1 AND @@GLOBAL.binlog_buffer_size = $mb
+--source include/assert.inc
+INSERT INTO t1 (b) VALUES ('g');
+
+--eval SET GLOBAL binlog_buffer_size = 20 * $mb
+INSERT INTO t1 (b) VALUES ('h');
+--let $assert_text = A buffer of 20 MB
+--let $assert_cond = [$buffer_mb] = 20
+--source include/assert.inc
+
+--echo # 4. A size which cannot be allocated is refused.
+SET GLOBAL debug = '+d,binlog_parallel_flush_buffer_oom';
+--error ER_OUTOFMEMORY
+--eval SET GLOBAL binlog_buffer_size = 24 * $mb
+SET GLOBAL debug = @saved_debug;
+--let $assert_text = The buffer and the variable keep their size
+--let $assert_cond = [$buffer_mb] = 20 AND @@GLOBAL.binlog_buffer_size = 20 * $mb
+--source include/assert.inc
+INSERT INTO t1 (b) VALUES ('i');
+
+--echo # 5. A transaction larger than the buffer takes the regular path.
+--connection con1
+BEGIN;
+--echo # 25 rows of 1 MB
+--disable_query_log
+--let $i = 0
+while ($i < 25)
+{
+  --eval INSERT INTO t1 (b) VALUES (REPEAT('x', $mb))
+  --inc $i
+}
+--enable_query_log
+COMMIT;
+--connection default
+--let $assert_text = The buffer keeps its size
+--let $assert_cond = [$buffer_mb] = 20
+--source include/assert.inc
+--let $assert_text = The binary log is open
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" <> "No such row"
+--source include/assert.inc
+INSERT INTO t1 (b) VALUES ('j');
+SELECT COUNT(*), SUM(LENGTH(b)) FROM t1;
+
+--echo # The binary log written so far is readable.
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+FLUSH BINARY LOGS;
+--let $datadir = `SELECT @@datadir`
+--exec $MYSQL_BINLOG --verify-binlog-checksum $datadir/$binlog_file > /dev/null
+
+--disconnect con1
+--disconnect con2
+
+DROP VIEW buffer_memory;
+DROP VIEW writer_threads;
+DROP TABLE t1;
+--eval SET GLOBAL binlog_buffer_size = $saved_binlog_buffer_size
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order

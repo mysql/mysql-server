@@ -1,0 +1,43 @@
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("Buffered binlog copy .* reserved");
+call mtr.add_suppression("Attempting backtrace. You can use the following information to find out");
+
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE=InnoDB;
+--let $datadir = `SELECT @@datadir`
+--let $injection = reserve_pos_shorter
+--let $diagnostic = Buffered binlog copy exceeds its reserved length
+--let $runs = 2
+while ($runs)
+{
+  SET GLOBAL binlog_error_action = IGNORE_ERROR;
+  SET GLOBAL sync_binlog = 1;
+  FLUSH BINARY LOGS;
+  --let $file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+  TRUNCATE TABLE t1;
+  INSERT INTO t1 VALUES (1);
+
+  --eval SET SESSION debug = '+d,$injection'
+  --exec echo "wait" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
+  --error CR_SERVER_LOST
+  INSERT INTO t1 VALUES (2);
+  --source include/wait_until_disconnected.inc
+  --exec echo "restart" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
+  --source include/wait_until_connected_again.inc
+  SELECT * FROM t1 ORDER BY id;
+
+  --let $assert_file = $MYSQLTEST_VARDIR/log/mysqld.1.err
+  --let $assert_select = $diagnostic
+  --let $assert_count = 1
+  --let $assert_text = The reservation violation is logged
+  --source include/assert_grep.inc
+  # Do not use a pipeline: mysqlbinlog must itself succeed.
+  --exec $MYSQL_BINLOG -v $datadir/$file > $MYSQLTEST_VARDIR/tmp/pf_reservation.out
+  --exec grep -c "### INSERT INTO" $MYSQLTEST_VARDIR/tmp/pf_reservation.out
+  --remove_file $MYSQLTEST_VARDIR/tmp/pf_reservation.out
+  --let $injection = reserve_pos_longer
+  --let $diagnostic = Buffered binlog copy ended at position .* reserved end position is
+  --dec $runs
+}
+DROP TABLE t1;

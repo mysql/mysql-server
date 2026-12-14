@@ -1,0 +1,130 @@
+# A prepare error closes the binlog with and without earlier asynchronous I/O.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+call mtr.add_suppression("Attempting backtrace. You can use the following information to find out");
+
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+
+--echo # Prepare failure before parallel flush enters async mode.
+FLUSH BINARY LOGS;
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+INSERT INTO t1 VALUES (1);
+SET SESSION debug = '-d,binlog_parallel_flush_prepare_error';
+--let $assert_text = The prepare failure closed the binary log
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+SELECT * FROM t1;
+--source include/restart_mysqld.inc
+
+--echo # Prepare failure while an earlier sync is in progress.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connect (prior, localhost, root,,)
+--send INSERT INTO t1 VALUES (2)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'INSERT INTO t1 VALUES (2)' AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+--connect (failure, localhost, root,,)
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+SET DEBUG_SYNC = 'before_binlog_closed_due_to_error SIGNAL prepare_failed';
+--send INSERT INTO t1 VALUES (3)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR prepare_failed';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection prior
+--reap
+--disconnect prior
+--connection failure
+--reap
+SET SESSION debug = '-d,binlog_parallel_flush_prepare_error';
+--disconnect failure
+--connection default
+--let $assert_text = The prepare failure closed the binary log after draining
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+SELECT * FROM t1 ORDER BY id;
+--source include/restart_mysqld.inc
+
+--echo # Prepare failure waits for an earlier leader to finish copying.
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+--connect (copying, localhost, root,,)
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copy_ready WAIT_FOR release_copy';
+--send INSERT INTO t1 VALUES (4)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR copy_ready';
+--connect (failure_copy, localhost, root,,)
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+SET DEBUG_SYNC = 'waiting_for_prepared_xids SIGNAL close_waiting';
+--send INSERT INTO t1 VALUES (5)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR close_waiting';
+SET DEBUG_SYNC = 'now SIGNAL release_copy';
+--connection copying
+--reap
+--disconnect copying
+--connection failure_copy
+--reap
+SET SESSION debug = '-d,binlog_parallel_flush_prepare_error';
+--disconnect failure_copy
+--connection default
+--let $assert_text = The prepare failure closed the binary log after copy
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+SELECT * FROM t1 ORDER BY id;
+--source include/restart_mysqld.inc
+
+--echo # Buffer replacement is rejected when copying fails.
+--let $old_buffer_size = `SELECT @@GLOBAL.binlog_buffer_size`
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+--connect (resize_copy, localhost, root,,)
+SET SESSION debug = '+d,simulate_do_write_cache_failure';
+SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL resize_copy_ready WAIT_FOR release_resize_copy';
+--send INSERT INTO t1 VALUES (7)
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR resize_copy_ready';
+--connect (resize, localhost, root,,)
+--send SET GLOBAL binlog_buffer_size = 24 * 1024 * 1024
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE 'SET GLOBAL binlog_buffer_size%' AND PROCESSLIST_STATE = 'Waiting for binlog write queue empty'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL release_resize_copy';
+--connection resize
+--error ER_UNKNOWN_ERROR
+--reap
+--disconnect resize
+--connection resize_copy
+--reap
+SET SESSION debug = '-d,simulate_do_write_cache_failure';
+--disconnect resize_copy
+--connection default
+--let $assert_text = The original buffer is retained after the copy fails
+--let $assert_cond = @@GLOBAL.binlog_buffer_size = $old_buffer_size
+--source include/assert.inc
+--let $assert_text = The copy failure reporter closed the binary log
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+--source include/restart_mysqld.inc
+
+--echo # ABORT_SERVER stops the server on a prepare failure.
+SET GLOBAL binlog_error_action = ABORT_SERVER;
+--exec echo "wait" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
+SET SESSION debug = '+d,binlog_parallel_flush_prepare_error';
+--disable_result_log
+--error ER_BINLOG_LOGGING_IMPOSSIBLE,CR_SERVER_LOST
+INSERT INTO t1 VALUES (6);
+--enable_result_log
+--source include/wait_until_disconnected.inc
+--exec echo "restart" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
+--source include/wait_until_connected_again.inc
+SELECT COUNT(*) FROM t1 WHERE id = 6;
+DROP TABLE t1;

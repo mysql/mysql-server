@@ -1,0 +1,42 @@
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+CREATE TABLE t2 (id INT PRIMARY KEY) ENGINE = MyISAM;
+INSERT INTO t2 VALUES (1);
+SET @base_direct = (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'Binlog_direct_write_groups');
+SET @base_total = (SELECT VARIABLE_VALUE FROM performance_schema.global_status
+WHERE VARIABLE_NAME = 'Binlog_total_write_groups');
+INSERT INTO t1 VALUES (1, 'buffered');
+SELECT VARIABLE_NAME, CAST(VARIABLE_VALUE AS UNSIGNED) - IF(VARIABLE_NAME = 'Binlog_direct_write_groups', @base_direct, @base_total) AS groups_written FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Binlog_direct_write_groups', 'Binlog_total_write_groups') ORDER BY VARIABLE_NAME;
+VARIABLE_NAME	groups_written
+Binlog_direct_write_groups	0
+Binlog_total_write_groups	1
+INSERT INTO t1 VALUES (2, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SELECT VARIABLE_NAME, CAST(VARIABLE_VALUE AS UNSIGNED) - IF(VARIABLE_NAME = 'Binlog_direct_write_groups', @base_direct, @base_total) AS groups_written FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Binlog_direct_write_groups', 'Binlog_total_write_groups') ORDER BY VARIABLE_NAME;
+VARIABLE_NAME	groups_written
+Binlog_direct_write_groups	1
+Binlog_total_write_groups	2
+UPDATE t1, t2 SET t1.b = REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size), t2.id = t2.id + 1 WHERE t1.id = 1;
+Warnings:
+Warning	6414	Combining the storage engines MyISAM and InnoDB is deprecated, but the statement or transaction updates both the MyISAM table test.t2 and the InnoDB table test.t1.
+SELECT VARIABLE_NAME, CAST(VARIABLE_VALUE AS UNSIGNED) - IF(VARIABLE_NAME = 'Binlog_direct_write_groups', @base_direct, @base_total) AS groups_written FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Binlog_direct_write_groups', 'Binlog_total_write_groups') ORDER BY VARIABLE_NAME;
+VARIABLE_NAME	groups_written
+Binlog_direct_write_groups	2
+Binlog_total_write_groups	3
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+INSERT INTO t1 VALUES (4, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+INSERT INTO t1 VALUES (5, 'follower');
+SET DEBUG_SYNC = 'now SIGNAL go';
+SELECT VARIABLE_NAME, CAST(VARIABLE_VALUE AS UNSIGNED) - IF(VARIABLE_NAME = 'Binlog_direct_write_groups', @base_direct, @base_total) AS groups_written FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Binlog_direct_write_groups', 'Binlog_total_write_groups') ORDER BY VARIABLE_NAME;
+VARIABLE_NAME	groups_written
+Binlog_direct_write_groups	3
+Binlog_total_write_groups	4
+FLUSH STATUS;
+SELECT VARIABLE_NAME, CAST(VARIABLE_VALUE AS UNSIGNED) - IF(VARIABLE_NAME = 'Binlog_direct_write_groups', @base_direct, @base_total) AS groups_written FROM performance_schema.global_status WHERE VARIABLE_NAME IN ('Binlog_direct_write_groups', 'Binlog_total_write_groups') ORDER BY VARIABLE_NAME;
+VARIABLE_NAME	groups_written
+Binlog_direct_write_groups	3
+Binlog_total_write_groups	5
+DROP TABLE t1, t2;
+SET DEBUG_SYNC = 'RESET';
+SET GLOBAL binlog_order_commits = SAVED;

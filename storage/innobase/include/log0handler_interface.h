@@ -657,7 +657,7 @@ class Handler_interface {
           (but the OS, disc, machine survived, so had a chance to fsync).
   innobase_flush_logs()
       which does not use fsync in case of being called from
-      MYSQL_BIN_LOG::fetch_and_process_flush_stage_queue() or
+      the binary log parallel flush path or
       Commit_order_manager::flush_engine_and_signal_threads()
       when srv_flush_log_at_trx_commit == 2, because it only needs to provide
       guarantees similar to those described for trx_flush_log_if_needed_low().

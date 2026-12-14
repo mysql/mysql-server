@@ -1,0 +1,17 @@
+CREATE TABLE t1 (id INT PRIMARY KEY, v INT) ENGINE = InnoDB;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_transaction_dependency_history_size = 2;
+FLUSH BINARY LOGS;
+SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL a_ready WAIT_FOR a_go';
+INSERT INTO t1 VALUES (1, 0), (2, 0), (5, 0);
+SET DEBUG_SYNC = 'now WAIT_FOR a_ready';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL b_formatted';
+INSERT INTO t1 VALUES (3, 0), (4, 0), (6, 0);
+SET DEBUG_SYNC = 'now WAIT_FOR b_formatted';
+SET DEBUG_SYNC = 'now SIGNAL a_go';
+UPDATE t1 SET v = 1 WHERE id = 3;
+include/include/rpl/assert_logical_timestamps.inc [0 1;0 2;2 3]
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+SET GLOBAL binlog_transaction_dependency_history_size = 10000000;
+SET GLOBAL binlog_order_commits = 1;

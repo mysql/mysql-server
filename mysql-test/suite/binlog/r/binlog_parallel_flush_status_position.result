@@ -1,0 +1,35 @@
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL replica_preserve_commit_order = OFF;
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (id INT PRIMARY KEY, b TEXT) ENGINE = InnoDB;
+FLUSH BINARY LOGS;
+INSERT INTO t1 VALUES (1, 'a');
+#
+# 1. SHOW BINARY LOG STATUS waits for the group being written.
+#
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copied WAIT_FOR publish';
+INSERT INTO t1 VALUES (2, REPEAT('x', 1000));
+SET DEBUG_SYNC = 'now WAIT_FOR copied';
+SHOW BINARY LOG STATUS;
+SET DEBUG_SYNC = 'now SIGNAL publish';
+File	Position	Binlog_Do_DB	Binlog_Ignore_DB	Executed_Gtid_Set
+FILE	1763			GTIDS
+# The position shown is the end of the file.
+SHOW BINARY LOG STATUS;
+File	Position	Binlog_Do_DB	Binlog_Ignore_DB	Executed_Gtid_Set
+FILE	1763			GTIDS
+1763
+#
+# 2. SHOW BINARY LOGS waits for the group being written.
+#
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copied WAIT_FOR publish';
+INSERT INTO t1 VALUES (3, REPEAT('y', 1000));
+SET DEBUG_SYNC = 'now WAIT_FOR copied';
+SHOW BINARY LOGS;
+SET DEBUG_SYNC = 'now SIGNAL publish';
+include/assert.inc [SHOW BINARY LOGS shows the size of the current file]
+3045
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1;
+SET GLOBAL binlog_order_commits = 1;
+SET GLOBAL replica_preserve_commit_order = 1;

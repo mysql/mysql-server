@@ -1,0 +1,20 @@
+call mtr.add_suppression("Failed to run 'after_flush' hooks");
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+SET SESSION debug = '+d,binlog_parallel_flush_after_flush_hook_error,force_rotate';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL unexpected_after_sync';
+INSERT INTO t1 VALUES (1, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET SESSION debug = '-d,binlog_parallel_flush_after_flush_hook_error,force_rotate';
+SET DEBUG_SYNC = 'now WAIT_FOR unexpected_after_sync TIMEOUT 0';
+Warnings:
+Warning	1639	debug sync point wait timed out
+SELECT id, LENGTH(b) = 2 * @@GLOBAL.binlog_buffer_size FROM t1;
+id	LENGTH(b) = 2 * @@GLOBAL.binlog_buffer_size
+1	1
+include/assert.inc [The direct after-flush hook failure closed the binary log]
+# restart
+@1=1
+DROP TABLE t1;
+SET GLOBAL binlog_error_action = 'SAVED_ACTION';

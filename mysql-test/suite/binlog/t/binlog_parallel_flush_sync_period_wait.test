@@ -1,0 +1,93 @@
+# The group reaching sync_binlog waits for its sync, including after a switch.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+--let $saved_sync = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_interval = `SELECT @@GLOBAL.sync_binlog_interval`
+--let $saved_order = `SELECT @@GLOBAL.binlog_order_commits`
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+
+--connect (leader, localhost, root,,)
+--let $leader_id = `SELECT CONNECTION_ID()`
+--connection default
+--let $case = 1
+while ($case <= 6)
+{
+  if ($case == 4)
+  {
+    SET GLOBAL binlog_order_commits = ON;
+  }
+  # Wait for all preceding groups to sync.
+  SET GLOBAL sync_binlog = 1;
+  --eval INSERT INTO t1 VALUES (100 + $case, 'baseline')
+  SET GLOBAL sync_binlog = 2;
+  SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+
+  if ($case == 2)
+  {
+    --eval INSERT INTO t1 VALUES (10 * $case + 1, REPEAT('x', $large))
+  }
+  if ($case != 2)
+  {
+    --eval INSERT INTO t1 VALUES (10 * $case + 1, 'first')
+  }
+  if ($case == 5)
+  {
+    # Groups assigned while sync_binlog is 0 do not reset the counter.
+    SET GLOBAL sync_binlog = 0;
+    --eval INSERT INTO t1 VALUES (10 * $case + 3, 'sync disabled')
+    SET GLOBAL sync_binlog = 2;
+  }
+  if ($case == 6)
+  {
+    # Groups assigned while sync_binlog is 1 do not reset the counter.
+    SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+    SET GLOBAL sync_binlog = 1;
+    --eval INSERT INTO t1 VALUES (10 * $case + 3, 'sync every group')
+    SET GLOBAL sync_binlog = 2;
+    SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+  }
+
+  --connection leader
+  if ($case == 3)
+  {
+    SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL threshold_reserved WAIT_FOR proceed';
+  }
+  if ($case == 2)
+  {
+    --send_eval INSERT INTO t1 VALUES (10 * $case + 2, REPEAT('x', $large))
+  }
+  if ($case != 2)
+  {
+    --send_eval INSERT INTO t1 VALUES (10 * $case + 2, 'second')
+  }
+  --connection default
+  if ($case == 3)
+  {
+    SET DEBUG_SYNC = 'now WAIT_FOR threshold_reserved';
+    SET GLOBAL sync_binlog = 0;
+    SET DEBUG_SYNC = 'now SIGNAL proceed';
+  }
+  --let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $leader_id AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+  --source include/wait_condition.inc
+  SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+  --connection leader
+  --reap
+  SET DEBUG_SYNC = 'RESET';
+  --connection default
+  --inc $case
+}
+
+--disconnect leader
+SELECT COUNT(*) FROM t1;
+DROP TABLE t1;
+--replace_result $saved_sync SAVED_SYNC
+--eval SET GLOBAL sync_binlog = $saved_sync
+--replace_result $saved_interval SAVED_INTERVAL
+--eval SET GLOBAL sync_binlog_interval = $saved_interval
+--replace_result $saved_order SAVED_ORDER
+--eval SET GLOBAL binlog_order_commits = $saved_order

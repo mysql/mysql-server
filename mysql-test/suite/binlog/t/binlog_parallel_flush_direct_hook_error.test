@@ -1,0 +1,32 @@
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("Failed to run 'after_flush' hooks");
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+
+--let $saved_error_action = `SELECT @@GLOBAL.binlog_error_action`
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+--let $datadir = `SELECT @@datadir`
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+# The leader still owns LOCK_log when it handles the failure.
+SET SESSION debug = '+d,binlog_parallel_flush_after_flush_hook_error,force_rotate';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL unexpected_after_sync';
+--eval INSERT INTO t1 VALUES (1, REPEAT('x', $large))
+SET SESSION debug = '-d,binlog_parallel_flush_after_flush_hook_error,force_rotate';
+SET DEBUG_SYNC = 'now WAIT_FOR unexpected_after_sync TIMEOUT 0';
+--eval SELECT id, LENGTH(b) = $large FROM t1
+--let $assert_text = The direct after-flush hook failure closed the binary log
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+
+--source include/restart_mysqld.inc
+--exec $MYSQL_BINLOG -v $datadir/$binlog_file | grep -A2 '### INSERT INTO .*t1' | grep -o '@1=1'
+DROP TABLE t1;
+--replace_result $saved_error_action SAVED_ACTION
+--eval SET GLOBAL binlog_error_action = '$saved_error_action'

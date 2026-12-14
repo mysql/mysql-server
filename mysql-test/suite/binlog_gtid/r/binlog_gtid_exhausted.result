@@ -8,6 +8,7 @@ INSERT INTO t1 VALUES (1);
 INSERT INTO t1 VALUES (2);
 ERROR HY000: Impossible to generate GTID: the integer component reached the maximum value. Restart the server with a new server_uuid.
 include/assert_grep.inc [ER_GNO_EXHAUSTED found in server error log]
+include/assert_grep.inc [Binlog closure found in server error log]
 include/assert.inc [Count of elements in t1 should be 2.]
 # restart
 RESET BINARY LOGS AND GTIDS;

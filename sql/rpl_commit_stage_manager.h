@@ -165,7 +165,6 @@ class Commit_stage_manager {
    */
   enum StageID {
     BINLOG_FLUSH_STAGE,
-    SYNC_STAGE,
     COMMIT_STAGE,
     AFTER_COMMIT_STAGE,
     COMMIT_ORDER_FLUSH_STAGE,
@@ -173,32 +172,30 @@ class Commit_stage_manager {
   };
 
   /**
-    Initializes m_stage_cond_binlog, m_stage_cond_commit_order,
-    m_stage_cond_leader condition variables and m_lock_done mutex.
+    Initializes m_stage_cond_binlog, m_stage_cond_commit_order condition
+    variables and m_lock_done mutex.
 
     The binlog follower threads blocks on m_stage_cond_binlog condition
     variable till signalled to wake up from leader thread. And similarly
     commit order follower threads blocks on m_stage_cond_commit_order
     condition variable till signalled to wake up from leader thread.
 
-    The first binlog thread supposed to be leader finds that commit order queue
-    is not empty then it blocks on m_stage_cond_leader till commit order leader
-    signals it to awake and become new leader.
+    The commit order flush queue has its own queue lock and its leader enters
+    the stage with LOCK_commit, independently of the binlog flush queue.
 
     m_lock_done mutex is shared by all three stages.
 
-    @param key_LOCK_flush_queue mutex instrumentation key
-    @param key_LOCK_sync_queue mutex instrumentation key
+    @param key_LOCK_flush_queue mutex instrumentation key, also used for the
+                                commit order flush queue
     @param key_LOCK_commit_queue mutex instrumentation key
     @param key_LOCK_after_commit_queue mutex instrumentation key
     @param key_LOCK_done mutex instrumentation key
     @param key_LOCK_wait_for_group_turn mutex instrumentation key
     @param key_COND_done cond instrumentation key
-    @param key_COND_flush_queue cond instrumentation key
+    @param key_COND_flush_queue cond instrumentation key, unused
     @param key_COND_wait_for_group_turn cond instrumentation key
   */
   void init(PSI_mutex_key key_LOCK_flush_queue,
-            PSI_mutex_key key_LOCK_sync_queue,
             PSI_mutex_key key_LOCK_commit_queue,
             PSI_mutex_key key_LOCK_after_commit_queue,
             PSI_mutex_key key_LOCK_done,
@@ -207,8 +204,8 @@ class Commit_stage_manager {
             PSI_cond_key key_COND_wait_for_group_turn);
 
   /**
-    Deinitializes m_stage_cond_binlog, m_stage_cond_commit_order,
-    m_stage_cond_leader condition variables and m_lock_done mutex.
+    Deinitializes m_stage_cond_binlog, m_stage_cond_commit_order condition
+    variables and m_lock_done mutex.
   */
   void deinit();
 
@@ -261,11 +258,9 @@ class Commit_stage_manager {
 
     The session threads entering this function acquires mutexes, and few of
     them are not released while exiting based on thread and stage type.
-    - A binlog leader (returning true when stage!=COMMIT_ORDER_FLUSH_STAGE) will
-      acquire the stage mutex in this function and not release it.
-    - A commit order leader of the flush stage (returning true when
-      stage==COMMIT_ORDER_FLUSH_STAGE) will acquire both the stage mutex and the
-      flush queue mutex in this function, and not release them.
+    - A leader (returning true) will acquire the stage mutex in this function
+      and not release it. The commit order flush stage is entered with
+      LOCK_commit, independently of the binary log flush stage.
     - A follower (returning false) will release any mutexes it takes, before
       returning from the function.
 
@@ -276,12 +271,15 @@ class Commit_stage_manager {
                  not in a stage, that will be released when changing stage.
     @param[in] enter_mutex
                  Pointer to the mutex that will be taken when changing stage.
+    @param[in] parallel_flush_index Group index for ordered parallel flush,
+                 or zero for other callers.
 
     @retval true  Thread is stage leader.
     @retval false Thread was not stage leader and processing has been done.
    */
   bool enroll_for(StageID stage, THD *first, mysql_mutex_t *stage_mutex,
-                  mysql_mutex_t *enter_mutex);
+                  mysql_mutex_t *enter_mutex,
+                  uint64_t parallel_flush_index = 0);
 
   /**
     Remove first member from the queue for given stage
@@ -305,6 +303,12 @@ class Commit_stage_manager {
      @param head  THD* of a follower thread
   */
   void clear_preempt_status(THD *head);
+
+  /**
+    Tell a leader waiting in clear_preempt_status() that the follower thd
+    waits and executes nothing until its commit is done.
+  */
+  void set_ready_preempt(THD *thd);
 #endif
 
   /**
@@ -326,21 +330,6 @@ class Commit_stage_manager {
     @return Pointer to the first session of the queue.
   */
   THD *fetch_queue_skip_acquire_lock(StageID stage);
-
-  /**
-    Introduces a wait operation on the executing thread.  The
-    waiting is done until the timeout elapses or count is
-    reached (whichever comes first).
-
-    If count == 0, then the session will wait until the timeout
-    elapses. If timeout == 0, then there is no waiting.
-
-    @param usec     the number of microseconds to wait.
-    @param count    wait for as many as count to join the queue the
-                    session is waiting on
-    @param stage    which stage queue size to compare count against.
-   */
-  void wait_count_or_timeout(ulong count, long usec, StageID stage);
 
   /**
     The function is called after follower thread are processed by leader,
@@ -385,15 +374,6 @@ class Commit_stage_manager {
   void finish_session_ticket(THD *thd);
 
   /**
-    This function gets called after transactions are flushed to the engine
-    i.e. after calling ha_flush_logs, to unblock commit order thread list
-    which are not needed to wait for other stages.
-
-    @param first     the thread list which needs to ne unblocked
-  */
-  void process_final_stage_for_ordered_commit_group(THD *first);
-
-  /**
     Wrapper on Mutex_queue lock(), acquires lock on stage queue.
 
     @param[in]  stage  Stage identifier for the queue to append to.
@@ -406,6 +386,14 @@ class Commit_stage_manager {
     @param[in]  stage  Stage identifier for the queue to append to.
   */
   void unlock_queue(StageID stage) { m_queue[stage].unlock(); }
+
+  /**
+    First session of the queue without taking it, or nullptr. The caller
+    holds the queue lock, see lock_queue().
+  */
+  THD *peek_queue_skip_acquire_lock(StageID stage) {
+    return m_queue[stage].get_leader();
+  }
 
   /**
     Disables the ability for session BGC tickets to be set manually.
@@ -439,15 +427,6 @@ class Commit_stage_manager {
   Mutex_queue m_queue[STAGE_COUNTER];
 
   /**
-     The binlog leader waits on this condition variable till it is indicated
-     to wake up. If binlog flush queue gets first thread in the queue but
-     by then commit order flush queue has already elected leader. The the
-     first thread of binlog queue waits on this condition variable and get
-     signalled to wake up from commit order flush queue leader later.
-  */
-  mysql_cond_t m_stage_cond_leader;
-
-  /**
      Condition variable to indicate that the binlog threads can wake up
      and continue.
   */
@@ -462,8 +441,41 @@ class Commit_stage_manager {
   /** Mutex used for the condition variable above */
   mysql_mutex_t m_lock_done;
 
+  /**
+    Number of mutex and condition variable pairs that binlog followers wait
+    on for the commit of their transaction; condition index N uses pair
+    N % DONE_SHARDS.
+  */
+  static constexpr uint64_t DONE_SHARDS = 256;
+
+  /**
+    Number of consecutive sessions of a binlog flush group that share one
+    condition index. A parallel flush leader commits and releases its group
+    one condition index at a time, so a broadcast wakes only that slice.
+  */
+  static constexpr uint32_t DONE_SHARD_MEMBERS = 6;
+  struct Done_shard {
+    mysql_mutex_t mutex;
+    mysql_cond_t cond;
+  };
+  Done_shard m_done_shards[DONE_SHARDS];
+
+  /**
+    Condition index given to the last session enrolled for the binlog flush
+    stage, and the number of sessions given it so far. A new index starts
+    with each group and after every DONE_SHARD_MEMBERS sessions.
+    Protected by m_queue_lock[BINLOG_FLUSH_STAGE].
+  */
+  uint64_t m_done_shard_index{0};
+  uint32_t m_done_shard_members{0};
+
+  Done_shard &done_shard(const THD *thd);
+
+  /** Wait until the commit of the group of thd is signaled done. */
+  void wait_for_group_done(THD *thd);
+
   /** Mutex used for the stage level locks */
-  mysql_mutex_t m_queue_lock[STAGE_COUNTER - 1];
+  mysql_mutex_t m_queue_lock[STAGE_COUNTER];
 
 #ifndef NDEBUG
   /** Save pointer to leader thread which is used later to awake leader */

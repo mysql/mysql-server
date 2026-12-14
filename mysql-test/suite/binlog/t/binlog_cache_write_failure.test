@@ -35,6 +35,7 @@
 --source include/not_crashrep.inc
 
 call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
 call mtr.add_suppression("Attempting backtrace. You can use the following information to find out*");
 call mtr.add_suppression(".*Error writing file.*");
 RESET BINARY LOGS AND GTIDS;

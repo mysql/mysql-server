@@ -1,0 +1,90 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (1);
+include/rpl/sync_to_replica.inc
+#
+# 1. sync_binlog=1: the replica receives the events only after the sync.
+#
+[connection master]
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+[connection master1]
+INSERT INTO t1 VALUES (2);
+[connection master]
+[connection slave]
+include/assert.inc [The replica has not received the events that are not synced]
+[connection master]
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+[connection master1]
+[connection master]
+include/rpl/sync_to_replica.inc
+include/assert.inc [The replica has applied the transaction after the sync]
+#
+# 2. sync_binlog=1000: the replica receives the events after the flush.
+#
+[connection master]
+SET GLOBAL sync_binlog = 1000;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (3);
+include/rpl/sync_to_replica.inc
+include/assert.inc [The replica has applied the transaction while the sync thread is held]
+[connection master]
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+include/rpl/sync_to_replica.inc
+#
+# 3. A later flush-only group can publish an earlier unsynced group.
+#
+[connection master]
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync,binlog_parallel_flush_log_sync_capture';
+[connection master1]
+INSERT INTO t1 VALUES (4);
+[connection master]
+include/wait_for_pattern_in_file.inc [Parallel flush test captured the sync position]
+SET GLOBAL debug = '-d,binlog_parallel_flush_log_sync_capture';
+SET GLOBAL sync_binlog = 0;
+INSERT INTO t1 VALUES (5);
+[connection slave]
+include/assert.inc [Both groups are published by the later flush]
+[connection master]
+SET GLOBAL debug = '+d,binlog_parallel_flush_check_sync_position';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+[connection master1]
+[connection master]
+SET GLOBAL debug = '-d,binlog_parallel_flush_check_sync_position';
+include/rpl/sync_to_replica.inc
+include/assert.inc [Both groups reach the replica after sync]
+#
+# 4. A mixed flush batch is published only after sync.
+#
+[connection master]
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_flush,binlog_parallel_flush_hold_sync';
+[connection master1]
+INSERT INTO t1 VALUES (6);
+[connection master]
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 VALUES (7);
+[connection master]
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_flush';
+[connection master1]
+[connection slave]
+include/assert.inc [The mixed batch is not published before sync]
+[connection master]
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+[connection master]
+include/rpl/sync_to_replica.inc
+include/assert.inc [Both groups reach the replica after sync]
+[connection master]
+DROP TABLE t1;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL binlog_order_commits = 1;
+SET GLOBAL replica_preserve_commit_order = 1;
+include/rpl/deinit.inc

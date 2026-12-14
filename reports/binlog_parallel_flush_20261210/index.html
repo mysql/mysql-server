@@ -1,0 +1,1303 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Binlog Parallel Flush 性能对比报告</title><style>
+:root{color-scheme:light;--ink:#172438;--muted:#607188;--blue:#2463ce;--orange:#dd6b35;--border:#dae3ee;--paper:#fff;--bg:#f3f6fa}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;line-height:1.65}main{max-width:1480px;margin:auto;padding:0 30px 64px}header{padding:52px 0 32px;border-bottom:1px solid var(--border)}.eyebrow{font-size:12px;font-weight:750;letter-spacing:.13em;color:var(--blue);text-transform:uppercase}.title{font-size:clamp(28px,3.2vw,44px);line-height:1.23;margin:12px 0}.subtitle{max-width:960px;color:var(--muted);font-size:16px}.meta{display:flex;gap:9px;flex-wrap:wrap;margin-top:22px}.pill{background:#e8eef8;color:#334d73;border-radius:99px;padding:5px 13px;font-size:13px;font-weight:650}.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:25px 0 38px}.card,.panel,.method{background:var(--paper);border:1px solid var(--border);border-radius:12px;box-shadow:0 3px 16px #27395208}.card{padding:20px}.card .small{font-size:13px;color:var(--muted);font-weight:650}.card strong{display:block;font-size:27px;line-height:1.2;margin:8px 0;color:#183c72}.card p{font-size:14px;margin:0;color:#52637a}.method{padding:20px 24px;margin:0 0 36px}.method h2{font-size:18px;margin:0 0 6px}.method p{margin:6px 0;color:#485b72;font-size:14px}section{margin:34px 0}h2{font-size:25px;margin:0 0 8px}h3{font-size:17px;margin:0}.section-note{font-size:14px;color:var(--muted);margin:0 0 16px}.legend{display:flex;gap:22px;flex-wrap:wrap;font-size:13px;font-weight:650;color:#435870;margin:12px 0 18px}.key:before{content:"";display:inline-block;width:24px;height:3px;vertical-align:middle;margin-right:8px;border-radius:2px;background:var(--blue)}.key.orange:before{background:var(--orange)}.plots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.panel{padding:18px 17px 12px;min-width:0}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.tag{font-size:12px;border-radius:6px;background:#edf2fa;padding:3px 9px;color:#526982;white-space:nowrap}svg{display:block;width:100%;height:auto;overflow:visible}.grid{stroke:#e7edf5;stroke-width:1}.tick{stroke:#9faec0}.axis{fill:#687991;font-size:11px}.label{font-size:11px}.line{fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}.line.buffered{stroke:var(--blue)}.line.direct{stroke:var(--orange)}.point{stroke:#fff;stroke-width:1.5}.point.buffered{fill:var(--blue)}.point.direct{fill:var(--orange)}.table-wrap{overflow:auto;background:white;border:1px solid var(--border);border-radius:10px;margin:12px 0 26px}table{border-collapse:collapse;width:100%;min-width:720px;font-size:13px}th,td{padding:9px 13px;border-bottom:1px solid #edf1f6;text-align:right;white-space:nowrap}thead th{background:#f7f9fc;color:#52657c;font-size:12px}th:first-child{text-align:left}tbody tr:last-child th,tbody tr:last-child td{border:0}tbody tr:hover{background:#f6f9ff}.footnote{font-size:13px;color:var(--muted);margin-top:24px}.footnote a{color:var(--blue)}@media(max-width:900px){main{padding:0 16px 48px}header{padding-top:32px}.summary{grid-template-columns:1fr}.plots{grid-template-columns:1fr}}@media print{body{background:white}.panel,.card,.method{box-shadow:none}.plots{grid-template-columns:1fr 1fr}.panel{break-inside:avoid}section{break-inside:auto}}
+.attachments details{background:#fff;border:1px solid var(--border);border-radius:10px;margin:12px 0}.attachments summary{cursor:pointer;padding:14px 18px;font-weight:650;color:#274b7e}.attachments pre{border-top:1px solid var(--border);padding:16px;margin:0;overflow:auto;max-height:440px;background:#f8fafc;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre}.line.order-on{stroke-dasharray:8 5}.line.history{stroke:#76849a}.point.history{fill:#76849a}.point.buffered.order-on{fill:#fff;stroke:#2463ce;stroke-width:2}.point.direct.order-on{fill:#fff;stroke:#dd6b35;stroke-width:2}.point.history.order-on{fill:#fff;stroke:#76849a;stroke-width:2}.key.gray:before{background:#76849a}.order-explain{color:#697a90;font-weight:500}.table-wrap table{min-width:720px}.line.purple{stroke:#8b4cc5}.point.purple{fill:#8b4cc5}.point.purple.order-on{fill:#fff;stroke:#8b4cc5;stroke-width:2}.key.purple:before{background:#8b4cc5}.line.green{stroke:#14876b}.point.green{fill:#14876b}.point.green.order-on{fill:#fff;stroke:#14876b;stroke-width:2}.key.green:before{background:#14876b}</style></head><body><main>
+<header><div class="eyebrow">MySQL · Benchmark report · 2026-12-10—11</div><h1 class="title">Binlog Parallel Flush 性能对比</h1><p class="subtitle">双 1、1–1024 并发下，对比不同 CPU 配额、commit 顺序和 flush 配置，并补充 8 核 fetch 后 sleep 与 group LSN 测试。</p><div class="meta"><span class="pill">8 / 16 / 32 / 64 CPU</span><span class="pill">144 组配置</span><span class="pill">8 × 1,000,000 行</span><span class="pill">O_DIRECT · 4K 修复</span></div></header>
+<div class="summary"><div class="card"><span class="small">64 核 · Order OFF · 512 并发</span><strong>302.9k → 262.8k</strong><p>Direct ON 相对 Delay 2 / Direct OFF 低 13.2%。</p></div><div class="card"><span class="small">16 核 · Order OFF · 512 并发</span><strong>107.8k → 121.5k</strong><p>Direct ON 相对 Delay 2 / Direct OFF 高 12.7%。</p></div><div class="card"><span class="small">64 核 · Delay 2 / Direct OFF · 512 并发</span><strong>302.9k → 180.2k</strong><p>Order OFF 切换到 Order ON，吞吐量低约 40.5%。</p></div></div>
+<div class="method"><h2>测试口径</h2><p>服务器：my-ssd2；负载机：my-usa1-essd；工作负载：oltp_update_non_index；分支基线：<code>47325334ccee</code>。<code>sync_binlog=1</code>，<code>innodb_flush_log_at_trx_commit=1</code>，sync delay 为 0。</p><p>每组运行一次、30 秒；吞吐量和 P95 取第 11 秒或 order 参数设定完成 3 秒后开始的稳定区间。最大延迟覆盖完整 30 秒。P95 是稳定区间内逐秒 P95 的平均值，并非整轮合并后的 P95。</p><p>8 / 16 核的 InnoDB log writer 自动为 OFF；32 / 64 核为 ON，因此跨核数的变化不能仅归因于 CPU。wrapper 初始化会设置 order OFF，order ON 轮次在开始负载后切换并校验，切换期已排除。</p><p>当前分支原本没有 flush-stage delay，测试版本只在远端附加 delay 补丁；同时单独应用 4K direct-I/O 修复。两项参数同时变化，不能把差异单独归因于 delay 或 direct。每项只测一轮，单次最大延迟和小幅性能差异需要复测。2、4 并发按既定测试范围跳过。</p></div>
+<section><h2>吞吐量曲线</h2><p class="section-note">纵轴为 k TPS。每个 CPU 合并展示 order OFF / ON；各图纵轴独立缩放，横轴为 log₂ 并发间隔。悬停数据点可查看详情。</p>
+<div class="legend"><span class="key">Delay 2µs · Direct OFF</span><span class="key orange">Delay 0 · Direct ON</span><span class="order-explain">实线 / 实心：order OFF　 · 　虚线 / 空心：order ON</span></div>
+<div class="plots">
+<article class="panel"><div class="panel-head"><h3>8 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="8 CPU 吞吐量曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">40</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">60</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">80</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">吞吐量 · k TPS</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,223.87 250.00,182.80 314.00,153.05 378.00,96.97 442.00,61.68 506.00,42.40 570.00,43.54 634.00,73.64 698.00,84.74"/>
+<circle class="point buffered order-off" cx="58.00" cy="223.87" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,428 TPS；P95 0.35 ms；最大 0.91 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="182.80" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：18,855 TPS；P95 0.50 ms；最大 2.00 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="153.05" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：30,028 TPS；P95 0.64 ms；最大 100.52 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="96.97" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：51,089 TPS；P95 0.81 ms；最大 209.66 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="61.68" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：64,346 TPS；P95 1.40 ms；最大 208.26 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="42.40" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：71,587 TPS；P95 2.79 ms；最大 203.82 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="43.54" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：71,159 TPS；P95 5.75 ms；最大 109.46 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="73.64" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：59,854 TPS；P95 12.90 ms；最大 220.26 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="84.74" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：55,684 TPS；P95 32.56 ms；最大 230.77 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,223.48 250.00,174.22 314.00,140.55 378.00,103.68 442.00,71.95 506.00,53.94 570.00,52.41 634.00,66.10 698.00,86.60"/>
+<circle class="point buffered order-on" cx="58.00" cy="223.48" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,574 TPS；P95 0.31 ms；最大 1.24 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="174.22" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：22,076 TPS；P95 0.42 ms；最大 202.40 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="140.55" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：34,722 TPS；P95 0.56 ms；最大 5.03 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="103.68" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：48,570 TPS；P95 0.83 ms；最大 209.45 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="71.95" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：60,489 TPS；P95 1.44 ms；最大 101.19 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="53.94" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：67,251 TPS；P95 2.81 ms；最大 207.59 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="52.41" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：67,828 TPS；P95 5.60 ms；最大 106.19 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="66.10" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：62,687 TPS；P95 11.64 ms；最大 122.52 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="86.60" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：54,987 TPS；P95 25.46 ms；最大 137.17 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,223.36 250.00,184.90 314.00,154.05 378.00,96.35 442.00,56.90 506.00,34.62 570.00,33.19 634.00,52.70 698.00,76.81"/>
+<circle class="point direct order-off" cx="58.00" cy="223.36" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,619 TPS；P95 0.33 ms；最大 1.49 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="184.90" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：18,064 TPS；P95 0.55 ms；最大 207.81 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="154.05" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：29,653 TPS；P95 0.63 ms；最大 208.45 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="96.35" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：51,322 TPS；P95 0.78 ms；最大 206.35 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="56.90" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：66,142 TPS；P95 1.31 ms；最大 209.74 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="34.62" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：74,510 TPS；P95 2.60 ms；最大 101.77 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="33.19" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：75,047 TPS；P95 5.43 ms；最大 108.54 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="52.70" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：67,717 TPS；P95 12.25 ms；最大 119.38 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="76.81" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：58,664 TPS；P95 30.98 ms；最大 151.39 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,223.10 250.00,176.30 314.00,143.27 378.00,102.17 442.00,62.98 506.00,42.08 570.00,41.00 634.00,63.25 698.00,81.47"/>
+<circle class="point direct order-on" cx="58.00" cy="223.10" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,719 TPS；P95 0.30 ms；最大 208.83 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="176.30" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：21,296 TPS；P95 0.45 ms；最大 2.06 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="143.27" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：33,703 TPS；P95 0.57 ms；最大 208.52 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="102.17" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：49,138 TPS；P95 0.82 ms；最大 6.53 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="62.98" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：63,857 TPS；P95 1.35 ms；最大 11.82 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="42.08" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：71,709 TPS；P95 2.64 ms；最大 210.34 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="41.00" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：72,113 TPS；P95 5.35 ms；最大 212.91 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="63.25" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：63,754 TPS；P95 11.58 ms；最大 119.78 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="81.47" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：56,911 TPS；P95 24.58 ms；最大 236.90 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>16 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="16 CPU 吞吐量曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">50</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">100</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">150</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">200</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">吞吐量 · k TPS</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,229.35 250.00,210.94 314.00,196.47 378.00,168.93 442.00,129.31 506.00,101.01 570.00,97.54 634.00,118.22 698.00,141.14"/>
+<circle class="point buffered order-off" cx="58.00" cy="229.35" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,427 TPS；P95 0.35 ms；最大 1.52 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="210.94" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：20,716 TPS；P95 0.46 ms；最大 205.39 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="196.47" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：34,302 TPS；P95 0.56 ms；最大 2.23 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="168.93" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：60,159 TPS；P95 0.64 ms；最大 204.51 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="129.31" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：97,363 TPS；P95 0.84 ms；最大 209.66 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="101.01" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：123,933 TPS；P95 1.48 ms；最大 101.07 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="97.54" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：127,192 TPS；P95 3.09 ms；最大 213.87 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="118.22" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：107,773 TPS；P95 7.34 ms；最大 177.55 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="141.14" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：86,254 TPS；P95 43.12 ms；最大 132.77 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,229.26 250.00,207.34 314.00,189.32 378.00,163.02 442.00,135.22 506.00,111.75 570.00,106.73 634.00,120.57 698.00,140.63"/>
+<circle class="point buffered order-on" cx="58.00" cy="229.26" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,509 TPS；P95 0.31 ms；最大 1.36 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="207.34" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：24,094 TPS；P95 0.38 ms；最大 202.09 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="189.32" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：41,016 TPS；P95 0.46 ms；最大 208.23 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="163.02" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：65,709 TPS；P95 0.58 ms；最大 210.09 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="135.22" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：91,812 TPS；P95 0.88 ms；最大 7.63 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="111.75" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：113,851 TPS；P95 1.51 ms；最大 205.77 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="106.73" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：118,563 TPS；P95 3.15 ms；最大 107.97 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="120.57" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：105,571 TPS；P95 7.04 ms；最大 212.57 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="140.63" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：86,731 TPS；P95 16.36 ms；最大 137.18 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,229.08 250.00,212.62 314.00,199.71 378.00,162.93 442.00,127.53 506.00,99.55 570.00,91.22 634.00,103.60 698.00,120.18"/>
+<circle class="point direct order-off" cx="58.00" cy="229.08" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,683 TPS；P95 0.32 ms；最大 0.97 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="212.62" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：19,136 TPS；P95 0.51 ms；最大 207.58 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="199.71" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：31,261 TPS；P95 0.60 ms；最大 1.77 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="162.93" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：65,791 TPS；P95 0.58 ms；最大 202.63 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="127.53" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：99,033 TPS；P95 0.79 ms；最大 9.63 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="99.55" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：125,304 TPS；P95 1.37 ms；最大 8.64 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="91.22" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：133,125 TPS；P95 2.99 ms；最大 107.51 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="103.60" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：121,501 TPS；P95 7.18 ms；最大 111.68 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="120.18" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：105,939 TPS；P95 18.55 ms；最大 250.11 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,228.88 250.00,208.95 314.00,193.87 378.00,167.46 442.00,137.95 506.00,111.54 570.00,103.23 634.00,118.57 698.00,138.87"/>
+<circle class="point direct order-on" cx="58.00" cy="228.88" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,865 TPS；P95 0.29 ms；最大 1.13 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="208.95" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：22,586 TPS；P95 0.42 ms；最大 4.20 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="193.87" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：36,744 TPS；P95 0.50 ms；最大 207.58 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="167.46" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：61,544 TPS；P95 0.61 ms；最大 7.39 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="137.95" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：89,253 TPS；P95 0.91 ms；最大 202.63 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="111.54" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：114,042 TPS；P95 1.53 ms；最大 8.39 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="103.23" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：121,846 TPS；P95 3.11 ms；最大 103.65 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="118.57" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：107,443 TPS；P95 7.02 ms；最大 106.82 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="138.87" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：88,389 TPS；P95 16.18 ms；最大 135.36 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>32 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="32 CPU 吞吐量曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">100</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">200</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">300</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">400</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">吞吐量 · k TPS</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,231.14 250.00,221.85 314.00,214.37 378.00,191.85 442.00,169.90 506.00,141.84 570.00,120.90 634.00,123.99 698.00,134.38"/>
+<circle class="point buffered order-off" cx="58.00" cy="231.14" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,490 TPS；P95 0.35 ms；最大 205.80 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="221.85" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：20,937 TPS；P95 0.45 ms；最大 207.05 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="214.37" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：34,978 TPS；P95 0.54 ms；最大 208.85 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="191.85" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：77,282 TPS；P95 0.50 ms；最大 7.21 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="169.90" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：118,491 TPS；P95 0.67 ms；最大 210.34 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="141.84" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：171,196 TPS；P95 1.03 ms；最大 210.64 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="120.90" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：210,519 TPS；P95 1.93 ms；最大 210.30 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="123.99" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：204,719 TPS；P95 5.20 ms；最大 211.04 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="134.38" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：185,202 TPS；P95 13.36 ms；最大 43.21 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,231.12 250.00,219.24 314.00,208.81 378.00,193.38 442.00,173.53 506.00,150.68 570.00,139.43 634.00,152.04 698.00,165.45"/>
+<circle class="point buffered order-on" cx="58.00" cy="231.12" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,539 TPS；P95 0.31 ms；最大 1.43 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="219.24" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：25,840 TPS；P95 0.35 ms；最大 5.50 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="208.81" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：45,424 TPS；P95 0.42 ms；最大 209.16 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="193.38" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：74,402 TPS；P95 0.52 ms；最大 202.15 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="173.53" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：111,675 TPS；P95 0.70 ms；最大 209.43 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="150.68" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：154,595 TPS；P95 1.06 ms；最大 204.89 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="139.43" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：175,722 TPS；P95 2.00 ms；最大 11.07 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="152.04" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：152,031 TPS；P95 4.79 ms；最大 211.04 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="165.45" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：126,848 TPS；P95 10.78 ms；最大 42.31 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,231.10 250.00,222.42 314.00,215.28 378.00,194.71 442.00,171.94 506.00,146.23 570.00,128.85 634.00,130.88 698.00,140.75"/>
+<circle class="point direct order-off" cx="58.00" cy="231.10" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,571 TPS；P95 0.34 ms；最大 1.19 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="222.42" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：19,867 TPS；P95 0.49 ms；最大 207.90 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="215.28" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：33,270 TPS；P95 0.58 ms；最大 5.07 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="194.71" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：71,897 TPS；P95 0.51 ms；最大 206.40 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="171.94" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：114,672 TPS；P95 0.66 ms；最大 7.48 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="146.23" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：162,945 TPS；P95 0.99 ms；最大 8.13 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="128.85" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：195,592 TPS；P95 1.88 ms；最大 209.91 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="130.88" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：191,779 TPS；P95 4.89 ms；最大 18.69 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="140.75" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：173,230 TPS；P95 12.85 ms；最大 225.93 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,231.01 250.00,220.42 314.00,211.80 378.00,201.79 442.00,187.86 506.00,170.19 570.00,149.69 634.00,153.69 698.00,165.74"/>
+<circle class="point direct order-on" cx="58.00" cy="231.01" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,735 TPS；P95 0.30 ms；最大 205.50 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="220.42" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：23,633 TPS；P95 0.40 ms；最大 5.02 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="211.80" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：39,821 TPS；P95 0.46 ms；最大 5.11 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="201.79" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：58,601 TPS；P95 0.62 ms；最大 7.07 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="187.86" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：84,775 TPS；P95 0.89 ms；最大 204.06 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="170.19" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：117,959 TPS；P95 1.38 ms；最大 8.32 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="149.69" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：156,457 TPS；P95 2.24 ms；最大 205.38 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="153.69" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：148,948 TPS；P95 4.72 ms；最大 211.72 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="165.74" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：126,307 TPS；P95 10.91 ms；最大 34.55 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>64 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="64 CPU 吞吐量曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">100</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">200</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">300</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">400</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">吞吐量 · k TPS</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,231.13 250.00,222.12 314.00,213.57 378.00,190.18 442.00,160.05 506.00,124.59 570.00,82.44 634.00,71.68 698.00,91.00"/>
+<circle class="point buffered order-off" cx="58.00" cy="231.13" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,517 TPS；P95 0.35 ms；最大 1.29 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="222.12" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：20,431 TPS；P95 0.46 ms；最大 5.05 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="213.57" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：36,479 TPS；P95 0.50 ms；最大 209.07 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="190.18" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：80,421 TPS；P95 0.48 ms；最大 7.19 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="160.05" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：136,988 TPS；P95 0.56 ms；最大 208.50 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="124.59" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：203,582 TPS；P95 0.81 ms；最大 13.93 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="82.44" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：282,741 TPS；P95 1.28 ms；最大 210.64 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="71.68" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：302,944 TPS；P95 2.91 ms；最大 212.66 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="91.00" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：266,675 TPS；P95 8.99 ms；最大 242.21 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,231.11 250.00,218.94 314.00,208.08 378.00,191.06 442.00,164.97 506.00,139.79 570.00,119.18 634.00,137.03 698.00,158.80"/>
+<circle class="point buffered order-on" cx="58.00" cy="231.11" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,558 TPS；P95 0.31 ms；最大 208.39 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="218.94" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：26,399 TPS；P95 0.34 ms；最大 205.11 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="208.08" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：46,796 TPS；P95 0.40 ms；最大 5.03 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="191.06" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：78,767 TPS；P95 0.47 ms；最大 208.33 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="164.97" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：127,754 TPS；P95 0.61 ms；最大 7.19 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="139.79" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：175,043 TPS；P95 0.92 ms；最大 210.59 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="119.18" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：213,744 TPS；P95 1.51 ms；最大 209.53 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="137.03" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：180,227 TPS；P95 3.19 ms；最大 16.60 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="158.80" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：139,347 TPS；P95 8.12 ms；最大 31.61 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,231.02 250.00,222.22 314.00,215.00 378.00,193.21 442.00,164.68 506.00,130.19 570.00,102.22 634.00,93.04 698.00,106.06"/>
+<circle class="point direct order-off" cx="58.00" cy="231.02" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,718 TPS；P95 0.33 ms；最大 0.92 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="222.22" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：20,239 TPS；P95 0.49 ms；最大 206.16 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="215.00" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：33,800 TPS；P95 0.57 ms；最大 5.19 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="193.21" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：74,729 TPS；P95 0.50 ms；最大 203.88 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="164.68" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：128,295 TPS；P95 0.58 ms；最大 208.52 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="130.19" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：193,065 TPS；P95 0.79 ms；最大 7.91 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="102.22" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：245,604 TPS；P95 1.32 ms；最大 210.19 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="93.04" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：262,842 TPS；P95 2.83 ms；最大 19.00 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="106.06" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：238,388 TPS；P95 7.48 ms；最大 34.68 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,230.99 250.00,220.24 314.00,211.64 378.00,198.24 442.00,185.25 506.00,156.85 570.00,126.28 634.00,138.67 698.00,158.16"/>
+<circle class="point direct order-on" cx="58.00" cy="230.99" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,766 TPS；P95 0.30 ms；最大 0.82 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="220.24" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：23,959 TPS；P95 0.39 ms；最大 5.05 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="211.64" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：40,115 TPS；P95 0.45 ms；最大 208.89 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="198.24" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：65,286 TPS；P95 0.54 ms；最大 7.34 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="185.25" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：89,679 TPS；P95 0.83 ms；最大 7.52 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="156.85" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：143,001 TPS；P95 1.17 ms；最大 208.94 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="126.28" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：200,422 TPS；P95 1.55 ms；最大 10.48 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="138.67" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：177,147 TPS；P95 3.64 ms；最大 214.82 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="158.16" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：140,539 TPS；P95 8.00 ms；最大 26.53 ms</title></circle>
+</svg></article>
+</div></section>
+<section><h2>P95 延迟曲线</h2><p class="section-note">纵轴为毫秒，表示稳定区间逐秒 P95 的平均值。每个 CPU 合并展示 order OFF / ON；各图纵轴独立缩放，横轴为 log₂ 并发间隔。悬停数据点可查看详情。</p>
+<div class="legend"><span class="key">Delay 2µs · Direct OFF</span><span class="key orange">Delay 0 · Direct ON</span><span class="order-explain">实线 / 实心：order OFF　 · 　虚线 / 空心：order ON</span></div>
+<div class="plots">
+<article class="panel"><div class="panel-head"><h3>8 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="8 CPU P95 延迟曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">10</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">30</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">40</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">P95 延迟 · ms</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,231.14 250.00,230.34 314.00,229.57 378.00,228.70 442.00,225.57 506.00,218.15 570.00,202.37 634.00,164.30 698.00,59.61"/>
+<circle class="point buffered order-off" cx="58.00" cy="231.14" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,428 TPS；P95 0.35 ms；最大 0.91 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="230.34" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：18,855 TPS；P95 0.50 ms；最大 2.00 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="229.57" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：30,028 TPS；P95 0.64 ms；最大 100.52 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="228.70" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：51,089 TPS；P95 0.81 ms；最大 209.66 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="225.57" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：64,346 TPS；P95 1.40 ms；最大 208.26 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="218.15" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：71,587 TPS；P95 2.79 ms；最大 203.82 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="202.37" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：71,159 TPS；P95 5.75 ms；最大 109.46 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="164.30" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：59,854 TPS；P95 12.90 ms；最大 220.26 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="59.61" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：55,684 TPS；P95 32.56 ms；最大 230.77 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,231.35 250.00,230.76 314.00,230.01 378.00,228.56 442.00,225.34 506.00,218.01 570.00,203.20 634.00,171.03 698.00,97.44"/>
+<circle class="point buffered order-on" cx="58.00" cy="231.35" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,574 TPS；P95 0.31 ms；最大 1.24 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="230.76" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：22,076 TPS；P95 0.42 ms；最大 202.40 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="230.01" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：34,722 TPS；P95 0.56 ms；最大 5.03 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="228.56" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：48,570 TPS；P95 0.83 ms；最大 209.45 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="225.34" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：60,489 TPS；P95 1.44 ms；最大 101.19 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="218.01" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：67,251 TPS；P95 2.81 ms；最大 207.59 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="203.20" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：67,828 TPS；P95 5.60 ms；最大 106.19 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="171.03" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：62,687 TPS；P95 11.64 ms；最大 122.52 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="97.44" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：54,987 TPS；P95 25.46 ms；最大 137.17 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,231.23 250.00,230.09 314.00,229.65 378.00,228.83 442.00,226.04 506.00,219.16 570.00,204.08 634.00,167.78 698.00,68.05"/>
+<circle class="point direct order-off" cx="58.00" cy="231.23" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,619 TPS；P95 0.33 ms；最大 1.49 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="230.09" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：18,064 TPS；P95 0.55 ms；最大 207.81 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="229.65" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：29,653 TPS；P95 0.63 ms；最大 208.45 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="228.83" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：51,322 TPS；P95 0.78 ms；最大 206.35 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="226.04" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：66,142 TPS；P95 1.31 ms；最大 209.74 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="219.16" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：74,510 TPS；P95 2.60 ms；最大 101.77 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="204.08" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：75,047 TPS；P95 5.43 ms；最大 108.54 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="167.78" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：67,717 TPS；P95 12.25 ms；最大 119.38 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="68.05" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：58,664 TPS；P95 30.98 ms；最大 151.39 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,231.40 250.00,230.61 314.00,229.96 378.00,228.63 442.00,225.80 506.00,218.93 570.00,204.49 634.00,171.32 698.00,102.10"/>
+<circle class="point direct order-on" cx="58.00" cy="231.40" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,719 TPS；P95 0.30 ms；最大 208.83 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="230.61" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：21,296 TPS；P95 0.45 ms；最大 2.06 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="229.96" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：33,703 TPS；P95 0.57 ms；最大 208.52 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="228.63" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：49,138 TPS；P95 0.82 ms；最大 6.53 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="225.80" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：63,857 TPS；P95 1.35 ms；最大 11.82 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="218.93" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：71,709 TPS；P95 2.64 ms；最大 210.34 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="204.49" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：72,113 TPS；P95 5.35 ms；最大 212.91 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="171.32" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：63,754 TPS；P95 11.58 ms；最大 119.78 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="102.10" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：56,911 TPS；P95 24.58 ms；最大 236.90 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>16 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="16 CPU P95 延迟曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">40</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">60</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">80</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">P95 延迟 · ms</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,232.07 250.00,231.78 314.00,231.51 378.00,231.29 442.00,230.77 506.00,229.05 570.00,224.77 634.00,213.45 698.00,118.20"/>
+<circle class="point buffered order-off" cx="58.00" cy="232.07" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,427 TPS；P95 0.35 ms；最大 1.52 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="231.78" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：20,716 TPS；P95 0.46 ms；最大 205.39 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="231.51" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：34,302 TPS；P95 0.56 ms；最大 2.23 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="231.29" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：60,159 TPS；P95 0.64 ms；最大 204.51 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="230.77" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：97,363 TPS；P95 0.84 ms；最大 209.66 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="229.05" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：123,933 TPS；P95 1.48 ms；最大 101.07 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="224.77" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：127,192 TPS；P95 3.09 ms；最大 213.87 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="213.45" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：107,773 TPS；P95 7.34 ms；最大 177.55 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="118.20" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：86,254 TPS；P95 43.12 ms；最大 132.77 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,232.17 250.00,232.00 314.00,231.78 378.00,231.45 442.00,230.66 506.00,228.97 570.00,224.61 634.00,214.26 698.00,189.45"/>
+<circle class="point buffered order-on" cx="58.00" cy="232.17" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,509 TPS；P95 0.31 ms；最大 1.36 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="232.00" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：24,094 TPS；P95 0.38 ms；最大 202.09 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="231.78" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：41,016 TPS；P95 0.46 ms；最大 208.23 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="231.45" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：65,709 TPS；P95 0.58 ms；最大 210.09 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="230.66" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：91,812 TPS；P95 0.88 ms；最大 7.63 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="228.97" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：113,851 TPS；P95 1.51 ms；最大 205.77 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="224.61" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：118,563 TPS；P95 3.15 ms；最大 107.97 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="214.26" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：105,571 TPS；P95 7.04 ms；最大 212.57 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="189.45" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：86,731 TPS；P95 16.36 ms；最大 137.18 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,232.14 250.00,231.64 314.00,231.41 378.00,231.46 442.00,230.89 506.00,229.34 570.00,225.05 634.00,213.89 698.00,183.62"/>
+<circle class="point direct order-off" cx="58.00" cy="232.14" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,683 TPS；P95 0.32 ms；最大 0.97 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="231.64" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：19,136 TPS；P95 0.51 ms；最大 207.58 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="231.41" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：31,261 TPS；P95 0.60 ms；最大 1.77 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="231.46" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：65,791 TPS；P95 0.58 ms；最大 202.63 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="230.89" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：99,033 TPS；P95 0.79 ms；最大 9.63 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="229.34" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：125,304 TPS；P95 1.37 ms；最大 8.64 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="225.05" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：133,125 TPS；P95 2.99 ms；最大 107.51 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="213.89" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：121,501 TPS；P95 7.18 ms；最大 111.68 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="183.62" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：105,939 TPS；P95 18.55 ms；最大 250.11 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,232.23 250.00,231.88 314.00,231.67 378.00,231.37 442.00,230.57 506.00,228.94 570.00,224.73 634.00,214.31 698.00,189.92"/>
+<circle class="point direct order-on" cx="58.00" cy="232.23" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,865 TPS；P95 0.29 ms；最大 1.13 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="231.88" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：22,586 TPS；P95 0.42 ms；最大 4.20 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="231.67" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：36,744 TPS；P95 0.50 ms；最大 207.58 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="231.37" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：61,544 TPS；P95 0.61 ms；最大 7.39 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="230.57" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：89,253 TPS；P95 0.91 ms；最大 202.63 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="228.94" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：114,042 TPS；P95 1.53 ms；最大 8.39 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="224.73" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：121,846 TPS；P95 3.11 ms；最大 103.65 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="214.31" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：107,443 TPS；P95 7.02 ms；最大 106.82 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="189.92" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：88,389 TPS；P95 16.18 ms；最大 135.36 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>32 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="32 CPU P95 延迟曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">5</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">10</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">15</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">20</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">P95 延迟 · ms</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,229.30 250.00,228.26 314.00,227.29 378.00,227.68 442.00,225.85 506.00,222.03 570.00,212.40 634.00,177.64 698.00,90.76"/>
+<circle class="point buffered order-off" cx="58.00" cy="229.30" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,490 TPS；P95 0.35 ms；最大 205.80 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="228.26" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：20,937 TPS；P95 0.45 ms；最大 207.05 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="227.29" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：34,978 TPS；P95 0.54 ms；最大 208.85 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="227.68" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：77,282 TPS；P95 0.50 ms；最大 7.21 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="225.85" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：118,491 TPS；P95 0.67 ms；最大 210.34 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="222.03" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：171,196 TPS；P95 1.03 ms；最大 210.64 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="212.40" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：210,519 TPS；P95 1.93 ms；最大 210.30 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="177.64" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：204,719 TPS；P95 5.20 ms；最大 211.04 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="90.76" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：185,202 TPS；P95 13.36 ms；最大 43.21 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,229.67 250.00,229.29 314.00,228.55 378.00,227.50 442.00,225.57 506.00,221.71 570.00,211.67 634.00,182.04 698.00,118.20"/>
+<circle class="point buffered order-on" cx="58.00" cy="229.67" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,539 TPS；P95 0.31 ms；最大 1.43 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="229.29" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：25,840 TPS；P95 0.35 ms；最大 5.50 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="228.55" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：45,424 TPS；P95 0.42 ms；最大 209.16 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="227.50" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：74,402 TPS；P95 0.52 ms；最大 202.15 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="225.57" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：111,675 TPS；P95 0.70 ms；最大 209.43 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="221.71" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：154,595 TPS；P95 1.06 ms；最大 204.89 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="211.67" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：175,722 TPS；P95 2.00 ms；最大 11.07 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="182.04" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：152,031 TPS；P95 4.79 ms；最大 211.04 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="118.20" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：126,848 TPS；P95 10.78 ms；最大 42.31 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,229.35 250.00,227.79 314.00,226.79 378.00,227.53 442.00,225.96 506.00,222.46 570.00,212.99 634.00,180.90 698.00,96.18"/>
+<circle class="point direct order-off" cx="58.00" cy="229.35" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,571 TPS；P95 0.34 ms；最大 1.19 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="227.79" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：19,867 TPS；P95 0.49 ms；最大 207.90 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="226.79" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：33,270 TPS；P95 0.58 ms；最大 5.07 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="227.53" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：71,897 TPS；P95 0.51 ms；最大 206.40 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="225.96" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：114,672 TPS；P95 0.66 ms；最大 7.48 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="222.46" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：162,945 TPS；P95 0.99 ms；最大 8.13 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="212.99" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：195,592 TPS；P95 1.88 ms；最大 209.91 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="180.90" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：191,779 TPS；P95 4.89 ms；最大 18.69 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="96.18" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：173,230 TPS；P95 12.85 ms；最大 225.93 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,229.85 250.00,228.71 314.00,228.10 378.00,226.34 442.00,223.57 506.00,218.31 570.00,209.10 634.00,182.72 698.00,116.76"/>
+<circle class="point direct order-on" cx="58.00" cy="229.85" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,735 TPS；P95 0.30 ms；最大 205.50 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="228.71" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：23,633 TPS；P95 0.40 ms；最大 5.02 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="228.10" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：39,821 TPS；P95 0.46 ms；最大 5.11 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="226.34" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：58,601 TPS；P95 0.62 ms；最大 7.07 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="223.57" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：84,775 TPS；P95 0.89 ms；最大 204.06 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="218.31" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：117,959 TPS；P95 1.38 ms；最大 8.32 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="209.10" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：156,457 TPS；P95 2.24 ms；最大 205.38 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="182.72" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：148,948 TPS；P95 4.72 ms；最大 211.72 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="116.76" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：126,307 TPS；P95 10.91 ms；最大 34.55 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>64 CPU</h3><span class="tag">ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="64 CPU P95 延迟曲线">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">5</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">10</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">15</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">20</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">P95 延迟 · ms</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,229.28 250.00,228.11 314.00,227.65 378.00,227.91 442.00,227.07 506.00,224.42 570.00,219.38 634.00,201.99 698.00,137.25"/>
+<circle class="point buffered order-off" cx="58.00" cy="229.28" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1 并发：3,517 TPS；P95 0.35 ms；最大 1.29 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="228.11" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 8 并发：20,431 TPS；P95 0.46 ms；最大 5.05 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="227.65" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 16 并发：36,479 TPS；P95 0.50 ms；最大 209.07 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="227.91" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 32 并发：80,421 TPS；P95 0.48 ms；最大 7.19 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="227.07" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 64 并发：136,988 TPS；P95 0.56 ms；最大 208.50 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="224.42" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 128 并发：203,582 TPS；P95 0.81 ms；最大 13.93 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="219.38" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 256 并发：282,741 TPS；P95 1.28 ms；最大 210.64 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="201.99" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 512 并发：302,944 TPS；P95 2.91 ms；最大 212.66 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="137.25" r="3.7"><title>Delay 2µs / Direct OFF · order OFF · 1024 并发：266,675 TPS；P95 8.99 ms；最大 242.21 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,229.72 250.00,229.37 314.00,228.75 378.00,227.99 442.00,226.51 506.00,223.20 570.00,216.94 634.00,199.06 698.00,146.49"/>
+<circle class="point buffered order-on" cx="58.00" cy="229.72" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1 并发：3,558 TPS；P95 0.31 ms；最大 208.39 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="229.37" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 8 并发：26,399 TPS；P95 0.34 ms；最大 205.11 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="228.75" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 16 并发：46,796 TPS；P95 0.40 ms；最大 5.03 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="227.99" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 32 并发：78,767 TPS；P95 0.47 ms；最大 208.33 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="226.51" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 64 并发：127,754 TPS；P95 0.61 ms；最大 7.19 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="223.20" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 128 并发：175,043 TPS；P95 0.92 ms；最大 210.59 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="216.94" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 256 并发：213,744 TPS；P95 1.51 ms；最大 209.53 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="199.06" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 512 并发：180,227 TPS；P95 3.19 ms；最大 16.60 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="146.49" r="3.7"><title>Delay 2µs / Direct OFF · order ON · 1024 并发：139,347 TPS；P95 8.12 ms；最大 31.61 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,229.46 250.00,227.82 314.00,226.89 378.00,227.71 442.00,226.78 506.00,224.60 570.00,218.92 634.00,202.86 698.00,153.30"/>
+<circle class="point direct order-off" cx="58.00" cy="229.46" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1 并发：3,718 TPS；P95 0.33 ms；最大 0.92 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="227.82" r="3.7"><title>Delay 0 / Direct ON · order OFF · 8 并发：20,239 TPS；P95 0.49 ms；最大 206.16 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="226.89" r="3.7"><title>Delay 0 / Direct ON · order OFF · 16 并发：33,800 TPS；P95 0.57 ms；最大 5.19 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="227.71" r="3.7"><title>Delay 0 / Direct ON · order OFF · 32 并发：74,729 TPS；P95 0.50 ms；最大 203.88 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="226.78" r="3.7"><title>Delay 0 / Direct ON · order OFF · 64 并发：128,295 TPS；P95 0.58 ms；最大 208.52 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="224.60" r="3.7"><title>Delay 0 / Direct ON · order OFF · 128 并发：193,065 TPS；P95 0.79 ms；最大 7.91 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="218.92" r="3.7"><title>Delay 0 / Direct ON · order OFF · 256 并发：245,604 TPS；P95 1.32 ms；最大 210.19 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="202.86" r="3.7"><title>Delay 0 / Direct ON · order OFF · 512 并发：262,842 TPS；P95 2.83 ms；最大 19.00 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="153.30" r="3.7"><title>Delay 0 / Direct ON · order OFF · 1024 并发：238,388 TPS；P95 7.48 ms；最大 34.68 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,229.82 250.00,228.84 314.00,228.22 378.00,227.23 442.00,224.16 506.00,220.55 570.00,216.49 634.00,194.27 698.00,147.81"/>
+<circle class="point direct order-on" cx="58.00" cy="229.82" r="3.7"><title>Delay 0 / Direct ON · order ON · 1 并发：3,766 TPS；P95 0.30 ms；最大 0.82 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="228.84" r="3.7"><title>Delay 0 / Direct ON · order ON · 8 并发：23,959 TPS；P95 0.39 ms；最大 5.05 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="228.22" r="3.7"><title>Delay 0 / Direct ON · order ON · 16 并发：40,115 TPS；P95 0.45 ms；最大 208.89 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="227.23" r="3.7"><title>Delay 0 / Direct ON · order ON · 32 并发：65,286 TPS；P95 0.54 ms；最大 7.34 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="224.16" r="3.7"><title>Delay 0 / Direct ON · order ON · 64 并发：89,679 TPS；P95 0.83 ms；最大 7.52 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="220.55" r="3.7"><title>Delay 0 / Direct ON · order ON · 128 并发：143,001 TPS；P95 1.17 ms；最大 208.94 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="216.49" r="3.7"><title>Delay 0 / Direct ON · order ON · 256 并发：200,422 TPS；P95 1.55 ms；最大 10.48 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="194.27" r="3.7"><title>Delay 0 / Direct ON · order ON · 512 并发：177,147 TPS；P95 3.64 ms；最大 214.82 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="147.81" r="3.7"><title>Delay 0 / Direct ON · order ON · 1024 并发：140,539 TPS；P95 8.00 ms；最大 26.53 ms</title></circle>
+</svg></article>
+</div></section>
+<section id="group-lsn"><h2>8 核：fetch 后 sleep 与 group LSN</h2><p class="section-note">双 1、delay 2µs、force direct OFF、log writer OFF。历史曲线为 fetch 前 sleep 且没有 group LSN 补丁；本次为 fetch 后 sleep，分别测试 group LSN OFF / ON。fetch 后 sleep 期间持有 LOCK_log。</p>
+<div class="legend"><span class="key gray">历史：fetch 前 sleep</span><span class="key">fetch 后 · LSN OFF</span><span class="key orange">fetch 后 · LSN ON</span><span class="order-explain">实线 / 实心：order OFF　 · 　虚线 / 空心：order ON</span></div><div class="plots">
+<article class="panel"><div class="panel-head"><h3>吞吐量</h3><span class="tag">8 CPU · ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="8 核 group LSN 吞吐量">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">40</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">60</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">80</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">吞吐量 · k TPS</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line history order-off" points="58.00,223.87 250.00,182.80 314.00,153.05 378.00,96.97 442.00,61.68 506.00,42.40 570.00,43.54 634.00,73.64 698.00,84.74"/>
+<circle class="point history order-off" cx="58.00" cy="223.87" r="3.7"><title>历史 fetch 前 · order OFF · 1 并发：3,428 TPS；P95 0.35 ms；最大 0.91 ms</title></circle>
+<circle class="point history order-off" cx="250.00" cy="182.80" r="3.7"><title>历史 fetch 前 · order OFF · 8 并发：18,855 TPS；P95 0.50 ms；最大 2.00 ms</title></circle>
+<circle class="point history order-off" cx="314.00" cy="153.05" r="3.7"><title>历史 fetch 前 · order OFF · 16 并发：30,028 TPS；P95 0.64 ms；最大 100.52 ms</title></circle>
+<circle class="point history order-off" cx="378.00" cy="96.97" r="3.7"><title>历史 fetch 前 · order OFF · 32 并发：51,089 TPS；P95 0.81 ms；最大 209.66 ms</title></circle>
+<circle class="point history order-off" cx="442.00" cy="61.68" r="3.7"><title>历史 fetch 前 · order OFF · 64 并发：64,346 TPS；P95 1.40 ms；最大 208.26 ms</title></circle>
+<circle class="point history order-off" cx="506.00" cy="42.40" r="3.7"><title>历史 fetch 前 · order OFF · 128 并发：71,587 TPS；P95 2.79 ms；最大 203.82 ms</title></circle>
+<circle class="point history order-off" cx="570.00" cy="43.54" r="3.7"><title>历史 fetch 前 · order OFF · 256 并发：71,159 TPS；P95 5.75 ms；最大 109.46 ms</title></circle>
+<circle class="point history order-off" cx="634.00" cy="73.64" r="3.7"><title>历史 fetch 前 · order OFF · 512 并发：59,854 TPS；P95 12.90 ms；最大 220.26 ms</title></circle>
+<circle class="point history order-off" cx="698.00" cy="84.74" r="3.7"><title>历史 fetch 前 · order OFF · 1024 并发：55,684 TPS；P95 32.56 ms；最大 230.77 ms</title></circle>
+<polyline class="line history order-on" points="58.00,223.48 250.00,174.22 314.00,140.55 378.00,103.68 442.00,71.95 506.00,53.94 570.00,52.41 634.00,66.10 698.00,86.60"/>
+<circle class="point history order-on" cx="58.00" cy="223.48" r="3.7"><title>历史 fetch 前 · order ON · 1 并发：3,574 TPS；P95 0.31 ms；最大 1.24 ms</title></circle>
+<circle class="point history order-on" cx="250.00" cy="174.22" r="3.7"><title>历史 fetch 前 · order ON · 8 并发：22,076 TPS；P95 0.42 ms；最大 202.40 ms</title></circle>
+<circle class="point history order-on" cx="314.00" cy="140.55" r="3.7"><title>历史 fetch 前 · order ON · 16 并发：34,722 TPS；P95 0.56 ms；最大 5.03 ms</title></circle>
+<circle class="point history order-on" cx="378.00" cy="103.68" r="3.7"><title>历史 fetch 前 · order ON · 32 并发：48,570 TPS；P95 0.83 ms；最大 209.45 ms</title></circle>
+<circle class="point history order-on" cx="442.00" cy="71.95" r="3.7"><title>历史 fetch 前 · order ON · 64 并发：60,489 TPS；P95 1.44 ms；最大 101.19 ms</title></circle>
+<circle class="point history order-on" cx="506.00" cy="53.94" r="3.7"><title>历史 fetch 前 · order ON · 128 并发：67,251 TPS；P95 2.81 ms；最大 207.59 ms</title></circle>
+<circle class="point history order-on" cx="570.00" cy="52.41" r="3.7"><title>历史 fetch 前 · order ON · 256 并发：67,828 TPS；P95 5.60 ms；最大 106.19 ms</title></circle>
+<circle class="point history order-on" cx="634.00" cy="66.10" r="3.7"><title>历史 fetch 前 · order ON · 512 并发：62,687 TPS；P95 11.64 ms；最大 122.52 ms</title></circle>
+<circle class="point history order-on" cx="698.00" cy="86.60" r="3.7"><title>历史 fetch 前 · order ON · 1024 并发：54,987 TPS；P95 25.46 ms；最大 137.17 ms</title></circle>
+<polyline class="line buffered order-off" points="58.00,224.17 250.00,185.10 314.00,156.18 378.00,118.28 442.00,66.25 506.00,42.76 570.00,48.13 634.00,74.35 698.00,87.96"/>
+<circle class="point buffered order-off" cx="58.00" cy="224.17" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 1 并发：3,318 TPS；P95 0.36 ms；最大 0.93 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="185.10" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 8 并发：17,992 TPS；P95 0.55 ms；最大 2.20 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="156.18" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 16 并发：28,854 TPS；P95 0.67 ms；最大 207.10 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="118.28" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 32 并发：43,086 TPS；P95 0.93 ms；最大 101.32 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="66.25" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 64 并发：62,630 TPS；P95 1.42 ms；最大 210.45 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="42.76" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 128 并发：71,453 TPS；P95 2.78 ms；最大 16.67 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="48.13" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 256 并发：69,435 TPS；P95 5.71 ms；最大 109.13 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="74.35" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 512 并发：59,587 TPS；P95 12.88 ms；最大 117.91 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="87.96" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 1024 并发：54,475 TPS；P95 34.63 ms；最大 148.31 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,223.60 250.00,177.76 314.00,145.74 378.00,109.43 442.00,74.28 506.00,57.21 570.00,53.67 634.00,68.28 698.00,85.78"/>
+<circle class="point buffered order-on" cx="58.00" cy="223.60" r="3.7"><title>fetch 后 / LSN OFF · order ON · 1 并发：3,532 TPS；P95 0.31 ms；最大 207.38 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="177.76" r="3.7"><title>fetch 后 / LSN OFF · order ON · 8 并发：20,747 TPS；P95 0.46 ms；最大 4.00 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="145.74" r="3.7"><title>fetch 后 / LSN OFF · order ON · 16 并发：32,772 TPS；P95 0.59 ms；最大 5.05 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="109.43" r="3.7"><title>fetch 后 / LSN OFF · order ON · 32 并发：46,413 TPS；P95 0.86 ms；最大 209.97 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="74.28" r="3.7"><title>fetch 后 / LSN OFF · order ON · 64 并发：59,613 TPS；P95 1.45 ms；最大 15.61 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="57.21" r="3.7"><title>fetch 后 / LSN OFF · order ON · 128 并发：66,026 TPS；P95 2.77 ms；最大 210.75 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="53.67" r="3.7"><title>fetch 后 / LSN OFF · order ON · 256 并发：67,352 TPS；P95 5.61 ms；最大 108.46 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="68.28" r="3.7"><title>fetch 后 / LSN OFF · order ON · 512 并发：61,866 TPS；P95 11.55 ms；最大 220.25 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="85.78" r="3.7"><title>fetch 后 / LSN OFF · order ON · 1024 并发：55,295 TPS；P95 25.03 ms；最大 146.96 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,223.99 250.00,181.94 314.00,151.55 378.00,101.33 442.00,62.11 506.00,40.96 570.00,42.24 634.00,64.66 698.00,86.62"/>
+<circle class="point direct order-off" cx="58.00" cy="223.99" r="3.7"><title>fetch 后 / LSN ON · order OFF · 1 并发：3,384 TPS；P95 0.35 ms；最大 1.23 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="181.94" r="3.7"><title>fetch 后 / LSN ON · order OFF · 8 并发：19,178 TPS；P95 0.49 ms；最大 2.18 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="151.55" r="3.7"><title>fetch 后 / LSN ON · order OFF · 16 并发：30,592 TPS；P95 0.63 ms；最大 5.48 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="101.33" r="3.7"><title>fetch 后 / LSN ON · order OFF · 32 并发：49,453 TPS；P95 0.83 ms；最大 100.88 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="62.11" r="3.7"><title>fetch 后 / LSN ON · order OFF · 64 并发：64,183 TPS；P95 1.40 ms；最大 209.57 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="40.96" r="3.7"><title>fetch 后 / LSN ON · order OFF · 128 并发：72,126 TPS；P95 2.74 ms；最大 209.21 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="42.24" r="3.7"><title>fetch 后 / LSN ON · order OFF · 256 并发：71,645 TPS；P95 5.62 ms；最大 213.22 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="64.66" r="3.7"><title>fetch 后 / LSN ON · order OFF · 512 并发：63,225 TPS；P95 12.62 ms；最大 210.84 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="86.62" r="3.7"><title>fetch 后 / LSN ON · order OFF · 1024 并发：54,977 TPS；P95 35.17 ms；最大 156.25 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,223.58 250.00,174.66 314.00,141.82 378.00,104.76 442.00,72.53 506.00,52.97 570.00,49.94 634.00,66.02 698.00,84.59"/>
+<circle class="point direct order-on" cx="58.00" cy="223.58" r="3.7"><title>fetch 后 / LSN ON · order ON · 1 并发：3,539 TPS；P95 0.31 ms；最大 204.38 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="174.66" r="3.7"><title>fetch 后 / LSN ON · order ON · 8 并发：21,913 TPS；P95 0.43 ms；最大 100.50 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="141.82" r="3.7"><title>fetch 后 / LSN ON · order ON · 16 并发：34,245 TPS；P95 0.57 ms；最大 204.54 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="104.76" r="3.7"><title>fetch 后 / LSN ON · order ON · 32 并发：48,164 TPS；P95 0.84 ms；最大 7.51 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="72.53" r="3.7"><title>fetch 后 / LSN ON · order ON · 64 并发：60,272 TPS；P95 1.43 ms；最大 211.29 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="52.97" r="3.7"><title>fetch 后 / LSN ON · order ON · 128 并发：67,619 TPS；P95 2.77 ms；最大 13.72 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="49.94" r="3.7"><title>fetch 后 / LSN ON · order ON · 256 并发：68,755 TPS；P95 5.50 ms；最大 105.64 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="66.02" r="3.7"><title>fetch 后 / LSN ON · order ON · 512 并发：62,716 TPS；P95 11.64 ms；最大 115.86 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="84.59" r="3.7"><title>fetch 后 / LSN ON · order ON · 1024 并发：55,742 TPS；P95 25.26 ms；最大 149.57 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>P95 延迟</h3><span class="tag">8 CPU · ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="8 核 group LSN P95 延迟">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">10</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">30</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">40</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">P95 延迟 · ms</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line history order-off" points="58.00,231.14 250.00,230.34 314.00,229.57 378.00,228.70 442.00,225.57 506.00,218.15 570.00,202.37 634.00,164.30 698.00,59.61"/>
+<circle class="point history order-off" cx="58.00" cy="231.14" r="3.7"><title>历史 fetch 前 · order OFF · 1 并发：3,428 TPS；P95 0.35 ms；最大 0.91 ms</title></circle>
+<circle class="point history order-off" cx="250.00" cy="230.34" r="3.7"><title>历史 fetch 前 · order OFF · 8 并发：18,855 TPS；P95 0.50 ms；最大 2.00 ms</title></circle>
+<circle class="point history order-off" cx="314.00" cy="229.57" r="3.7"><title>历史 fetch 前 · order OFF · 16 并发：30,028 TPS；P95 0.64 ms；最大 100.52 ms</title></circle>
+<circle class="point history order-off" cx="378.00" cy="228.70" r="3.7"><title>历史 fetch 前 · order OFF · 32 并发：51,089 TPS；P95 0.81 ms；最大 209.66 ms</title></circle>
+<circle class="point history order-off" cx="442.00" cy="225.57" r="3.7"><title>历史 fetch 前 · order OFF · 64 并发：64,346 TPS；P95 1.40 ms；最大 208.26 ms</title></circle>
+<circle class="point history order-off" cx="506.00" cy="218.15" r="3.7"><title>历史 fetch 前 · order OFF · 128 并发：71,587 TPS；P95 2.79 ms；最大 203.82 ms</title></circle>
+<circle class="point history order-off" cx="570.00" cy="202.37" r="3.7"><title>历史 fetch 前 · order OFF · 256 并发：71,159 TPS；P95 5.75 ms；最大 109.46 ms</title></circle>
+<circle class="point history order-off" cx="634.00" cy="164.30" r="3.7"><title>历史 fetch 前 · order OFF · 512 并发：59,854 TPS；P95 12.90 ms；最大 220.26 ms</title></circle>
+<circle class="point history order-off" cx="698.00" cy="59.61" r="3.7"><title>历史 fetch 前 · order OFF · 1024 并发：55,684 TPS；P95 32.56 ms；最大 230.77 ms</title></circle>
+<polyline class="line history order-on" points="58.00,231.35 250.00,230.76 314.00,230.01 378.00,228.56 442.00,225.34 506.00,218.01 570.00,203.20 634.00,171.03 698.00,97.44"/>
+<circle class="point history order-on" cx="58.00" cy="231.35" r="3.7"><title>历史 fetch 前 · order ON · 1 并发：3,574 TPS；P95 0.31 ms；最大 1.24 ms</title></circle>
+<circle class="point history order-on" cx="250.00" cy="230.76" r="3.7"><title>历史 fetch 前 · order ON · 8 并发：22,076 TPS；P95 0.42 ms；最大 202.40 ms</title></circle>
+<circle class="point history order-on" cx="314.00" cy="230.01" r="3.7"><title>历史 fetch 前 · order ON · 16 并发：34,722 TPS；P95 0.56 ms；最大 5.03 ms</title></circle>
+<circle class="point history order-on" cx="378.00" cy="228.56" r="3.7"><title>历史 fetch 前 · order ON · 32 并发：48,570 TPS；P95 0.83 ms；最大 209.45 ms</title></circle>
+<circle class="point history order-on" cx="442.00" cy="225.34" r="3.7"><title>历史 fetch 前 · order ON · 64 并发：60,489 TPS；P95 1.44 ms；最大 101.19 ms</title></circle>
+<circle class="point history order-on" cx="506.00" cy="218.01" r="3.7"><title>历史 fetch 前 · order ON · 128 并发：67,251 TPS；P95 2.81 ms；最大 207.59 ms</title></circle>
+<circle class="point history order-on" cx="570.00" cy="203.20" r="3.7"><title>历史 fetch 前 · order ON · 256 并发：67,828 TPS；P95 5.60 ms；最大 106.19 ms</title></circle>
+<circle class="point history order-on" cx="634.00" cy="171.03" r="3.7"><title>历史 fetch 前 · order ON · 512 并发：62,687 TPS；P95 11.64 ms；最大 122.52 ms</title></circle>
+<circle class="point history order-on" cx="698.00" cy="97.44" r="3.7"><title>历史 fetch 前 · order ON · 1024 并发：54,987 TPS；P95 25.46 ms；最大 137.17 ms</title></circle>
+<polyline class="line buffered order-off" points="58.00,231.10 250.00,230.06 314.00,229.44 378.00,228.06 442.00,225.42 506.00,218.19 570.00,202.62 634.00,164.40 698.00,48.59"/>
+<circle class="point buffered order-off" cx="58.00" cy="231.10" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 1 并发：3,318 TPS；P95 0.36 ms；最大 0.93 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="230.06" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 8 并发：17,992 TPS；P95 0.55 ms；最大 2.20 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="229.44" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 16 并发：28,854 TPS；P95 0.67 ms；最大 207.10 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="228.06" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 32 并发：43,086 TPS；P95 0.93 ms；最大 101.32 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="225.42" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 64 并发：62,630 TPS；P95 1.42 ms；最大 210.45 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="218.19" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 128 并发：71,453 TPS；P95 2.78 ms；最大 16.67 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="202.62" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 256 并发：69,435 TPS；P95 5.71 ms；最大 109.13 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="164.40" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 512 并发：59,587 TPS；P95 12.88 ms；最大 117.91 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="48.59" r="3.7"><title>fetch 后 / LSN OFF · order OFF · 1024 并发：54,475 TPS；P95 34.63 ms；最大 148.31 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,231.34 250.00,230.55 314.00,229.86 378.00,228.43 442.00,225.28 506.00,218.25 570.00,203.12 634.00,171.49 698.00,99.69"/>
+<circle class="point buffered order-on" cx="58.00" cy="231.34" r="3.7"><title>fetch 后 / LSN OFF · order ON · 1 并发：3,532 TPS；P95 0.31 ms；最大 207.38 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="230.55" r="3.7"><title>fetch 后 / LSN OFF · order ON · 8 并发：20,747 TPS；P95 0.46 ms；最大 4.00 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="229.86" r="3.7"><title>fetch 后 / LSN OFF · order ON · 16 并发：32,772 TPS；P95 0.59 ms；最大 5.05 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="228.43" r="3.7"><title>fetch 后 / LSN OFF · order ON · 32 并发：46,413 TPS；P95 0.86 ms；最大 209.97 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="225.28" r="3.7"><title>fetch 后 / LSN OFF · order ON · 64 并发：59,613 TPS；P95 1.45 ms；最大 15.61 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="218.25" r="3.7"><title>fetch 后 / LSN OFF · order ON · 128 并发：66,026 TPS；P95 2.77 ms；最大 210.75 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="203.12" r="3.7"><title>fetch 后 / LSN OFF · order ON · 256 并发：67,352 TPS；P95 5.61 ms；最大 108.46 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="171.49" r="3.7"><title>fetch 后 / LSN OFF · order ON · 512 并发：61,866 TPS；P95 11.55 ms；最大 220.25 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="99.69" r="3.7"><title>fetch 后 / LSN OFF · order ON · 1024 并发：55,295 TPS；P95 25.03 ms；最大 146.96 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,231.14 250.00,230.36 314.00,229.63 378.00,228.60 442.00,225.53 506.00,218.41 570.00,203.05 634.00,165.80 698.00,45.71"/>
+<circle class="point direct order-off" cx="58.00" cy="231.14" r="3.7"><title>fetch 后 / LSN ON · order OFF · 1 并发：3,384 TPS；P95 0.35 ms；最大 1.23 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="230.36" r="3.7"><title>fetch 后 / LSN ON · order OFF · 8 并发：19,178 TPS；P95 0.49 ms；最大 2.18 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="229.63" r="3.7"><title>fetch 后 / LSN ON · order OFF · 16 并发：30,592 TPS；P95 0.63 ms；最大 5.48 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="228.60" r="3.7"><title>fetch 后 / LSN ON · order OFF · 32 并发：49,453 TPS；P95 0.83 ms；最大 100.88 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="225.53" r="3.7"><title>fetch 后 / LSN ON · order OFF · 64 并发：64,183 TPS；P95 1.40 ms；最大 209.57 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="218.41" r="3.7"><title>fetch 后 / LSN ON · order OFF · 128 并发：72,126 TPS；P95 2.74 ms；最大 209.21 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="203.05" r="3.7"><title>fetch 后 / LSN ON · order OFF · 256 并发：71,645 TPS；P95 5.62 ms；最大 213.22 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="165.80" r="3.7"><title>fetch 后 / LSN ON · order OFF · 512 并发：63,225 TPS；P95 12.62 ms；最大 210.84 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="45.71" r="3.7"><title>fetch 后 / LSN ON · order OFF · 1024 并发：54,977 TPS；P95 35.17 ms；最大 156.25 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,231.34 250.00,230.73 314.00,229.96 378.00,228.53 442.00,225.41 506.00,218.22 570.00,203.74 634.00,171.04 698.00,98.50"/>
+<circle class="point direct order-on" cx="58.00" cy="231.34" r="3.7"><title>fetch 后 / LSN ON · order ON · 1 并发：3,539 TPS；P95 0.31 ms；最大 204.38 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="230.73" r="3.7"><title>fetch 后 / LSN ON · order ON · 8 并发：21,913 TPS；P95 0.43 ms；最大 100.50 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="229.96" r="3.7"><title>fetch 后 / LSN ON · order ON · 16 并发：34,245 TPS；P95 0.57 ms；最大 204.54 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="228.53" r="3.7"><title>fetch 后 / LSN ON · order ON · 32 并发：48,164 TPS；P95 0.84 ms；最大 7.51 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="225.41" r="3.7"><title>fetch 后 / LSN ON · order ON · 64 并发：60,272 TPS；P95 1.43 ms；最大 211.29 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="218.22" r="3.7"><title>fetch 后 / LSN ON · order ON · 128 并发：67,619 TPS；P95 2.77 ms；最大 13.72 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="203.74" r="3.7"><title>fetch 后 / LSN ON · order ON · 256 并发：68,755 TPS；P95 5.50 ms；最大 105.64 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="171.04" r="3.7"><title>fetch 后 / LSN ON · order ON · 512 并发：62,716 TPS；P95 11.64 ms；最大 115.86 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="98.50" r="3.7"><title>fetch 后 / LSN ON · order ON · 1024 并发：55,742 TPS；P95 25.26 ms；最大 149.57 ms</title></circle>
+</svg></article>
+</div><p class="section-note">每配置一轮、30 秒；曲线使用稳定区间。LSN OFF / ON 比较固定 fetch 后 sleep；历史值来自之前的单轮测试，代码和测试时间也不同。</p>
+<div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="3">Order OFF · TPS</th><th colspan="3">Order ON · TPS</th></tr><tr><th>历史 fetch 前</th><th>fetch 后 LSN OFF</th><th>fetch 后 LSN ON</th><th>历史 fetch 前</th><th>fetch 后 LSN OFF</th><th>fetch 后 LSN ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,428</td><td>3,318</td><td>3,384</td><td>3,574</td><td>3,532</td><td>3,539</td></tr>
+<tr><th scope="row">8</th><td>18,855</td><td>17,992</td><td>19,178</td><td>22,076</td><td>20,747</td><td>21,913</td></tr>
+<tr><th scope="row">16</th><td>30,028</td><td>28,854</td><td>30,592</td><td>34,722</td><td>32,772</td><td>34,245</td></tr>
+<tr><th scope="row">32</th><td>51,089</td><td>43,086</td><td>49,453</td><td>48,570</td><td>46,413</td><td>48,164</td></tr>
+<tr><th scope="row">64</th><td>64,346</td><td>62,630</td><td>64,183</td><td>60,489</td><td>59,613</td><td>60,272</td></tr>
+<tr><th scope="row">128</th><td>71,587</td><td>71,453</td><td>72,126</td><td>67,251</td><td>66,026</td><td>67,619</td></tr>
+<tr><th scope="row">256</th><td>71,159</td><td>69,435</td><td>71,645</td><td>67,828</td><td>67,352</td><td>68,755</td></tr>
+<tr><th scope="row">512</th><td>59,854</td><td>59,587</td><td>63,225</td><td>62,687</td><td>61,866</td><td>62,716</td></tr>
+<tr><th scope="row">1024</th><td>55,684</td><td>54,475</td><td>54,977</td><td>54,987</td><td>55,295</td><td>55,742</td></tr>
+</tbody></table></div>
+<p class="section-note">order OFF、32 并发首轮 LSN OFF 为 43,086 TPS，复测为 48,187 / 48,489 TPS；LSN ON 首轮为 49,453，复测为 49,884 / 49,548 TPS。仅按两轮复测均值，ON 高约 2.9%，不能用首轮的 14.8% 差距代表稳定收益。</p>
+<h3>group LSN 延迟：P95 / 整轮最大值（ms）</h3><div class="table-wrap"><table><thead><tr><th>并发</th><th>order OFF · LSN OFF</th><th>order OFF · LSN ON</th><th>order ON · LSN OFF</th><th>order ON · LSN ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>0.36 / 0.93</td><td>0.35 / 1.23</td><td>0.31 / 207.38</td><td>0.31 / 204.38</td></tr>
+<tr><th scope="row">8</th><td>0.55 / 2.20</td><td>0.49 / 2.18</td><td>0.46 / 4.00</td><td>0.43 / 100.50</td></tr>
+<tr><th scope="row">16</th><td>0.67 / 207.10</td><td>0.63 / 5.48</td><td>0.59 / 5.05</td><td>0.57 / 204.54</td></tr>
+<tr><th scope="row">32</th><td>0.93 / 101.32</td><td>0.83 / 100.88</td><td>0.86 / 209.97</td><td>0.84 / 7.51</td></tr>
+<tr><th scope="row">64</th><td>1.42 / 210.45</td><td>1.40 / 209.57</td><td>1.45 / 15.61</td><td>1.43 / 211.29</td></tr>
+<tr><th scope="row">128</th><td>2.78 / 16.67</td><td>2.74 / 209.21</td><td>2.77 / 210.75</td><td>2.77 / 13.72</td></tr>
+<tr><th scope="row">256</th><td>5.71 / 109.13</td><td>5.62 / 213.22</td><td>5.61 / 108.46</td><td>5.50 / 105.64</td></tr>
+<tr><th scope="row">512</th><td>12.88 / 117.91</td><td>12.62 / 210.84</td><td>11.55 / 220.25</td><td>11.64 / 115.86</td></tr>
+<tr><th scope="row">1024</th><td>34.63 / 148.31</td><td>35.17 / 156.25</td><td>25.03 / 146.96</td><td>25.26 / 149.57</td></tr>
+</tbody></table></div><p class="section-note">P95 为稳定区间逐秒 P95 的平均值；最大延迟覆盖整轮，易受单次异常影响。恢复的历史 group LSN 补丁在每个事务 prepare 时请求一次 redo writer 写入；buffer 路径在 copy 后、发布前等待组内最大 prepare LSN。</p></section>
+<section id="direct-lsn"><h2>8 核：force direct 与 group LSN 对比</h2><p class="section-note">双 1、log writer OFF、delay 参数 2µs、fetch 后 sleep。当前实现仅在 force direct OFF 时 sleep；force direct ON 会跳过 sleep。四种 direct / LSN 配置及 order OFF / ON 合并展示，每条曲线来自单轮测试，运行时间 30 秒。force direct OFF 的数据为上一轮测试，ON 的数据为后续补测，存在时间和波动影响。</p>
+<div class="legend"><span class="key">Direct OFF / LSN OFF</span><span class="key purple">Direct OFF / LSN ON</span><span class="key orange">Direct ON / LSN OFF</span><span class="key green">Direct ON / LSN ON</span><span class="order-explain">实线 / 实心：order OFF　 · 　虚线 / 空心：order ON</span></div>
+<div class="plots">
+<article class="panel"><div class="panel-head"><h3>吞吐量</h3><span class="tag">8 CPU · ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="8 核 direct 模式与 group LSN 对比">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">40</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">60</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">80</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">吞吐量 · k TPS</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,224.17 250.00,185.10 314.00,156.18 378.00,118.28 442.00,66.25 506.00,42.76 570.00,48.13 634.00,74.35 698.00,87.96"/>
+<circle class="point buffered order-off" cx="58.00" cy="224.17" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 1 并发：3,318 TPS；P95 0.36 ms；最大 0.93 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="185.10" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 8 并发：17,992 TPS；P95 0.55 ms；最大 2.20 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="156.18" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 16 并发：28,854 TPS；P95 0.67 ms；最大 207.10 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="118.28" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 32 并发：43,086 TPS；P95 0.93 ms；最大 101.32 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="66.25" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 64 并发：62,630 TPS；P95 1.42 ms；最大 210.45 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="42.76" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 128 并发：71,453 TPS；P95 2.78 ms；最大 16.67 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="48.13" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 256 并发：69,435 TPS；P95 5.71 ms；最大 109.13 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="74.35" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 512 并发：59,587 TPS；P95 12.88 ms；最大 117.91 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="87.96" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 1024 并发：54,475 TPS；P95 34.63 ms；最大 148.31 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,223.60 250.00,177.76 314.00,145.74 378.00,109.43 442.00,74.28 506.00,57.21 570.00,53.67 634.00,68.28 698.00,85.78"/>
+<circle class="point buffered order-on" cx="58.00" cy="223.60" r="3.7"><title>Direct OFF / LSN OFF · order ON · 1 并发：3,532 TPS；P95 0.31 ms；最大 207.38 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="177.76" r="3.7"><title>Direct OFF / LSN OFF · order ON · 8 并发：20,747 TPS；P95 0.46 ms；最大 4.00 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="145.74" r="3.7"><title>Direct OFF / LSN OFF · order ON · 16 并发：32,772 TPS；P95 0.59 ms；最大 5.05 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="109.43" r="3.7"><title>Direct OFF / LSN OFF · order ON · 32 并发：46,413 TPS；P95 0.86 ms；最大 209.97 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="74.28" r="3.7"><title>Direct OFF / LSN OFF · order ON · 64 并发：59,613 TPS；P95 1.45 ms；最大 15.61 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="57.21" r="3.7"><title>Direct OFF / LSN OFF · order ON · 128 并发：66,026 TPS；P95 2.77 ms；最大 210.75 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="53.67" r="3.7"><title>Direct OFF / LSN OFF · order ON · 256 并发：67,352 TPS；P95 5.61 ms；最大 108.46 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="68.28" r="3.7"><title>Direct OFF / LSN OFF · order ON · 512 并发：61,866 TPS；P95 11.55 ms；最大 220.25 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="85.78" r="3.7"><title>Direct OFF / LSN OFF · order ON · 1024 并发：55,295 TPS；P95 25.03 ms；最大 146.96 ms</title></circle>
+<polyline class="line purple order-off" points="58.00,223.99 250.00,181.94 314.00,151.55 378.00,101.33 442.00,62.11 506.00,40.96 570.00,42.24 634.00,64.66 698.00,86.62"/>
+<circle class="point purple order-off" cx="58.00" cy="223.99" r="3.7"><title>Direct OFF / LSN ON · order OFF · 1 并发：3,384 TPS；P95 0.35 ms；最大 1.23 ms</title></circle>
+<circle class="point purple order-off" cx="250.00" cy="181.94" r="3.7"><title>Direct OFF / LSN ON · order OFF · 8 并发：19,178 TPS；P95 0.49 ms；最大 2.18 ms</title></circle>
+<circle class="point purple order-off" cx="314.00" cy="151.55" r="3.7"><title>Direct OFF / LSN ON · order OFF · 16 并发：30,592 TPS；P95 0.63 ms；最大 5.48 ms</title></circle>
+<circle class="point purple order-off" cx="378.00" cy="101.33" r="3.7"><title>Direct OFF / LSN ON · order OFF · 32 并发：49,453 TPS；P95 0.83 ms；最大 100.88 ms</title></circle>
+<circle class="point purple order-off" cx="442.00" cy="62.11" r="3.7"><title>Direct OFF / LSN ON · order OFF · 64 并发：64,183 TPS；P95 1.40 ms；最大 209.57 ms</title></circle>
+<circle class="point purple order-off" cx="506.00" cy="40.96" r="3.7"><title>Direct OFF / LSN ON · order OFF · 128 并发：72,126 TPS；P95 2.74 ms；最大 209.21 ms</title></circle>
+<circle class="point purple order-off" cx="570.00" cy="42.24" r="3.7"><title>Direct OFF / LSN ON · order OFF · 256 并发：71,645 TPS；P95 5.62 ms；最大 213.22 ms</title></circle>
+<circle class="point purple order-off" cx="634.00" cy="64.66" r="3.7"><title>Direct OFF / LSN ON · order OFF · 512 并发：63,225 TPS；P95 12.62 ms；最大 210.84 ms</title></circle>
+<circle class="point purple order-off" cx="698.00" cy="86.62" r="3.7"><title>Direct OFF / LSN ON · order OFF · 1024 并发：54,977 TPS；P95 35.17 ms；最大 156.25 ms</title></circle>
+<polyline class="line purple order-on" points="58.00,223.58 250.00,174.66 314.00,141.82 378.00,104.76 442.00,72.53 506.00,52.97 570.00,49.94 634.00,66.02 698.00,84.59"/>
+<circle class="point purple order-on" cx="58.00" cy="223.58" r="3.7"><title>Direct OFF / LSN ON · order ON · 1 并发：3,539 TPS；P95 0.31 ms；最大 204.38 ms</title></circle>
+<circle class="point purple order-on" cx="250.00" cy="174.66" r="3.7"><title>Direct OFF / LSN ON · order ON · 8 并发：21,913 TPS；P95 0.43 ms；最大 100.50 ms</title></circle>
+<circle class="point purple order-on" cx="314.00" cy="141.82" r="3.7"><title>Direct OFF / LSN ON · order ON · 16 并发：34,245 TPS；P95 0.57 ms；最大 204.54 ms</title></circle>
+<circle class="point purple order-on" cx="378.00" cy="104.76" r="3.7"><title>Direct OFF / LSN ON · order ON · 32 并发：48,164 TPS；P95 0.84 ms；最大 7.51 ms</title></circle>
+<circle class="point purple order-on" cx="442.00" cy="72.53" r="3.7"><title>Direct OFF / LSN ON · order ON · 64 并发：60,272 TPS；P95 1.43 ms；最大 211.29 ms</title></circle>
+<circle class="point purple order-on" cx="506.00" cy="52.97" r="3.7"><title>Direct OFF / LSN ON · order ON · 128 并发：67,619 TPS；P95 2.77 ms；最大 13.72 ms</title></circle>
+<circle class="point purple order-on" cx="570.00" cy="49.94" r="3.7"><title>Direct OFF / LSN ON · order ON · 256 并发：68,755 TPS；P95 5.50 ms；最大 105.64 ms</title></circle>
+<circle class="point purple order-on" cx="634.00" cy="66.02" r="3.7"><title>Direct OFF / LSN ON · order ON · 512 并发：62,716 TPS；P95 11.64 ms；最大 115.86 ms</title></circle>
+<circle class="point purple order-on" cx="698.00" cy="84.59" r="3.7"><title>Direct OFF / LSN ON · order ON · 1024 并发：55,742 TPS；P95 25.26 ms；最大 149.57 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,222.88 250.00,175.91 314.00,140.71 378.00,98.80 442.00,60.32 506.00,36.51 570.00,32.49 634.00,57.06 698.00,74.66"/>
+<circle class="point direct order-off" cx="58.00" cy="222.88" r="3.7"><title>Direct ON / LSN OFF · order OFF · 1 并发：3,800 TPS；P95 0.29 ms；最大 1.28 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="175.91" r="3.7"><title>Direct ON / LSN OFF · order OFF · 8 并发：21,444 TPS；P95 0.45 ms；最大 1.97 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="140.71" r="3.7"><title>Direct ON / LSN OFF · order OFF · 16 并发：34,663 TPS；P95 0.56 ms；最大 5.55 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="98.80" r="3.7"><title>Direct ON / LSN OFF · order OFF · 32 并发：50,403 TPS；P95 0.80 ms；最大 210.12 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="60.32" r="3.7"><title>Direct ON / LSN OFF · order OFF · 64 并发：64,855 TPS；P95 1.32 ms；最大 210.10 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="36.51" r="3.7"><title>Direct ON / LSN OFF · order OFF · 128 并发：73,800 TPS；P95 2.65 ms；最大 19.87 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="32.49" r="3.7"><title>Direct ON / LSN OFF · order OFF · 256 并发：75,308 TPS；P95 5.44 ms；最大 112.31 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="57.06" r="3.7"><title>Direct ON / LSN OFF · order OFF · 512 并发：66,080 TPS；P95 12.36 ms；最大 220.31 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="74.66" r="3.7"><title>Direct ON / LSN OFF · order OFF · 1024 并发：59,471 TPS；P95 29.59 ms；最大 153.60 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,223.23 250.00,176.35 314.00,141.99 378.00,101.15 442.00,63.98 506.00,42.67 570.00,44.46 634.00,63.27 698.00,83.24"/>
+<circle class="point direct order-on" cx="58.00" cy="223.23" r="3.7"><title>Direct ON / LSN OFF · order ON · 1 并发：3,669 TPS；P95 0.30 ms；最大 207.69 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="176.35" r="3.7"><title>Direct ON / LSN OFF · order ON · 8 并发：21,276 TPS；P95 0.45 ms；最大 1.94 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="141.99" r="3.7"><title>Direct ON / LSN OFF · order ON · 16 并发：34,183 TPS；P95 0.57 ms；最大 201.71 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="101.15" r="3.7"><title>Direct ON / LSN OFF · order ON · 32 并发：49,523 TPS；P95 0.82 ms；最大 8.00 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="63.98" r="3.7"><title>Direct ON / LSN OFF · order ON · 64 并发：63,481 TPS；P95 1.36 ms；最大 13.28 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="42.67" r="3.7"><title>Direct ON / LSN OFF · order ON · 128 并发：71,487 TPS；P95 2.63 ms；最大 410.33 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="44.46" r="3.7"><title>Direct ON / LSN OFF · order ON · 256 并发：70,812 TPS；P95 5.44 ms；最大 208.68 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="63.27" r="3.7"><title>Direct ON / LSN OFF · order ON · 512 并发：63,750 TPS；P95 11.49 ms；最大 212.60 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="83.24" r="3.7"><title>Direct ON / LSN OFF · order ON · 1024 并发：56,247 TPS；P95 24.90 ms；最大 137.07 ms</title></circle>
+<polyline class="line green order-off" points="58.00,222.87 250.00,176.25 314.00,141.17 378.00,97.78 442.00,58.99 506.00,37.33 570.00,34.71 634.00,64.31 698.00,76.65"/>
+<circle class="point green order-off" cx="58.00" cy="222.87" r="3.7"><title>Direct ON / LSN ON · order OFF · 1 并发：3,806 TPS；P95 0.29 ms；最大 1.03 ms</title></circle>
+<circle class="point green order-off" cx="250.00" cy="176.25" r="3.7"><title>Direct ON / LSN ON · order OFF · 8 并发：21,314 TPS；P95 0.45 ms；最大 208.19 ms</title></circle>
+<circle class="point green order-off" cx="314.00" cy="141.17" r="3.7"><title>Direct ON / LSN ON · order OFF · 16 并发：34,492 TPS；P95 0.57 ms；最大 4.96 ms</title></circle>
+<circle class="point green order-off" cx="378.00" cy="97.78" r="3.7"><title>Direct ON / LSN ON · order OFF · 32 并发：50,786 TPS；P95 0.80 ms；最大 10.07 ms</title></circle>
+<circle class="point green order-off" cx="442.00" cy="58.99" r="3.7"><title>Direct ON / LSN ON · order OFF · 64 并发：65,358 TPS；P95 1.34 ms；最大 16.34 ms</title></circle>
+<circle class="point green order-off" cx="506.00" cy="37.33" r="3.7"><title>Direct ON / LSN ON · order OFF · 128 并发：73,492 TPS；P95 2.65 ms；最大 15.29 ms</title></circle>
+<circle class="point green order-off" cx="570.00" cy="34.71" r="3.7"><title>Direct ON / LSN ON · order OFF · 256 并发：74,475 TPS；P95 5.46 ms；最大 215.38 ms</title></circle>
+<circle class="point green order-off" cx="634.00" cy="64.31" r="3.7"><title>Direct ON / LSN ON · order OFF · 512 并发：63,359 TPS；P95 12.58 ms；最大 313.17 ms</title></circle>
+<circle class="point green order-off" cx="698.00" cy="76.65" r="3.7"><title>Direct ON / LSN ON · order OFF · 1024 并发：58,723 TPS；P95 29.85 ms；最大 147.77 ms</title></circle>
+<polyline class="line green order-on" points="58.00,222.75 250.00,175.98 314.00,142.29 378.00,101.75 442.00,64.24 506.00,43.26 570.00,42.93 634.00,59.95 698.00,84.89"/>
+<circle class="point green order-on" cx="58.00" cy="222.75" r="3.7"><title>Direct ON / LSN ON · order ON · 1 并发：3,849 TPS；P95 0.29 ms；最大 207.50 ms</title></circle>
+<circle class="point green order-on" cx="250.00" cy="175.98" r="3.7"><title>Direct ON / LSN ON · order ON · 8 并发：21,417 TPS；P95 0.45 ms；最大 2.12 ms</title></circle>
+<circle class="point green order-on" cx="314.00" cy="142.29" r="3.7"><title>Direct ON / LSN ON · order ON · 16 并发：34,070 TPS；P95 0.57 ms；最大 207.57 ms</title></circle>
+<circle class="point green order-on" cx="378.00" cy="101.75" r="3.7"><title>Direct ON / LSN ON · order ON · 32 并发：49,296 TPS；P95 0.81 ms；最大 208.77 ms</title></circle>
+<circle class="point green order-on" cx="442.00" cy="64.24" r="3.7"><title>Direct ON / LSN ON · order ON · 64 并发：63,385 TPS；P95 1.37 ms；最大 12.65 ms</title></circle>
+<circle class="point green order-on" cx="506.00" cy="43.26" r="3.7"><title>Direct ON / LSN ON · order ON · 128 并发：71,263 TPS；P95 2.68 ms；最大 16.95 ms</title></circle>
+<circle class="point green order-on" cx="570.00" cy="42.93" r="3.7"><title>Direct ON / LSN ON · order ON · 256 并发：71,389 TPS；P95 5.39 ms；最大 213.90 ms</title></circle>
+<circle class="point green order-on" cx="634.00" cy="59.95" r="3.7"><title>Direct ON / LSN ON · order ON · 512 并发：64,995 TPS；P95 11.53 ms；最大 218.34 ms</title></circle>
+<circle class="point green order-on" cx="698.00" cy="84.89" r="3.7"><title>Direct ON / LSN ON · order ON · 1024 并发：55,627 TPS；P95 25.06 ms；最大 229.63 ms</title></circle>
+</svg></article>
+<article class="panel"><div class="panel-head"><h3>P95 延迟</h3><span class="tag">8 CPU · ORDER OFF / ON</span></div><svg viewBox="0 0 720 280" role="img" aria-label="8 核 direct 模式与 group LSN 对比">
+<line class="grid" x1="58" y1="233.00" x2="698" y2="233.00"/><text class="axis" x="48" y="237.00" text-anchor="end">0</text>
+<line class="grid" x1="58" y1="179.75" x2="698" y2="179.75"/><text class="axis" x="48" y="183.75" text-anchor="end">10</text>
+<line class="grid" x1="58" y1="126.50" x2="698" y2="126.50"/><text class="axis" x="48" y="130.50" text-anchor="end">20</text>
+<line class="grid" x1="58" y1="73.25" x2="698" y2="73.25"/><text class="axis" x="48" y="77.25" text-anchor="end">30</text>
+<line class="grid" x1="58" y1="20.00" x2="698" y2="20.00"/><text class="axis" x="48" y="24.00" text-anchor="end">40</text>
+<line class="tick" x1="58.00" y1="233" x2="58.00" y2="237"/><text class="axis" x="58.00" y="253" text-anchor="middle">1</text>
+<line class="tick" x1="250.00" y1="233" x2="250.00" y2="237"/><text class="axis" x="250.00" y="253" text-anchor="middle">8</text>
+<line class="tick" x1="314.00" y1="233" x2="314.00" y2="237"/><text class="axis" x="314.00" y="253" text-anchor="middle">16</text>
+<line class="tick" x1="378.00" y1="233" x2="378.00" y2="237"/><text class="axis" x="378.00" y="253" text-anchor="middle">32</text>
+<line class="tick" x1="442.00" y1="233" x2="442.00" y2="237"/><text class="axis" x="442.00" y="253" text-anchor="middle">64</text>
+<line class="tick" x1="506.00" y1="233" x2="506.00" y2="237"/><text class="axis" x="506.00" y="253" text-anchor="middle">128</text>
+<line class="tick" x1="570.00" y1="233" x2="570.00" y2="237"/><text class="axis" x="570.00" y="253" text-anchor="middle">256</text>
+<line class="tick" x1="634.00" y1="233" x2="634.00" y2="237"/><text class="axis" x="634.00" y="253" text-anchor="middle">512</text>
+<line class="tick" x1="698.00" y1="233" x2="698.00" y2="237"/><text class="axis" x="698.00" y="253" text-anchor="middle">1024</text>
+<text class="axis label" x="58" y="12">P95 延迟 · ms</text><text class="axis label" x="378.00" y="277" text-anchor="middle">并发线程数（log₂ 间隔）</text>
+<polyline class="line buffered order-off" points="58.00,231.10 250.00,230.06 314.00,229.44 378.00,228.06 442.00,225.42 506.00,218.19 570.00,202.62 634.00,164.40 698.00,48.59"/>
+<circle class="point buffered order-off" cx="58.00" cy="231.10" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 1 并发：3,318 TPS；P95 0.36 ms；最大 0.93 ms</title></circle>
+<circle class="point buffered order-off" cx="250.00" cy="230.06" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 8 并发：17,992 TPS；P95 0.55 ms；最大 2.20 ms</title></circle>
+<circle class="point buffered order-off" cx="314.00" cy="229.44" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 16 并发：28,854 TPS；P95 0.67 ms；最大 207.10 ms</title></circle>
+<circle class="point buffered order-off" cx="378.00" cy="228.06" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 32 并发：43,086 TPS；P95 0.93 ms；最大 101.32 ms</title></circle>
+<circle class="point buffered order-off" cx="442.00" cy="225.42" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 64 并发：62,630 TPS；P95 1.42 ms；最大 210.45 ms</title></circle>
+<circle class="point buffered order-off" cx="506.00" cy="218.19" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 128 并发：71,453 TPS；P95 2.78 ms；最大 16.67 ms</title></circle>
+<circle class="point buffered order-off" cx="570.00" cy="202.62" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 256 并发：69,435 TPS；P95 5.71 ms；最大 109.13 ms</title></circle>
+<circle class="point buffered order-off" cx="634.00" cy="164.40" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 512 并发：59,587 TPS；P95 12.88 ms；最大 117.91 ms</title></circle>
+<circle class="point buffered order-off" cx="698.00" cy="48.59" r="3.7"><title>Direct OFF / LSN OFF · order OFF · 1024 并发：54,475 TPS；P95 34.63 ms；最大 148.31 ms</title></circle>
+<polyline class="line buffered order-on" points="58.00,231.34 250.00,230.55 314.00,229.86 378.00,228.43 442.00,225.28 506.00,218.25 570.00,203.12 634.00,171.49 698.00,99.69"/>
+<circle class="point buffered order-on" cx="58.00" cy="231.34" r="3.7"><title>Direct OFF / LSN OFF · order ON · 1 并发：3,532 TPS；P95 0.31 ms；最大 207.38 ms</title></circle>
+<circle class="point buffered order-on" cx="250.00" cy="230.55" r="3.7"><title>Direct OFF / LSN OFF · order ON · 8 并发：20,747 TPS；P95 0.46 ms；最大 4.00 ms</title></circle>
+<circle class="point buffered order-on" cx="314.00" cy="229.86" r="3.7"><title>Direct OFF / LSN OFF · order ON · 16 并发：32,772 TPS；P95 0.59 ms；最大 5.05 ms</title></circle>
+<circle class="point buffered order-on" cx="378.00" cy="228.43" r="3.7"><title>Direct OFF / LSN OFF · order ON · 32 并发：46,413 TPS；P95 0.86 ms；最大 209.97 ms</title></circle>
+<circle class="point buffered order-on" cx="442.00" cy="225.28" r="3.7"><title>Direct OFF / LSN OFF · order ON · 64 并发：59,613 TPS；P95 1.45 ms；最大 15.61 ms</title></circle>
+<circle class="point buffered order-on" cx="506.00" cy="218.25" r="3.7"><title>Direct OFF / LSN OFF · order ON · 128 并发：66,026 TPS；P95 2.77 ms；最大 210.75 ms</title></circle>
+<circle class="point buffered order-on" cx="570.00" cy="203.12" r="3.7"><title>Direct OFF / LSN OFF · order ON · 256 并发：67,352 TPS；P95 5.61 ms；最大 108.46 ms</title></circle>
+<circle class="point buffered order-on" cx="634.00" cy="171.49" r="3.7"><title>Direct OFF / LSN OFF · order ON · 512 并发：61,866 TPS；P95 11.55 ms；最大 220.25 ms</title></circle>
+<circle class="point buffered order-on" cx="698.00" cy="99.69" r="3.7"><title>Direct OFF / LSN OFF · order ON · 1024 并发：55,295 TPS；P95 25.03 ms；最大 146.96 ms</title></circle>
+<polyline class="line purple order-off" points="58.00,231.14 250.00,230.36 314.00,229.63 378.00,228.60 442.00,225.53 506.00,218.41 570.00,203.05 634.00,165.80 698.00,45.71"/>
+<circle class="point purple order-off" cx="58.00" cy="231.14" r="3.7"><title>Direct OFF / LSN ON · order OFF · 1 并发：3,384 TPS；P95 0.35 ms；最大 1.23 ms</title></circle>
+<circle class="point purple order-off" cx="250.00" cy="230.36" r="3.7"><title>Direct OFF / LSN ON · order OFF · 8 并发：19,178 TPS；P95 0.49 ms；最大 2.18 ms</title></circle>
+<circle class="point purple order-off" cx="314.00" cy="229.63" r="3.7"><title>Direct OFF / LSN ON · order OFF · 16 并发：30,592 TPS；P95 0.63 ms；最大 5.48 ms</title></circle>
+<circle class="point purple order-off" cx="378.00" cy="228.60" r="3.7"><title>Direct OFF / LSN ON · order OFF · 32 并发：49,453 TPS；P95 0.83 ms；最大 100.88 ms</title></circle>
+<circle class="point purple order-off" cx="442.00" cy="225.53" r="3.7"><title>Direct OFF / LSN ON · order OFF · 64 并发：64,183 TPS；P95 1.40 ms；最大 209.57 ms</title></circle>
+<circle class="point purple order-off" cx="506.00" cy="218.41" r="3.7"><title>Direct OFF / LSN ON · order OFF · 128 并发：72,126 TPS；P95 2.74 ms；最大 209.21 ms</title></circle>
+<circle class="point purple order-off" cx="570.00" cy="203.05" r="3.7"><title>Direct OFF / LSN ON · order OFF · 256 并发：71,645 TPS；P95 5.62 ms；最大 213.22 ms</title></circle>
+<circle class="point purple order-off" cx="634.00" cy="165.80" r="3.7"><title>Direct OFF / LSN ON · order OFF · 512 并发：63,225 TPS；P95 12.62 ms；最大 210.84 ms</title></circle>
+<circle class="point purple order-off" cx="698.00" cy="45.71" r="3.7"><title>Direct OFF / LSN ON · order OFF · 1024 并发：54,977 TPS；P95 35.17 ms；最大 156.25 ms</title></circle>
+<polyline class="line purple order-on" points="58.00,231.34 250.00,230.73 314.00,229.96 378.00,228.53 442.00,225.41 506.00,218.22 570.00,203.74 634.00,171.04 698.00,98.50"/>
+<circle class="point purple order-on" cx="58.00" cy="231.34" r="3.7"><title>Direct OFF / LSN ON · order ON · 1 并发：3,539 TPS；P95 0.31 ms；最大 204.38 ms</title></circle>
+<circle class="point purple order-on" cx="250.00" cy="230.73" r="3.7"><title>Direct OFF / LSN ON · order ON · 8 并发：21,913 TPS；P95 0.43 ms；最大 100.50 ms</title></circle>
+<circle class="point purple order-on" cx="314.00" cy="229.96" r="3.7"><title>Direct OFF / LSN ON · order ON · 16 并发：34,245 TPS；P95 0.57 ms；最大 204.54 ms</title></circle>
+<circle class="point purple order-on" cx="378.00" cy="228.53" r="3.7"><title>Direct OFF / LSN ON · order ON · 32 并发：48,164 TPS；P95 0.84 ms；最大 7.51 ms</title></circle>
+<circle class="point purple order-on" cx="442.00" cy="225.41" r="3.7"><title>Direct OFF / LSN ON · order ON · 64 并发：60,272 TPS；P95 1.43 ms；最大 211.29 ms</title></circle>
+<circle class="point purple order-on" cx="506.00" cy="218.22" r="3.7"><title>Direct OFF / LSN ON · order ON · 128 并发：67,619 TPS；P95 2.77 ms；最大 13.72 ms</title></circle>
+<circle class="point purple order-on" cx="570.00" cy="203.74" r="3.7"><title>Direct OFF / LSN ON · order ON · 256 并发：68,755 TPS；P95 5.50 ms；最大 105.64 ms</title></circle>
+<circle class="point purple order-on" cx="634.00" cy="171.04" r="3.7"><title>Direct OFF / LSN ON · order ON · 512 并发：62,716 TPS；P95 11.64 ms；最大 115.86 ms</title></circle>
+<circle class="point purple order-on" cx="698.00" cy="98.50" r="3.7"><title>Direct OFF / LSN ON · order ON · 1024 并发：55,742 TPS；P95 25.26 ms；最大 149.57 ms</title></circle>
+<polyline class="line direct order-off" points="58.00,231.43 250.00,230.63 314.00,230.01 378.00,228.73 442.00,225.97 506.00,218.92 570.00,204.03 634.00,167.18 698.00,75.45"/>
+<circle class="point direct order-off" cx="58.00" cy="231.43" r="3.7"><title>Direct ON / LSN OFF · order OFF · 1 并发：3,800 TPS；P95 0.29 ms；最大 1.28 ms</title></circle>
+<circle class="point direct order-off" cx="250.00" cy="230.63" r="3.7"><title>Direct ON / LSN OFF · order OFF · 8 并发：21,444 TPS；P95 0.45 ms；最大 1.97 ms</title></circle>
+<circle class="point direct order-off" cx="314.00" cy="230.01" r="3.7"><title>Direct ON / LSN OFF · order OFF · 16 并发：34,663 TPS；P95 0.56 ms；最大 5.55 ms</title></circle>
+<circle class="point direct order-off" cx="378.00" cy="228.73" r="3.7"><title>Direct ON / LSN OFF · order OFF · 32 并发：50,403 TPS；P95 0.80 ms；最大 210.12 ms</title></circle>
+<circle class="point direct order-off" cx="442.00" cy="225.97" r="3.7"><title>Direct ON / LSN OFF · order OFF · 64 并发：64,855 TPS；P95 1.32 ms；最大 210.10 ms</title></circle>
+<circle class="point direct order-off" cx="506.00" cy="218.92" r="3.7"><title>Direct ON / LSN OFF · order OFF · 128 并发：73,800 TPS；P95 2.65 ms；最大 19.87 ms</title></circle>
+<circle class="point direct order-off" cx="570.00" cy="204.03" r="3.7"><title>Direct ON / LSN OFF · order OFF · 256 并发：75,308 TPS；P95 5.44 ms；最大 112.31 ms</title></circle>
+<circle class="point direct order-off" cx="634.00" cy="167.18" r="3.7"><title>Direct ON / LSN OFF · order OFF · 512 并发：66,080 TPS；P95 12.36 ms；最大 220.31 ms</title></circle>
+<circle class="point direct order-off" cx="698.00" cy="75.45" r="3.7"><title>Direct ON / LSN OFF · order OFF · 1024 并发：59,471 TPS；P95 29.59 ms；最大 153.60 ms</title></circle>
+<polyline class="line direct order-on" points="58.00,231.42 250.00,230.61 314.00,229.97 378.00,228.64 442.00,225.73 506.00,219.00 570.00,204.03 634.00,171.81 698.00,100.39"/>
+<circle class="point direct order-on" cx="58.00" cy="231.42" r="3.7"><title>Direct ON / LSN OFF · order ON · 1 并发：3,669 TPS；P95 0.30 ms；最大 207.69 ms</title></circle>
+<circle class="point direct order-on" cx="250.00" cy="230.61" r="3.7"><title>Direct ON / LSN OFF · order ON · 8 并发：21,276 TPS；P95 0.45 ms；最大 1.94 ms</title></circle>
+<circle class="point direct order-on" cx="314.00" cy="229.97" r="3.7"><title>Direct ON / LSN OFF · order ON · 16 并发：34,183 TPS；P95 0.57 ms；最大 201.71 ms</title></circle>
+<circle class="point direct order-on" cx="378.00" cy="228.64" r="3.7"><title>Direct ON / LSN OFF · order ON · 32 并发：49,523 TPS；P95 0.82 ms；最大 8.00 ms</title></circle>
+<circle class="point direct order-on" cx="442.00" cy="225.73" r="3.7"><title>Direct ON / LSN OFF · order ON · 64 并发：63,481 TPS；P95 1.36 ms；最大 13.28 ms</title></circle>
+<circle class="point direct order-on" cx="506.00" cy="219.00" r="3.7"><title>Direct ON / LSN OFF · order ON · 128 并发：71,487 TPS；P95 2.63 ms；最大 410.33 ms</title></circle>
+<circle class="point direct order-on" cx="570.00" cy="204.03" r="3.7"><title>Direct ON / LSN OFF · order ON · 256 并发：70,812 TPS；P95 5.44 ms；最大 208.68 ms</title></circle>
+<circle class="point direct order-on" cx="634.00" cy="171.81" r="3.7"><title>Direct ON / LSN OFF · order ON · 512 并发：63,750 TPS；P95 11.49 ms；最大 212.60 ms</title></circle>
+<circle class="point direct order-on" cx="698.00" cy="100.39" r="3.7"><title>Direct ON / LSN OFF · order ON · 1024 并发：56,247 TPS；P95 24.90 ms；最大 137.07 ms</title></circle>
+<polyline class="line green order-off" points="58.00,231.43 250.00,230.63 314.00,229.98 378.00,228.74 442.00,225.89 506.00,218.90 570.00,203.95 634.00,165.99 698.00,74.07"/>
+<circle class="point green order-off" cx="58.00" cy="231.43" r="3.7"><title>Direct ON / LSN ON · order OFF · 1 并发：3,806 TPS；P95 0.29 ms；最大 1.03 ms</title></circle>
+<circle class="point green order-off" cx="250.00" cy="230.63" r="3.7"><title>Direct ON / LSN ON · order OFF · 8 并发：21,314 TPS；P95 0.45 ms；最大 208.19 ms</title></circle>
+<circle class="point green order-off" cx="314.00" cy="229.98" r="3.7"><title>Direct ON / LSN ON · order OFF · 16 并发：34,492 TPS；P95 0.57 ms；最大 4.96 ms</title></circle>
+<circle class="point green order-off" cx="378.00" cy="228.74" r="3.7"><title>Direct ON / LSN ON · order OFF · 32 并发：50,786 TPS；P95 0.80 ms；最大 10.07 ms</title></circle>
+<circle class="point green order-off" cx="442.00" cy="225.89" r="3.7"><title>Direct ON / LSN ON · order OFF · 64 并发：65,358 TPS；P95 1.34 ms；最大 16.34 ms</title></circle>
+<circle class="point green order-off" cx="506.00" cy="218.90" r="3.7"><title>Direct ON / LSN ON · order OFF · 128 并发：73,492 TPS；P95 2.65 ms；最大 15.29 ms</title></circle>
+<circle class="point green order-off" cx="570.00" cy="203.95" r="3.7"><title>Direct ON / LSN ON · order OFF · 256 并发：74,475 TPS；P95 5.46 ms；最大 215.38 ms</title></circle>
+<circle class="point green order-off" cx="634.00" cy="165.99" r="3.7"><title>Direct ON / LSN ON · order OFF · 512 并发：63,359 TPS；P95 12.58 ms；最大 313.17 ms</title></circle>
+<circle class="point green order-off" cx="698.00" cy="74.07" r="3.7"><title>Direct ON / LSN ON · order OFF · 1024 并发：58,723 TPS；P95 29.85 ms；最大 147.77 ms</title></circle>
+<polyline class="line green order-on" points="58.00,231.44 250.00,230.61 314.00,229.99 378.00,228.66 442.00,225.73 506.00,218.73 570.00,204.29 634.00,171.59 698.00,99.54"/>
+<circle class="point green order-on" cx="58.00" cy="231.44" r="3.7"><title>Direct ON / LSN ON · order ON · 1 并发：3,849 TPS；P95 0.29 ms；最大 207.50 ms</title></circle>
+<circle class="point green order-on" cx="250.00" cy="230.61" r="3.7"><title>Direct ON / LSN ON · order ON · 8 并发：21,417 TPS；P95 0.45 ms；最大 2.12 ms</title></circle>
+<circle class="point green order-on" cx="314.00" cy="229.99" r="3.7"><title>Direct ON / LSN ON · order ON · 16 并发：34,070 TPS；P95 0.57 ms；最大 207.57 ms</title></circle>
+<circle class="point green order-on" cx="378.00" cy="228.66" r="3.7"><title>Direct ON / LSN ON · order ON · 32 并发：49,296 TPS；P95 0.81 ms；最大 208.77 ms</title></circle>
+<circle class="point green order-on" cx="442.00" cy="225.73" r="3.7"><title>Direct ON / LSN ON · order ON · 64 并发：63,385 TPS；P95 1.37 ms；最大 12.65 ms</title></circle>
+<circle class="point green order-on" cx="506.00" cy="218.73" r="3.7"><title>Direct ON / LSN ON · order ON · 128 并发：71,263 TPS；P95 2.68 ms；最大 16.95 ms</title></circle>
+<circle class="point green order-on" cx="570.00" cy="204.29" r="3.7"><title>Direct ON / LSN ON · order ON · 256 并发：71,389 TPS；P95 5.39 ms；最大 213.90 ms</title></circle>
+<circle class="point green order-on" cx="634.00" cy="171.59" r="3.7"><title>Direct ON / LSN ON · order ON · 512 并发：64,995 TPS；P95 11.53 ms；最大 218.34 ms</title></circle>
+<circle class="point green order-on" cx="698.00" cy="99.54" r="3.7"><title>Direct ON / LSN ON · order ON · 1024 并发：55,627 TPS；P95 25.06 ms；最大 229.63 ms</title></circle>
+</svg></article>
+</div><p class="section-note">横轴为 log₂ 并发间隔，纵轴分别为 k TPS 和稳定窗口逐秒 P95 均值（ms）；悬停数据点显示吞吐量、P95 和整轮最大延迟。</p>
+<h3>Order OFF</h3><div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="2">Direct OFF · TPS / P95 / 最大</th><th colspan="2">Direct ON · TPS / P95 / 最大</th></tr><tr><th>LSN OFF</th><th>LSN ON</th><th>LSN OFF</th><th>LSN ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,318 / 0.36 / 0.93</td><td>3,384 / 0.35 / 1.23</td><td>3,800 / 0.29 / 1.28</td><td>3,806 / 0.29 / 1.03</td></tr>
+<tr><th scope="row">8</th><td>17,992 / 0.55 / 2.20</td><td>19,178 / 0.49 / 2.18</td><td>21,444 / 0.45 / 1.97</td><td>21,314 / 0.45 / 208.19</td></tr>
+<tr><th scope="row">16</th><td>28,854 / 0.67 / 207.10</td><td>30,592 / 0.63 / 5.48</td><td>34,663 / 0.56 / 5.55</td><td>34,492 / 0.57 / 4.96</td></tr>
+<tr><th scope="row">32</th><td>43,086 / 0.93 / 101.32</td><td>49,453 / 0.83 / 100.88</td><td>50,403 / 0.80 / 210.12</td><td>50,786 / 0.80 / 10.07</td></tr>
+<tr><th scope="row">64</th><td>62,630 / 1.42 / 210.45</td><td>64,183 / 1.40 / 209.57</td><td>64,855 / 1.32 / 210.10</td><td>65,358 / 1.34 / 16.34</td></tr>
+<tr><th scope="row">128</th><td>71,453 / 2.78 / 16.67</td><td>72,126 / 2.74 / 209.21</td><td>73,800 / 2.65 / 19.87</td><td>73,492 / 2.65 / 15.29</td></tr>
+<tr><th scope="row">256</th><td>69,435 / 5.71 / 109.13</td><td>71,645 / 5.62 / 213.22</td><td>75,308 / 5.44 / 112.31</td><td>74,475 / 5.46 / 215.38</td></tr>
+<tr><th scope="row">512</th><td>59,587 / 12.88 / 117.91</td><td>63,225 / 12.62 / 210.84</td><td>66,080 / 12.36 / 220.31</td><td>63,359 / 12.58 / 313.17</td></tr>
+<tr><th scope="row">1024</th><td>54,475 / 34.63 / 148.31</td><td>54,977 / 35.17 / 156.25</td><td>59,471 / 29.59 / 153.60</td><td>58,723 / 29.85 / 147.77</td></tr>
+</tbody></table></div>
+<h3>Order ON</h3><div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="2">Direct OFF · TPS / P95 / 最大</th><th colspan="2">Direct ON · TPS / P95 / 最大</th></tr><tr><th>LSN OFF</th><th>LSN ON</th><th>LSN OFF</th><th>LSN ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,532 / 0.31 / 207.38</td><td>3,539 / 0.31 / 204.38</td><td>3,669 / 0.30 / 207.69</td><td>3,849 / 0.29 / 207.50</td></tr>
+<tr><th scope="row">8</th><td>20,747 / 0.46 / 4.00</td><td>21,913 / 0.43 / 100.50</td><td>21,276 / 0.45 / 1.94</td><td>21,417 / 0.45 / 2.12</td></tr>
+<tr><th scope="row">16</th><td>32,772 / 0.59 / 5.05</td><td>34,245 / 0.57 / 204.54</td><td>34,183 / 0.57 / 201.71</td><td>34,070 / 0.57 / 207.57</td></tr>
+<tr><th scope="row">32</th><td>46,413 / 0.86 / 209.97</td><td>48,164 / 0.84 / 7.51</td><td>49,523 / 0.82 / 8.00</td><td>49,296 / 0.81 / 208.77</td></tr>
+<tr><th scope="row">64</th><td>59,613 / 1.45 / 15.61</td><td>60,272 / 1.43 / 211.29</td><td>63,481 / 1.36 / 13.28</td><td>63,385 / 1.37 / 12.65</td></tr>
+<tr><th scope="row">128</th><td>66,026 / 2.77 / 210.75</td><td>67,619 / 2.77 / 13.72</td><td>71,487 / 2.63 / 410.33</td><td>71,263 / 2.68 / 16.95</td></tr>
+<tr><th scope="row">256</th><td>67,352 / 5.61 / 108.46</td><td>68,755 / 5.50 / 105.64</td><td>70,812 / 5.44 / 208.68</td><td>71,389 / 5.39 / 213.90</td></tr>
+<tr><th scope="row">512</th><td>61,866 / 11.55 / 220.25</td><td>62,716 / 11.64 / 115.86</td><td>63,750 / 11.49 / 212.60</td><td>64,995 / 11.53 / 218.34</td></tr>
+<tr><th scope="row">1024</th><td>55,295 / 25.03 / 146.96</td><td>55,742 / 25.26 / 149.57</td><td>56,247 / 24.90 / 137.07</td><td>55,627 / 25.06 / 229.63</td></tr>
+</tbody></table></div>
+<p class="section-note">order OFF、512 并发：首轮 direct ON / LSN OFF 为 66,080 TPS、LSN ON 为 63,359 TPS；复测分别为 65,560 / 64,775 TPS。首轮与复测差异说明单轮结果存在波动。</p>
+<p class="section-note">表中 P95 和最大值单位为毫秒。P95 是稳定窗口逐秒 P95 的平均值，最大值覆盖整轮 30 秒；单次极值容易波动。group LSN ON 在 direct 模式下于写 binlog 前等待组内最大 prepare LSN；buffered 模式下在 copy 后、发布前等待。</p></section>
+<section><h2>吞吐量明细</h2><p class="section-note">单位：TPS。每个配置一轮，所有有效轮次的事务错误和重连均为 0。</p>
+<h3>8 CPU</h3><div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · TPS</th><th colspan="2">Order ON · TPS</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,428</td><td>3,619</td><td>3,574</td><td>3,719</td></tr>
+<tr><th scope="row">8</th><td>18,855</td><td>18,064</td><td>22,076</td><td>21,296</td></tr>
+<tr><th scope="row">16</th><td>30,028</td><td>29,653</td><td>34,722</td><td>33,703</td></tr>
+<tr><th scope="row">32</th><td>51,089</td><td>51,322</td><td>48,570</td><td>49,138</td></tr>
+<tr><th scope="row">64</th><td>64,346</td><td>66,142</td><td>60,489</td><td>63,857</td></tr>
+<tr><th scope="row">128</th><td>71,587</td><td>74,510</td><td>67,251</td><td>71,709</td></tr>
+<tr><th scope="row">256</th><td>71,159</td><td>75,047</td><td>67,828</td><td>72,113</td></tr>
+<tr><th scope="row">512</th><td>59,854</td><td>67,717</td><td>62,687</td><td>63,754</td></tr>
+<tr><th scope="row">1024</th><td>55,684</td><td>58,664</td><td>54,987</td><td>56,911</td></tr>
+</tbody></table></div>
+<h3>16 CPU</h3><div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · TPS</th><th colspan="2">Order ON · TPS</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,427</td><td>3,683</td><td>3,509</td><td>3,865</td></tr>
+<tr><th scope="row">8</th><td>20,716</td><td>19,136</td><td>24,094</td><td>22,586</td></tr>
+<tr><th scope="row">16</th><td>34,302</td><td>31,261</td><td>41,016</td><td>36,744</td></tr>
+<tr><th scope="row">32</th><td>60,159</td><td>65,791</td><td>65,709</td><td>61,544</td></tr>
+<tr><th scope="row">64</th><td>97,363</td><td>99,033</td><td>91,812</td><td>89,253</td></tr>
+<tr><th scope="row">128</th><td>123,933</td><td>125,304</td><td>113,851</td><td>114,042</td></tr>
+<tr><th scope="row">256</th><td>127,192</td><td>133,125</td><td>118,563</td><td>121,846</td></tr>
+<tr><th scope="row">512</th><td>107,773</td><td>121,501</td><td>105,571</td><td>107,443</td></tr>
+<tr><th scope="row">1024</th><td>86,254</td><td>105,939</td><td>86,731</td><td>88,389</td></tr>
+</tbody></table></div>
+<h3>32 CPU</h3><div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · TPS</th><th colspan="2">Order ON · TPS</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,490</td><td>3,571</td><td>3,539</td><td>3,735</td></tr>
+<tr><th scope="row">8</th><td>20,937</td><td>19,867</td><td>25,840</td><td>23,633</td></tr>
+<tr><th scope="row">16</th><td>34,978</td><td>33,270</td><td>45,424</td><td>39,821</td></tr>
+<tr><th scope="row">32</th><td>77,282</td><td>71,897</td><td>74,402</td><td>58,601</td></tr>
+<tr><th scope="row">64</th><td>118,491</td><td>114,672</td><td>111,675</td><td>84,775</td></tr>
+<tr><th scope="row">128</th><td>171,196</td><td>162,945</td><td>154,595</td><td>117,959</td></tr>
+<tr><th scope="row">256</th><td>210,519</td><td>195,592</td><td>175,722</td><td>156,457</td></tr>
+<tr><th scope="row">512</th><td>204,719</td><td>191,779</td><td>152,031</td><td>148,948</td></tr>
+<tr><th scope="row">1024</th><td>185,202</td><td>173,230</td><td>126,848</td><td>126,307</td></tr>
+</tbody></table></div>
+<h3>64 CPU</h3><div class="table-wrap"><table><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · TPS</th><th colspan="2">Order ON · TPS</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>3,517</td><td>3,718</td><td>3,558</td><td>3,766</td></tr>
+<tr><th scope="row">8</th><td>20,431</td><td>20,239</td><td>26,399</td><td>23,959</td></tr>
+<tr><th scope="row">16</th><td>36,479</td><td>33,800</td><td>46,796</td><td>40,115</td></tr>
+<tr><th scope="row">32</th><td>80,421</td><td>74,729</td><td>78,767</td><td>65,286</td></tr>
+<tr><th scope="row">64</th><td>136,988</td><td>128,295</td><td>127,754</td><td>89,679</td></tr>
+<tr><th scope="row">128</th><td>203,582</td><td>193,065</td><td>175,043</td><td>143,001</td></tr>
+<tr><th scope="row">256</th><td>282,741</td><td>245,604</td><td>213,744</td><td>200,422</td></tr>
+<tr><th scope="row">512</th><td>302,944</td><td>262,842</td><td>180,227</td><td>177,147</td></tr>
+<tr><th scope="row">1024</th><td>266,675</td><td>238,388</td><td>139,347</td><td>140,539</td></tr>
+</tbody></table></div>
+</section><section><h2>延迟明细</h2><p class="section-note">单位：毫秒，每个单元格为 P95 / 整轮最大值。单次最大值易受异常影响，不宜仅凭一轮判断尾延迟差异。</p>
+<h3>8 CPU</h3><div class="table-wrap"><table class="latency"><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · P95 / 最大</th><th colspan="2">Order ON · P95 / 最大</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>0.35 / 0.91</td><td>0.33 / 1.49</td><td>0.31 / 1.24</td><td>0.30 / 208.83</td></tr>
+<tr><th scope="row">8</th><td>0.50 / 2.00</td><td>0.55 / 207.81</td><td>0.42 / 202.40</td><td>0.45 / 2.06</td></tr>
+<tr><th scope="row">16</th><td>0.64 / 100.52</td><td>0.63 / 208.45</td><td>0.56 / 5.03</td><td>0.57 / 208.52</td></tr>
+<tr><th scope="row">32</th><td>0.81 / 209.66</td><td>0.78 / 206.35</td><td>0.83 / 209.45</td><td>0.82 / 6.53</td></tr>
+<tr><th scope="row">64</th><td>1.40 / 208.26</td><td>1.31 / 209.74</td><td>1.44 / 101.19</td><td>1.35 / 11.82</td></tr>
+<tr><th scope="row">128</th><td>2.79 / 203.82</td><td>2.60 / 101.77</td><td>2.81 / 207.59</td><td>2.64 / 210.34</td></tr>
+<tr><th scope="row">256</th><td>5.75 / 109.46</td><td>5.43 / 108.54</td><td>5.60 / 106.19</td><td>5.35 / 212.91</td></tr>
+<tr><th scope="row">512</th><td>12.90 / 220.26</td><td>12.25 / 119.38</td><td>11.64 / 122.52</td><td>11.58 / 119.78</td></tr>
+<tr><th scope="row">1024</th><td>32.56 / 230.77</td><td>30.98 / 151.39</td><td>25.46 / 137.17</td><td>24.58 / 236.90</td></tr>
+</tbody></table></div>
+<h3>16 CPU</h3><div class="table-wrap"><table class="latency"><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · P95 / 最大</th><th colspan="2">Order ON · P95 / 最大</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>0.35 / 1.52</td><td>0.32 / 0.97</td><td>0.31 / 1.36</td><td>0.29 / 1.13</td></tr>
+<tr><th scope="row">8</th><td>0.46 / 205.39</td><td>0.51 / 207.58</td><td>0.38 / 202.09</td><td>0.42 / 4.20</td></tr>
+<tr><th scope="row">16</th><td>0.56 / 2.23</td><td>0.60 / 1.77</td><td>0.46 / 208.23</td><td>0.50 / 207.58</td></tr>
+<tr><th scope="row">32</th><td>0.64 / 204.51</td><td>0.58 / 202.63</td><td>0.58 / 210.09</td><td>0.61 / 7.39</td></tr>
+<tr><th scope="row">64</th><td>0.84 / 209.66</td><td>0.79 / 9.63</td><td>0.88 / 7.63</td><td>0.91 / 202.63</td></tr>
+<tr><th scope="row">128</th><td>1.48 / 101.07</td><td>1.37 / 8.64</td><td>1.51 / 205.77</td><td>1.53 / 8.39</td></tr>
+<tr><th scope="row">256</th><td>3.09 / 213.87</td><td>2.99 / 107.51</td><td>3.15 / 107.97</td><td>3.11 / 103.65</td></tr>
+<tr><th scope="row">512</th><td>7.34 / 177.55</td><td>7.18 / 111.68</td><td>7.04 / 212.57</td><td>7.02 / 106.82</td></tr>
+<tr><th scope="row">1024</th><td>43.12 / 132.77</td><td>18.55 / 250.11</td><td>16.36 / 137.18</td><td>16.18 / 135.36</td></tr>
+</tbody></table></div>
+<h3>32 CPU</h3><div class="table-wrap"><table class="latency"><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · P95 / 最大</th><th colspan="2">Order ON · P95 / 最大</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>0.35 / 205.80</td><td>0.34 / 1.19</td><td>0.31 / 1.43</td><td>0.30 / 205.50</td></tr>
+<tr><th scope="row">8</th><td>0.45 / 207.05</td><td>0.49 / 207.90</td><td>0.35 / 5.50</td><td>0.40 / 5.02</td></tr>
+<tr><th scope="row">16</th><td>0.54 / 208.85</td><td>0.58 / 5.07</td><td>0.42 / 209.16</td><td>0.46 / 5.11</td></tr>
+<tr><th scope="row">32</th><td>0.50 / 7.21</td><td>0.51 / 206.40</td><td>0.52 / 202.15</td><td>0.62 / 7.07</td></tr>
+<tr><th scope="row">64</th><td>0.67 / 210.34</td><td>0.66 / 7.48</td><td>0.70 / 209.43</td><td>0.89 / 204.06</td></tr>
+<tr><th scope="row">128</th><td>1.03 / 210.64</td><td>0.99 / 8.13</td><td>1.06 / 204.89</td><td>1.38 / 8.32</td></tr>
+<tr><th scope="row">256</th><td>1.93 / 210.30</td><td>1.88 / 209.91</td><td>2.00 / 11.07</td><td>2.24 / 205.38</td></tr>
+<tr><th scope="row">512</th><td>5.20 / 211.04</td><td>4.89 / 18.69</td><td>4.79 / 211.04</td><td>4.72 / 211.72</td></tr>
+<tr><th scope="row">1024</th><td>13.36 / 43.21</td><td>12.85 / 225.93</td><td>10.78 / 42.31</td><td>10.91 / 34.55</td></tr>
+</tbody></table></div>
+<h3>64 CPU</h3><div class="table-wrap"><table class="latency"><thead><tr><th rowspan="2">并发</th><th colspan="2">Order OFF · P95 / 最大</th><th colspan="2">Order ON · P95 / 最大</th></tr><tr><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th><th>Delay 2 / Direct OFF</th><th>Delay 0 / Direct ON</th></tr></thead><tbody>
+<tr><th scope="row">1</th><td>0.35 / 1.29</td><td>0.33 / 0.92</td><td>0.31 / 208.39</td><td>0.30 / 0.82</td></tr>
+<tr><th scope="row">8</th><td>0.46 / 5.05</td><td>0.49 / 206.16</td><td>0.34 / 205.11</td><td>0.39 / 5.05</td></tr>
+<tr><th scope="row">16</th><td>0.50 / 209.07</td><td>0.57 / 5.19</td><td>0.40 / 5.03</td><td>0.45 / 208.89</td></tr>
+<tr><th scope="row">32</th><td>0.48 / 7.19</td><td>0.50 / 203.88</td><td>0.47 / 208.33</td><td>0.54 / 7.34</td></tr>
+<tr><th scope="row">64</th><td>0.56 / 208.50</td><td>0.58 / 208.52</td><td>0.61 / 7.19</td><td>0.83 / 7.52</td></tr>
+<tr><th scope="row">128</th><td>0.81 / 13.93</td><td>0.79 / 7.91</td><td>0.92 / 210.59</td><td>1.17 / 208.94</td></tr>
+<tr><th scope="row">256</th><td>1.28 / 210.64</td><td>1.32 / 210.19</td><td>1.51 / 209.53</td><td>1.55 / 10.48</td></tr>
+<tr><th scope="row">512</th><td>2.91 / 212.66</td><td>2.83 / 19.00</td><td>3.19 / 16.60</td><td>3.64 / 214.82</td></tr>
+<tr><th scope="row">1024</th><td>8.99 / 242.21</td><td>7.48 / 34.68</td><td>8.12 / 31.61</td><td>8.00 / 26.53</td></tr>
+</tbody></table></div>
+</section><section class="attachments"><h2>附录：原始数据与补丁</h2><p class="section-note">以下内容已内嵌于本文件，可展开并复制；报告无需任何外部文件或网络。</p><details><summary>8 核 force direct ON / group LSN：36 组结果与 2 轮复测 CSV</summary><pre>cpu,order,mode,threads,seconds,stable_from,tps,qps,p95_ms,max_ms,applied_at_s,log_writer,status
+8,0,direct_lsn_off,1,30,11,3800.37,3800.37,0.295,1.28,5,OFF,ok
+8,0,direct_lsn_on,1,30,11,3806.31,3806.31,0.295,1.03,4,OFF,ok
+8,0,direct_lsn_off,8,30,11,21444.01,21444.06,0.446,1.97,5,OFF,ok
+8,0,direct_lsn_on,8,30,11,21313.69,21313.69,0.445,208.19,4,OFF,ok
+8,0,direct_lsn_off,16,30,11,34662.58,34662.58,0.561,5.55,4,OFF,ok
+8,0,direct_lsn_on,16,30,11,34491.94,34491.94,0.567,4.96,10,OFF,ok
+8,0,direct_lsn_off,32,30,11,50402.95,50402.95,0.801,210.12,4,OFF,ok
+8,0,direct_lsn_on,32,30,11,50786.2,50786.2,0.8,10.07,6,OFF,ok
+8,0,direct_lsn_off,64,30,11,64855.07,64855.07,1.32,210.10,4,OFF,ok
+8,0,direct_lsn_on,64,30,11,65357.55,65357.55,1.336,16.34,5,OFF,ok
+8,0,direct_lsn_off,128,30,11,73799.56,73799.56,2.645,19.87,5,OFF,ok
+8,0,direct_lsn_on,128,30,11,73492.15,73492.15,2.648,15.29,6,OFF,ok
+8,0,direct_lsn_off,256,30,11,75307.54,75307.54,5.441,112.31,5,OFF,ok
+8,0,direct_lsn_on,256,30,11,74475.23,74475.23,5.455,215.38,4,OFF,ok
+8,0,direct_lsn_off,512,30,11,66079.66,66079.66,12.36,220.31,6,OFF,ok
+8,0,direct_lsn_on,512,30,11,63359.04,63359.04,12.584,313.17,5,OFF,ok
+8,0,direct_lsn_off,1024,30,11,59471.26,59471.36,29.586,153.60,5,OFF,ok
+8,0,direct_lsn_on,1024,30,11,58723.26,58723.26,29.846,147.77,6,OFF,ok
+8,1,direct_lsn_off,1,30,11,3669.0,3669.0,0.297,207.69,6,OFF,ok
+8,1,direct_lsn_on,1,30,11,3848.74,3848.74,0.293,207.50,5,OFF,ok
+8,1,direct_lsn_off,8,30,11,21275.85,21275.85,0.449,1.94,5,OFF,ok
+8,1,direct_lsn_on,8,30,11,21417.3,21417.3,0.448,2.12,8,OFF,ok
+8,1,direct_lsn_off,16,30,16,34183.35,34183.35,0.569,201.71,13,OFF,ok
+8,1,direct_lsn_on,16,30,11,34070.06,34070.06,0.566,207.57,6,OFF,ok
+8,1,direct_lsn_off,32,30,11,49522.82,49522.82,0.819,8.00,4,OFF,ok
+8,1,direct_lsn_on,32,30,11,49296.05,49296.05,0.815,208.77,4,OFF,ok
+8,1,direct_lsn_off,64,30,11,63480.64,63480.64,1.365,13.28,6,OFF,ok
+8,1,direct_lsn_on,64,30,11,63384.87,63384.87,1.366,12.65,5,OFF,ok
+8,1,direct_lsn_off,128,30,11,71486.87,71486.87,2.63,410.33,6,OFF,ok
+8,1,direct_lsn_on,128,30,11,71263.42,71263.42,2.68,16.95,5,OFF,ok
+8,1,direct_lsn_off,256,30,11,70811.89,70811.89,5.441,208.68,6,OFF,ok
+8,1,direct_lsn_on,256,30,11,71388.64,71388.64,5.392,213.90,5,OFF,ok
+8,1,direct_lsn_off,512,30,11,63750.21,63750.21,11.492,212.60,6,OFF,ok
+8,1,direct_lsn_on,512,30,11,64995.07,64995.07,11.532,218.34,5,OFF,ok
+8,1,direct_lsn_off,1024,30,11,56247.21,56247.16,24.904,137.07,5,OFF,ok
+8,1,direct_lsn_on,1024,30,11,55626.69,55626.69,25.063,229.63,5,OFF,ok
+8,0,direct_lsn_off_retest,512,30,11,65560.29,65560.29,12.437,122.57,5,OFF,ok
+8,0,direct_lsn_on_retest,512,30,11,64774.98,64774.98,12.448,119.57,5,OFF,ok
+</pre></details><details><summary>8 核 group LSN：36 组结果与 4 轮复测 CSV</summary><pre>cpu,order,mode,threads,seconds,stable_from,tps,qps,p95_ms,max_ms,applied_at_s,log_writer,status
+8,0,lsn_off,1,30,11,3318.11,3318.11,0.357,0.93,5,OFF,ok
+8,0,lsn_on,1,30,11,3383.79,3383.79,0.35,1.23,7,OFF,ok
+8,0,lsn_off,8,30,11,17992.43,17992.43,0.553,2.20,4,OFF,ok
+8,0,lsn_on,8,30,11,19178.26,19178.26,0.495,2.18,4,OFF,ok
+8,0,lsn_off,16,30,11,28853.79,28853.79,0.669,207.10,14,OFF,ok
+8,0,lsn_on,16,30,11,30592.46,30592.46,0.633,5.48,5,OFF,ok
+8,0,lsn_off,32,30,11,43085.95,43085.95,0.928,101.32,4,OFF,ok
+8,0,lsn_on,32,30,11,49452.82,49452.82,0.826,100.88,5,OFF,ok
+8,0,lsn_off,64,30,11,62630.12,62630.12,1.424,210.45,7,OFF,ok
+8,0,lsn_on,64,30,11,64182.69,64182.69,1.402,209.57,10,OFF,ok
+8,0,lsn_off,128,30,11,71453.38,71453.38,2.782,16.67,5,OFF,ok
+8,0,lsn_on,128,30,11,72126.14,72126.14,2.74,209.21,5,OFF,ok
+8,0,lsn_off,256,30,11,69435.15,69435.15,5.705,109.13,5,OFF,ok
+8,0,lsn_on,256,30,11,71645.47,71645.47,5.625,213.22,5,OFF,ok
+8,0,lsn_off,512,30,11,59586.96,59586.96,12.883,117.91,6,OFF,ok
+8,0,lsn_on,512,30,11,63224.57,63224.57,12.619,210.84,6,OFF,ok
+8,0,lsn_off,1024,30,11,54474.66,54474.66,34.631,148.31,4,OFF,ok
+8,0,lsn_on,1024,30,11,54977.23,54977.23,35.172,156.25,5,OFF,ok
+8,1,lsn_off,1,30,11,3531.83,3531.83,0.312,207.38,4,OFF,ok
+8,1,lsn_on,1,30,11,3539.16,3539.16,0.311,204.38,5,OFF,ok
+8,1,lsn_off,8,30,11,20746.88,20746.88,0.46,4.00,7,OFF,ok
+8,1,lsn_on,8,30,11,21912.78,21912.78,0.426,100.50,6,OFF,ok
+8,1,lsn_off,16,30,11,32772.37,32772.37,0.59,5.05,5,OFF,ok
+8,1,lsn_on,16,30,11,34245.15,34245.15,0.57,204.54,5,OFF,ok
+8,1,lsn_off,32,30,11,46412.92,46412.92,0.858,209.97,5,OFF,ok
+8,1,lsn_on,32,30,11,48164.09,48164.09,0.839,7.51,4,OFF,ok
+8,1,lsn_off,64,30,11,59613.0,59613.0,1.45,15.61,5,OFF,ok
+8,1,lsn_on,64,30,11,60271.85,60271.85,1.425,211.29,5,OFF,ok
+8,1,lsn_off,128,30,11,66025.62,66025.62,2.77,210.75,4,OFF,ok
+8,1,lsn_on,128,30,11,67618.52,67618.52,2.775,13.72,5,OFF,ok
+8,1,lsn_off,256,30,11,67352.25,67352.25,5.611,108.46,4,OFF,ok
+8,1,lsn_on,256,30,11,68754.9,68754.9,5.495,105.64,5,OFF,ok
+8,1,lsn_off,512,30,11,61865.57,61865.57,11.552,220.25,5,OFF,ok
+8,1,lsn_on,512,30,11,62716.3,62716.25,11.636,115.86,6,OFF,ok
+8,1,lsn_off,1024,30,11,55295.08,55295.08,25.034,146.96,6,OFF,ok
+8,1,lsn_on,1024,30,14,55742.39,55742.39,25.259,149.57,11,OFF,ok
+8,0,lsn_off_retest_a,32,30,11,48186.62,48186.62,0.847,206.69,4,OFF,ok
+8,0,lsn_on_retest_a,32,30,11,49883.83,49883.83,0.834,10.50,6,OFF,ok
+8,0,lsn_off_retest_b,32,30,11,48489.21,48489.21,0.855,7.10,4,OFF,ok
+8,0,lsn_on_retest_b,32,30,11,49547.7,49547.7,0.83,208.98,5,OFF,ok
+</pre></details><details><summary>144 组原始结果 CSV</summary><pre>cpu,order,mode,threads,seconds,stable_from,tps,qps,p95_ms,max_ms,applied_at_s,log_writer,status
+8,0,buffered_delay2,1,30,11,3427.68,3427.68,0.349,0.91,8,OFF,ok
+8,0,direct_delay0,1,30,11,3618.79,3618.79,0.332,1.49,7,OFF,ok
+8,0,buffered_delay2,8,30,11,18855.2,18855.2,0.499,2.00,6,OFF,ok
+8,0,direct_delay0,8,30,11,18064.26,18064.26,0.547,207.81,7,OFF,ok
+8,0,buffered_delay2,16,30,11,30027.69,30027.69,0.644,100.52,7,OFF,ok
+8,0,direct_delay0,16,30,11,29653.07,29653.07,0.629,208.45,7,OFF,ok
+8,0,buffered_delay2,32,30,11,51089.45,51089.45,0.808,209.66,5,OFF,ok
+8,0,direct_delay0,32,30,11,51322.31,51322.31,0.783,206.35,6,OFF,ok
+8,0,buffered_delay2,64,30,11,64346.37,64346.37,1.396,208.26,6,OFF,ok
+8,0,direct_delay0,64,30,11,66142.19,66142.19,1.307,209.74,6,OFF,ok
+8,0,buffered_delay2,128,30,11,71587.01,71587.01,2.788,203.82,7,OFF,ok
+8,0,direct_delay0,128,30,11,74510.11,74510.11,2.599,101.77,8,OFF,ok
+8,0,buffered_delay2,256,30,11,71158.99,71158.99,5.753,109.46,6,OFF,ok
+8,0,direct_delay0,256,30,11,75047.23,75047.23,5.431,108.54,11,OFF,ok
+8,0,buffered_delay2,512,30,11,59853.84,59853.84,12.902,220.26,7,OFF,ok
+8,0,direct_delay0,512,30,11,67717.05,67717.05,12.248,119.38,6,OFF,ok
+8,0,buffered_delay2,1024,30,11,55683.59,55683.59,32.562,230.77,5,OFF,ok
+8,0,direct_delay0,1024,30,11,58663.91,58663.91,30.977,151.39,5,OFF,ok
+8,1,buffered_delay2,1,30,11,3574.21,3574.21,0.309,1.24,5,OFF,ok
+8,1,direct_delay0,1,30,11,3718.79,3718.79,0.301,208.83,5,OFF,ok
+8,1,buffered_delay2,8,30,11,22075.84,22075.84,0.42,202.40,7,OFF,ok
+8,1,direct_delay0,8,30,11,21295.97,21295.97,0.448,2.06,6,OFF,ok
+8,1,buffered_delay2,16,30,11,34721.91,34721.91,0.561,5.03,6,OFF,ok
+8,1,direct_delay0,16,30,11,33703.25,33703.25,0.57,208.52,8,OFF,ok
+8,1,buffered_delay2,32,30,11,48570.1,48570.05,0.833,209.45,8,OFF,ok
+8,1,direct_delay0,32,30,11,49137.53,49137.53,0.821,6.53,5,OFF,ok
+8,1,buffered_delay2,64,30,11,60489.27,60489.27,1.438,101.19,6,OFF,ok
+8,1,direct_delay0,64,30,11,63857.27,63857.27,1.352,11.82,6,OFF,ok
+8,1,buffered_delay2,128,30,11,67251.03,67251.03,2.815,207.59,8,OFF,ok
+8,1,direct_delay0,128,30,11,71708.78,71708.78,2.643,210.34,6,OFF,ok
+8,1,buffered_delay2,256,30,11,67827.75,67827.75,5.596,106.19,8,OFF,ok
+8,1,direct_delay0,256,30,11,72113.45,72113.45,5.354,212.91,8,OFF,ok
+8,1,buffered_delay2,512,30,11,62687.03,62687.03,11.637,122.52,6,OFF,ok
+8,1,direct_delay0,512,30,11,63754.13,63754.13,11.583,119.78,6,OFF,ok
+8,1,buffered_delay2,1024,30,11,54986.92,54986.92,25.458,137.17,4,OFF,ok
+8,1,direct_delay0,1024,30,11,56911.15,56911.15,24.582,236.90,5,OFF,ok
+16,0,buffered_delay2,1,30,11,3426.58,3426.58,0.351,1.52,6,OFF,ok
+16,0,direct_delay0,1,30,11,3682.68,3682.68,0.324,0.97,7,OFF,ok
+16,0,buffered_delay2,8,30,11,20716.0,20716.0,0.46,205.39,8,OFF,ok
+16,0,direct_delay0,8,30,11,19135.82,19135.82,0.51,207.58,7,OFF,ok
+16,0,buffered_delay2,16,30,11,34301.96,34301.96,0.56,2.23,8,OFF,ok
+16,0,direct_delay0,16,30,11,31260.78,31260.78,0.598,1.77,6,OFF,ok
+16,0,buffered_delay2,32,30,11,60159.18,60159.18,0.642,204.51,5,OFF,ok
+16,0,direct_delay0,32,30,11,65790.83,65790.83,0.579,202.63,7,OFF,ok
+16,0,buffered_delay2,64,30,11,97362.69,97362.69,0.836,209.66,8,OFF,ok
+16,0,direct_delay0,64,30,11,99032.55,99032.55,0.792,9.63,6,OFF,ok
+16,0,buffered_delay2,128,30,11,123933.0,123933.0,1.484,101.07,5,OFF,ok
+16,0,direct_delay0,128,30,11,125304.01,125304.01,1.373,8.64,7,OFF,ok
+16,0,buffered_delay2,256,30,11,127192.3,127192.3,3.091,213.87,3,OFF,ok
+16,0,direct_delay0,256,30,11,133125.26,133125.26,2.986,107.51,7,OFF,ok
+16,0,buffered_delay2,512,30,11,107773.27,107773.27,7.342,177.55,6,OFF,ok
+16,0,direct_delay0,512,30,11,121501.22,121501.22,7.176,111.68,7,OFF,ok
+16,0,buffered_delay2,1024,30,11,86254.23,86254.23,43.117,132.77,6,OFF,ok
+16,0,direct_delay0,1024,30,11,105938.64,105938.64,18.546,250.11,9,OFF,ok
+16,1,buffered_delay2,1,30,11,3508.73,3508.73,0.313,1.36,8,OFF,ok
+16,1,direct_delay0,1,30,11,3864.79,3864.79,0.291,1.13,6,OFF,ok
+16,1,buffered_delay2,8,30,11,24094.26,24094.26,0.376,202.09,6,OFF,ok
+16,1,direct_delay0,8,30,11,22586.16,22586.16,0.42,4.20,7,OFF,ok
+16,1,buffered_delay2,16,30,11,41015.51,41015.51,0.459,208.23,8,OFF,ok
+16,1,direct_delay0,16,30,11,36744.26,36744.26,0.498,207.58,6,OFF,ok
+16,1,buffered_delay2,32,30,11,65708.66,65708.66,0.584,210.09,4,OFF,ok
+16,1,direct_delay0,32,30,11,61543.62,61543.62,0.611,7.39,6,OFF,ok
+16,1,buffered_delay2,64,30,17,91811.71,91811.71,0.878,7.63,14,OFF,ok
+16,1,direct_delay0,64,30,11,89252.54,89252.59,0.911,202.63,5,OFF,ok
+16,1,buffered_delay2,128,30,11,113850.87,113850.87,1.514,205.77,6,OFF,ok
+16,1,direct_delay0,128,30,11,114042.37,114042.37,1.526,8.39,5,OFF,ok
+16,1,buffered_delay2,256,30,11,118563.08,118563.08,3.151,107.97,6,OFF,ok
+16,1,direct_delay0,256,30,14,121846.12,121846.12,3.107,103.65,11,OFF,ok
+16,1,buffered_delay2,512,30,11,105570.65,105570.65,7.04,212.57,7,OFF,ok
+16,1,direct_delay0,512,30,11,107442.8,107442.8,7.021,106.82,6,OFF,ok
+16,1,buffered_delay2,1024,30,11,86731.2,86731.25,16.358,137.18,6,OFF,ok
+16,1,direct_delay0,1024,30,11,88388.96,88388.96,16.181,135.36,7,OFF,ok
+32,0,buffered_delay2,1,30,11,3490.3,3490.3,0.347,205.80,6,ON,ok
+32,0,direct_delay0,1,30,11,3570.95,3570.95,0.343,1.19,6,ON,ok
+32,0,buffered_delay2,8,30,11,20936.93,20936.93,0.445,207.05,19,ON,ok
+32,0,direct_delay0,8,30,11,19866.9,19866.9,0.489,207.90,7,ON,ok
+32,0,buffered_delay2,16,30,11,34977.74,34977.74,0.536,208.85,5,ON,ok
+32,0,direct_delay0,16,30,11,33269.62,33269.62,0.583,5.07,7,ON,ok
+32,0,buffered_delay2,32,30,11,77281.6,77281.6,0.5,7.21,6,ON,ok
+32,0,direct_delay0,32,30,11,71896.74,71896.74,0.514,206.40,7,ON,ok
+32,0,buffered_delay2,64,30,11,118491.09,118491.09,0.671,210.34,5,ON,ok
+32,0,direct_delay0,64,30,11,114672.11,114672.11,0.661,7.48,6,ON,ok
+32,0,buffered_delay2,128,30,11,171196.36,171196.36,1.03,210.64,5,ON,ok
+32,0,direct_delay0,128,30,11,162944.82,162944.82,0.99,8.13,6,ON,ok
+32,0,buffered_delay2,256,30,11,210519.14,210519.14,1.934,210.30,6,ON,ok
+32,0,direct_delay0,256,30,11,195591.73,195591.73,1.879,209.91,6,ON,ok
+32,0,buffered_delay2,512,30,11,204718.59,204718.59,5.198,211.04,6,ON,ok
+32,0,direct_delay0,512,30,11,191778.99,191778.99,4.892,18.69,5,ON,ok
+32,0,buffered_delay2,1024,30,11,185201.95,185201.9,13.356,43.21,8,ON,ok
+32,0,direct_delay0,1024,30,11,173230.39,173230.39,12.847,225.93,7,ON,ok
+32,1,buffered_delay2,1,30,15,3539.14,3539.14,0.313,1.43,12,ON,ok
+32,1,direct_delay0,1,30,11,3735.42,3735.42,0.296,205.50,7,ON,ok
+32,1,buffered_delay2,8,30,11,25840.33,25840.33,0.348,5.50,4,ON,ok
+32,1,direct_delay0,8,30,11,23633.32,23633.32,0.403,5.02,6,ON,ok
+32,1,buffered_delay2,16,30,11,45423.99,45423.99,0.418,209.16,8,ON,ok
+32,1,direct_delay0,16,30,11,39820.95,39820.95,0.46,5.11,6,ON,ok
+32,1,buffered_delay2,32,30,11,74401.8,74401.8,0.516,202.15,7,ON,ok
+32,1,direct_delay0,32,30,11,58600.96,58600.96,0.625,7.07,5,ON,ok
+32,1,buffered_delay2,64,30,11,111675.15,111675.15,0.698,209.43,6,ON,ok
+32,1,direct_delay0,64,30,11,84774.8,84774.8,0.885,204.06,5,ON,ok
+32,1,buffered_delay2,128,30,11,154595.33,154595.33,1.06,204.89,7,ON,ok
+32,1,direct_delay0,128,30,11,117959.44,117959.44,1.379,8.32,8,ON,ok
+32,1,buffered_delay2,256,30,11,175722.07,175722.07,2.003,11.07,6,ON,ok
+32,1,direct_delay0,256,30,11,156457.15,156457.15,2.244,205.38,6,ON,ok
+32,1,buffered_delay2,512,30,11,152031.1,152031.15,4.785,211.04,6,ON,ok
+32,1,direct_delay0,512,30,11,148948.14,148948.14,4.721,211.72,5,ON,ok
+32,1,buffered_delay2,1024,30,11,126847.66,126847.71,10.779,42.31,6,ON,ok
+32,1,direct_delay0,1024,30,11,126306.79,126306.69,10.915,34.55,6,ON,ok
+64,0,buffered_delay2,1,30,11,3516.73,3516.73,0.349,1.29,6,ON,ok
+64,0,direct_delay0,1,30,11,3717.79,3717.79,0.332,0.92,8,ON,ok
+64,0,buffered_delay2,8,30,11,20430.53,20430.53,0.459,5.05,6,ON,ok
+64,0,direct_delay0,8,30,11,20239.42,20239.42,0.486,206.16,5,ON,ok
+64,0,buffered_delay2,16,30,11,36479.24,36479.24,0.502,209.07,7,ON,ok
+64,0,direct_delay0,16,30,11,33799.74,33799.74,0.574,5.19,6,ON,ok
+64,0,buffered_delay2,32,30,11,80421.46,80421.46,0.478,7.19,5,ON,ok
+64,0,direct_delay0,32,30,11,74729.09,74729.09,0.497,203.88,5,ON,ok
+64,0,buffered_delay2,64,30,11,136987.62,136987.62,0.557,208.50,5,ON,ok
+64,0,direct_delay0,64,30,11,128295.41,128295.41,0.584,208.52,5,ON,ok
+64,0,buffered_delay2,128,30,11,203582.45,203582.45,0.806,13.93,5,ON,ok
+64,0,direct_delay0,128,30,11,193064.82,193064.82,0.789,7.91,7,ON,ok
+64,0,buffered_delay2,256,30,11,282741.08,282741.08,1.279,210.64,6,ON,ok
+64,0,direct_delay0,256,30,11,245604.04,245604.04,1.322,210.19,4,ON,ok
+64,0,buffered_delay2,512,30,11,302943.61,302943.61,2.912,212.66,5,ON,ok
+64,0,direct_delay0,512,30,11,262842.32,262842.42,2.83,19.00,5,ON,ok
+64,0,buffered_delay2,1024,30,11,266674.53,266674.53,8.991,242.21,5,ON,ok
+64,0,direct_delay0,1024,30,11,238387.83,238387.83,7.484,34.68,5,ON,ok
+64,1,buffered_delay2,1,30,11,3558.43,3558.43,0.308,208.39,5,ON,ok
+64,1,direct_delay0,1,30,11,3766.42,3766.42,0.299,0.82,7,ON,ok
+64,1,buffered_delay2,8,30,11,26398.73,26398.73,0.341,205.11,5,ON,ok
+64,1,direct_delay0,8,30,12,23958.61,23958.61,0.391,5.05,9,ON,ok
+64,1,buffered_delay2,16,30,11,46795.68,46795.68,0.399,5.03,6,ON,ok
+64,1,direct_delay0,16,30,11,40114.57,40114.57,0.449,208.89,5,ON,ok
+64,1,buffered_delay2,32,30,11,78767.38,78767.38,0.47,208.33,6,ON,ok
+64,1,direct_delay0,32,30,11,65286.35,65286.35,0.542,7.34,6,ON,ok
+64,1,buffered_delay2,64,30,11,127753.56,127753.56,0.609,7.19,6,ON,ok
+64,1,direct_delay0,64,30,11,89679.47,89679.47,0.83,7.52,8,ON,ok
+64,1,buffered_delay2,128,30,11,175043.09,175043.09,0.92,210.59,5,ON,ok
+64,1,direct_delay0,128,30,11,143001.29,143001.29,1.169,208.94,7,ON,ok
+64,1,buffered_delay2,256,30,11,213744.48,213744.48,1.508,209.53,6,ON,ok
+64,1,direct_delay0,256,30,11,200422.01,200422.01,1.55,10.48,7,ON,ok
+64,1,buffered_delay2,512,30,11,180226.94,180226.94,3.187,16.60,5,ON,ok
+64,1,direct_delay0,512,30,11,177146.87,177146.87,3.637,214.82,7,ON,ok
+64,1,buffered_delay2,1024,30,11,139346.79,139346.79,8.123,31.61,5,ON,ok
+64,1,direct_delay0,1024,30,11,140538.74,140538.84,7.999,26.53,3,ON,ok
+</pre></details><details><summary>flush delay 测试补丁</summary><pre>--- a/sql/binlog_parallel_flush.cc
++++ b/sql/binlog_parallel_flush.cc
+@@ -30,6 +30,9 @@
+ #include &lt;cstring&gt;
+ #include &lt;limits&gt;
+ #include &lt;thread&gt;
++#ifdef HAVE_SYS_PRCTL_H
++#include &lt;sys/prctl.h&gt;
++#endif
+&#32;
+ #include &quot;mysql/my_loglevel.h&quot;
+ #include &quot;my_sys.h&quot;           // my_micro_time, my_mkdir
+@@ -78,6 +81,7 @@
+ #define relax_store(t, v) t.store(v, std::memory_order_relaxed)
+&#32;
+ bool opt_binlog_parallel_flush_force_direct = true;
++uint opt_binlog_parallel_flush_delay = 2;
+ uint opt_binlog_buffer_size = 20 * 1024 * 1024;
+&#32;
+ static PSI_thread_key key_thread_binlog_flush;
+@@ -1453,6 +1457,16 @@
+   // As in the regular flush stage: the queue is not taken yet.
+   DEBUG_SYNC(thd, &quot;waiting_in_the_middle_of_flush_stage&quot;);
+&#32;
++  const uint delay = opt_binlog_parallel_flush_delay;
++  if (delay != 0 &amp;&amp; !opt_binlog_parallel_flush_force_direct) {
++#ifdef HAVE_SYS_PRCTL_H
++    static thread_local const bool timer_slack_initialized =
++        prctl(PR_SET_TIMERSLACK, 1000UL, 0UL, 0UL, 0UL) == 0;
++    (void)timer_slack_initialized;
++#endif
++    std::this_thread::sleep_for(std::chrono::microseconds(delay));
++  }
++
+   /*
+     Step 1: Flush prepare
+&#32;
+--- a/sql/binlog_parallel_flush.h
++++ b/sql/binlog_parallel_flush.h
+@@ -544,6 +544,7 @@
+ extern Binlog_parallel_flush binlog_parallel_flush;
+ /* Option globals of the parallel binlog flush feature. */
+ extern bool opt_binlog_parallel_flush_force_direct;
++extern uint opt_binlog_parallel_flush_delay;
+ extern uint opt_binlog_buffer_size;
+ /** Smallest and default binlog_buffer_size. */
+ static constexpr uint BINLOG_BUFFER_MIN_SIZE = 1024 * 1024;
+--- a/sql/sys_vars.cc
++++ b/sql/sys_vars.cc
+@@ -6307,6 +6307,13 @@
+     GLOBAL_VAR(opt_binlog_parallel_flush_force_direct), CMD_LINE(OPT_ARG),
+     DEFAULT(true), NO_MUTEX_GUARD, NOT_IN_BINLOG);
+&#32;
++static Sys_var_uint Sys_binlog_parallel_flush_delay(
++    &quot;binlog_parallel_flush_delay&quot;,
++    &quot;Microseconds the parallel flush leader waits before fetching its group&quot;,
++    GLOBAL_VAR(opt_binlog_parallel_flush_delay), CMD_LINE(REQUIRED_ARG),
++    VALID_RANGE(0, 1000000), DEFAULT(2), BLOCK_SIZE(1), NO_MUTEX_GUARD,
++    NOT_IN_BINLOG);
++
+ /**
+   binlog_buffer_size replaces the buffer of binlog_parallel_flush when it is
+   set, under the global variable locks, once the groups in the old buffer
+</pre></details><details><summary>4K direct-I/O 修复补丁</summary><pre>--- a/storage/innobase/fil/fil0fil.cc
++++ b/storage/innobase/fil/fil0fil.cc
+@@ -5122,7 +5122,7 @@
+&#32;
+   /* Align the memory for file i/o if we might have O_DIRECT set */
+   auto page = ut::make_unique_aligned&lt;byte[]&gt;(
+-      UNIV_SECTOR_SIZE, page_size.physical() + page_size.logical());
++      UNIV_PAGE_SIZE_MAX, page_size.physical() + page_size.logical());
+&#32;
+   fsp_header_init_fields(page.get(), space_id, space_flags);
+   mach_write_to_4(page.get() + FIL_PAGE_ARCH_LOG_NO_OR_SPACE_ID, space_id);
+--- a/storage/innobase/os/os0file.cc
++++ b/storage/innobase/os/os0file.cc
+@@ -998,7 +998,7 @@
+ }
+&#32;
+ byte *os_block_get_frame(const file::Block *block) noexcept {
+-  return (static_cast&lt;byte *&gt;(ut_align(block-&gt;m_ptr, UNIV_SECTOR_SIZE)));
++  return (static_cast&lt;byte *&gt;(ut_align(block-&gt;m_ptr, UNIV_PAGE_SIZE_MAX)));
+ }
+&#32;
+ file::Block *os_alloc_block() noexcept {
+@@ -1019,7 +1019,7 @@
+&#32;
+       ptr = static_cast&lt;byte *&gt;(ut::malloc_withkey(
+           UT_NEW_THIS_FILE_PSI_KEY,
+-          sizeof(*block) + UNIV_PAGE_SIZE + UNIV_SECTOR_SIZE - 1));
++          sizeof(*block) + UNIV_PAGE_SIZE + UNIV_PAGE_SIZE_MAX - 1));
+&#32;
+       block = new (ptr) file::Block();
+       block-&gt;m_ptr = static_cast&lt;byte *&gt;(ptr + sizeof(*block));
+@@ -5161,8 +5161,8 @@
+&#32;
+   ut_ad(buf_size != 0);
+&#32;
+-  /* Align the buffer for possible unbuffered IO. */
+-  auto buf = ut::make_unique_aligned&lt;byte[]&gt;(UNIV_SECTOR_SIZE, buf_size);
++  /* Direct I/O can require a larger alignment than UNIV_SECTOR_SIZE. */
++  auto buf = ut::make_unique_aligned&lt;byte[]&gt;(UNIV_PAGE_SIZE_MAX, buf_size);
+&#32;
+   const auto end_offset = offset + length;
+   os_offset_t bytes_written_since_last_flush = 0;
+@@ -5951,7 +5951,7 @@
+     ut_a(it-&gt;m_ptr == nullptr);
+&#32;
+     it-&gt;m_ptr = static_cast&lt;byte *&gt;(ut::aligned_alloc_withkey(
+-        UT_NEW_THIS_FILE_PSI_KEY, UNIV_PAGE_SIZE, UNIV_SECTOR_SIZE));
++        UT_NEW_THIS_FILE_PSI_KEY, UNIV_PAGE_SIZE, UNIV_PAGE_SIZE_MAX));
+&#32;
+     ut_a(it-&gt;m_ptr != nullptr);
+   }
+</pre></details></section></main></body></html>

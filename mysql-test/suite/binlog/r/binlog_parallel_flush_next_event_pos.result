@@ -1,0 +1,25 @@
+SET GLOBAL binlog_order_commits = OFF;
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+INSERT INTO t1 VALUES (1);
+#
+# 1. Hold the flush thread.
+#
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_flush';
+#
+# 2. con1's group is published, not written.
+#
+INSERT INTO t1 VALUES (2);
+#
+# 3. con2 commits with the flush thread still held.
+#
+SET SESSION debug = '+d,print_binlog_next_event_pos';
+INSERT INTO t1 VALUES (3);
+#
+# 4. Release the flush thread.
+#
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_flush';
+SET SESSION debug = '-d,print_binlog_next_event_pos';
+include/assert_grep.inc [con2 recorded the end of its transaction, the end of the binary log]
+DROP TABLE t1;
+SET GLOBAL binlog_order_commits = SAVED;

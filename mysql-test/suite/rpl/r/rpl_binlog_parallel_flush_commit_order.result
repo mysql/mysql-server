@@ -1,0 +1,56 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+[connection slave]
+SET @save_replica_parallel_workers = @@GLOBAL.replica_parallel_workers;
+SET @save_replica_preserve_commit_order = @@GLOBAL.replica_preserve_commit_order;
+SET @save_binlog_order_commits = @@GLOBAL.binlog_order_commits;
+SET GLOBAL replica_parallel_workers = 4;
+SET GLOBAL replica_preserve_commit_order = ON;
+SET GLOBAL binlog_order_commits = OFF;
+include/rpl/start_replica.inc
+[connection master]
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+CREATE TABLE t2 (id INT PRIMARY KEY) ENGINE = InnoDB;
+include/rpl/sync_to_replica.inc
+# 1. T1 takes the regular path and is held after giving the turn.
+# Adding debug point 'syncpoint_after_binlog_leader_wait_100' to @@GLOBAL.debug
+[connection master]
+# Adding debug point 'set_commit_parent_100' to @@GLOBAL.debug
+SET TIMESTAMP = 100;
+INSERT INTO t1 VALUES (1, REPEAT('x', 11 * 1048576));
+SET TIMESTAMP = 101;
+INSERT INTO t2 VALUES (1);
+SET TIMESTAMP = DEFAULT;
+# Removing debug point 'set_commit_parent_100' from @@GLOBAL.debug
+[connection slave]
+SET DEBUG_SYNC = 'now WAIT_FOR reached_after_binlog_leader_wait_100';
+# 2. T2 is applied meanwhile.
+# Removing debug point 'syncpoint_after_binlog_leader_wait_100' from @@GLOBAL.debug
+SET DEBUG_SYNC = 'now SIGNAL continue_after_binlog_leader_wait_100';
+[connection master]
+# 3. Independent small transactions.
+# Adding debug point 'set_commit_parent_100' to @@GLOBAL.debug
+# Removing debug point 'set_commit_parent_100' from @@GLOBAL.debug
+include/rpl/sync_to_replica.inc
+# The replica's binary log has the source's order.
+[connection master]
+FLUSH BINARY LOGS;
+[connection slave]
+FLUSH BINARY LOGS;
+[connection master]
+[connection slave]
+`test`.`t1`
+`test`.`t2`
+[connection master]
+DROP TABLE t1, t2;
+include/rpl/sync_to_replica.inc
+include/rpl/stop_replica.inc
+SET GLOBAL replica_parallel_workers = @save_replica_parallel_workers;
+SET GLOBAL replica_preserve_commit_order = @save_replica_preserve_commit_order;
+SET GLOBAL binlog_order_commits = @save_binlog_order_commits;
+SET DEBUG_SYNC = 'RESET';
+include/rpl/start_replica.inc
+include/rpl/deinit.inc

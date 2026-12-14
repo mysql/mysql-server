@@ -1,0 +1,19 @@
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+CREATE TABLE t1 (a INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (a INT PRIMARY KEY) ENGINE = MyISAM;
+INSERT INTO t1 VALUES (1);
+INSERT INTO t2 VALUES (1);
+SET SESSION debug = '+d,simulate_do_write_cache_failure';
+UPDATE t1, t2 SET t1.a = t1.a + 1, t2.a = t2.a + 1;
+Warnings:
+Warning	6414	Combining the storage engines MyISAM and InnoDB is deprecated, but the statement or transaction updates both the MyISAM table test.t2 and the InnoDB table test.t1.
+SET SESSION debug = '-d,simulate_do_write_cache_failure';
+SELECT t1.a, t2.a FROM t1, t2;
+a	a
+2	2
+include/assert.inc [The failed copy closed the binary log]
+# restart
+DROP TABLE t1, t2;
+SET GLOBAL binlog_error_action = 'SAVED_ACTION';

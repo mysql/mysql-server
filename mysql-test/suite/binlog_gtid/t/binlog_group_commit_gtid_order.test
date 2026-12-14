@@ -25,10 +25,6 @@ RESET BINARY LOGS AND GTIDS;
 SET @@GLOBAL.DEBUG= '+d, disable_gtid_background_persister';
 --let $master_uuid=`SELECT @@GLOBAL.server_uuid`
 
-# Group commit parameters
---let $delay=1000000
---let $bgcd_saved=`SELECT @@GLOBAL.binlog_group_commit_sync_delay`
-
 # Create two tables, one for each connection
 CREATE TABLE t1 (c1 INT) Engine=InnoDB;
 CREATE TABLE t2 (c1 INT) Engine=InnoDB;
@@ -38,9 +34,6 @@ SET @free_intervals_mutex_before= (
   SELECT COUNT_STAR
   FROM performance_schema.events_waits_summary_global_by_event_name WHERE
   EVENT_NAME='wait/synch/mutex/sql/Gtid_set::gtid_executed::free_intervals_mutex');
-
-# Set group commit parameters
---eval SET GLOBAL binlog_group_commit_sync_delay=$delay
 
 --echo # Create two new connections: con1 and con2
 --connect (con1, localhost, root,,)
@@ -120,7 +113,6 @@ SET @free_intervals_mutex_after= (
 --disconnect con2
 
 --connection default
---eval SET GLOBAL binlog_group_commit_sync_delay=$bgcd_saved
 SET @@GLOBAL.DEBUG= '-d, disable_gtid_background_persister';
 
 DROP TABLE t1, t2;
