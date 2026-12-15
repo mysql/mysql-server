@@ -519,3 +519,61 @@ SELECT * FROM t0 LEFT JOIN t1 ON t0.c1 > t1.c1;
 SELECT * FROM t0 RIGHT JOIN t1 ON t0.c1 > t1.c1;
 
 DROP TABLE t0, t1;
+
+--echo #
+--echo # EXISTS over a derived set operation must keep qualifying outer
+--echo # rows when semijoin is enabled. The set operation stays inside the
+--echo # subquery instead of being scanned as a semijoin inner table.
+--echo #
+
+SET @save_optimizer_switch = @@optimizer_switch;
+
+SET SESSION optimizer_switch = 'semijoin=on';
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a INTERSECT SELECT 1) AS d
+);
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 1) AS d
+);
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 1) AS d
+);
+
+SET SESSION optimizer_switch = 'semijoin=on,materialization=off';
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+
+SET SESSION optimizer_switch = 'semijoin=off';
+SELECT 1
+FROM (SELECT 1) AS o
+WHERE EXISTS (
+    SELECT 1
+    FROM (SELECT 1 AS a EXCEPT SELECT 2) AS d
+);
+
+SET SESSION optimizer_switch = @save_optimizer_switch;
