@@ -515,6 +515,7 @@ bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
         my_error(ER_NET_ERROR_ON_WRITE, MYF(0));
         return true;
       });
+      thd->inc_sent_row_count(1);
       if (protocol->end_row()) return true;
     }
 
