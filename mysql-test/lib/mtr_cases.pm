@@ -1084,6 +1084,32 @@ sub skip_test {
   $tinfo->{'comment'} = $comment;
 }
 
+# Local mysqld --help reports the compiled default (NONE). The suites
+# enable DuckDB in my.cnf. An external server already has its final mode.
+sub duckdb_skip_reason {
+  my $external = ::using_extern();
+  my $key = $external ? 'duckdb_mode' : 'duckdb-mode';
+  return "Requires the DuckDB storage engine"
+    unless exists $::mysqld_variables{$key};
+
+  my ($mode, $disabled);
+  if ($external) {
+    $mode = $::mysqld_variables{'duckdb_mode'};
+    $disabled = $::mysqld_variables{'disabled_storage_engines'};
+  } else {
+    foreach my $arg (@::opt_extra_mysqld_opt) {
+      $mode = $1 if $arg =~ /^--(?:loose[-_])?duckdb[-_]mode=(.*)$/i;
+      $mode = "NONE" if $arg =~ /^--(?:loose[-_])?skip[-_]duckdb[-_]mode$/i;
+      $disabled = $1
+        if $arg =~ /^--(?:loose[-_])?disabled[-_]storage[-_]engines=(.*)$/i;
+    }
+  }
+  return "Requires duckdb_mode=ON" if defined $mode && $mode =~ /^(NONE|0)$/i;
+  return "DuckDB is disabled by disabled_storage_engines"
+    if defined $disabled && $disabled =~ /(?:^|,)\s*duckdb\s*(?:,|$)/i;
+  return;
+}
+
 # Loop through the list of test cases and marks those that should be
 # skipped if incompatible with what the server supports etc or update
 # the test settings if necessary.
@@ -1404,6 +1430,14 @@ sub collect_one_test_case {
 
   tags_from_test_file($tinfo, "$testdir/${tname}.test");
 
+  # Check before starting a server with DuckDB-only suite or test options.
+  if ($tinfo->{'duckdb_test'} || basename($suitedir) =~ /^duckdb(?:_rpl)?$/) {
+    if (my $reason = duckdb_skip_reason()) {
+      skip_test($tinfo, $reason);
+      return $tinfo;
+    }
+  }
+
   # Check that test wth "ndb" in their suite name
   # have been tagged as 'ndb_test', this is normally fixed
   # by adding a "source include/have_ndb.inc" to the file
@@ -1722,6 +1756,7 @@ my @tags = (
   [ "include/asan_have_debug.inc",  "asan_need_debug",  1 ],
   [ "include/have_backup.inc",      "need_backup",      1 ],
   [ "include/have_debug.inc",       "need_debug",       1 ],
+  [ "include/have_duckdb.inc",      "duckdb_test",      1 ],
   [ "include/have_ndb.inc",         "ndb_test",         1 ],
   [ "include/have_multi_ndb.inc",   "ndb_test",         1 ],
   [ "include/full_result_diff.inc", "full_result_diff", 1 ],
