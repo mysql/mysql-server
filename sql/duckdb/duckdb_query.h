@@ -29,10 +29,10 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <memory>
 #include "duckdb_manager.h"
 #include "field_types.h"
+#include "my_base.h"
 #include "mysql_time.h"
 
 namespace duckdb {
-class ClientContext;
 class QueryResult;
 class Connection;
 }  // namespace duckdb
@@ -55,10 +55,6 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(THD *thd,
                                                   const std::string &query,
                                                   bool need_config = true,
                                                   bool keep_schema = true);
-
-std::unique_ptr<duckdb::QueryResult> duckdb_query(
-    duckdb::ClientContext &context, const std::string &query,
-    bool keep_schema = true);
 
 std::unique_ptr<duckdb::QueryResult> duckdb_query(
     duckdb::Connection &connection, const std::string &query,

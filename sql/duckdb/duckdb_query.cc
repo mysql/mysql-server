@@ -29,12 +29,15 @@ this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "duckdb_query.h"
+#include <algorithm>
+#include <limits>
 #include <optional>
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb_context.h"
-#include "duckdb_manager.h"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/statement/explain_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "my_time.h"
 #include "mysql/components/services/log_builtins.h"
 #include "mysql/strings/m_ctype.h"
@@ -42,12 +45,12 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "sql/debug_sync.h"
 #include "sql/duckdb/duckdb_context.h"
 #include "sql/duckdb/duckdb_log.h"
+#include "sql/duckdb/duckdb_manager.h"
 #include "sql/item.h"
 #include "sql/opt_explain.h"
 #include "sql/protocol.h"
 #include "sql/sql_class.h"  // THD
 #include "sql/sql_lex.h"    // lex
-#include "sql/sql_lex.h"
 #include "sql/sql_time.h"
 #include "sql/tztime.h"
 
@@ -91,37 +94,64 @@ class DuckdbSchemaGuard {
   std::optional<duckdb::CatalogSearchEntry> m_saved_entry;
 };
 
-std::unique_ptr<duckdb::QueryResult> duckdb_query(THD *thd,
-                                                  const std::string &query,
-                                                  bool need_config,
-                                                  bool keep_schema) {
-  DuckdbThdContext *context = thd->get_duckdb_context();
-  /* Config duckdb parameters before executing query. */
-  if (need_config) {
-    auto res = context->config_duckdb_env(thd, context->get_connection());
-    if (res && res->HasError()) {
-      return res;
-    }
+struct SelectLimit {
+  ha_rows count;
+  ha_rows offset;
+};
+
+static std::optional<SelectLimit> select_limit_override(THD *thd) {
+  const auto *outer = thd->lex->unit->global_parameters();
+  const ha_rows count = outer->get_limit(thd);
+  constexpr ha_rows max_count = std::numeric_limits<int64_t>::max();
+  if (!outer->has_limit()) {
+    if (count <= max_count) return SelectLimit{count, 0};
+    return std::nullopt;
   }
-
-  return duckdb_query(context->get_connection(), query, keep_schema);
+  const ha_rows offset = outer->get_offset(thd);
+  // DuckDB binds both values as signed BIGINT. An offset beyond that
+  // range skips every representable row. MySQL's no-limit sentinel keeps
+  // the offset but does not impose a row count.
+  if (offset > max_count) return SelectLimit{0, 0};
+  if (count > max_count) return SelectLimit{HA_POS_ERROR, offset};
+  return std::nullopt;
 }
 
-std::unique_ptr<duckdb::QueryResult> duckdb_query(
-    duckdb::Connection &connection, const std::string &query,
-    bool keep_schema) {
-  return duckdb_query(*connection.context, query, keep_schema);
-}
-
-std::unique_ptr<duckdb::QueryResult> duckdb_query(const std::string &query,
-                                                  bool keep_schema) {
-  auto connection = DuckdbManager::CreateConnection();
-  return duckdb_query(*connection, query, keep_schema);
-}
-
-std::unique_ptr<duckdb::QueryResult> duckdb_query(
+// Apply MySQL's outer limit to the parsed SELECT, including a UNION. This
+// keeps nested limits, offsets, trailing comments and parameter values intact.
+static duckdb::unique_ptr<duckdb::QueryResult> query_with_limit(
     duckdb::ClientContext &context, const std::string &query,
-    bool keep_schema) {
+    SelectLimit limit) {
+  auto statements = context.ParseStatements(query);
+  if (statements.size() != 1)
+    throw duckdb::InvalidInputException("Expected one DuckDB SELECT statement");
+
+  auto *statement = statements.front().get();
+  if (statement->type == duckdb::StatementType::EXPLAIN_STATEMENT)
+    statement = statement->Cast<duckdb::ExplainStatement>().stmt.get();
+  auto &modifiers = statement->Cast<duckdb::SelectStatement>().node->modifiers;
+  auto existing = std::find_if(
+      modifiers.begin(), modifiers.end(), [](const auto &modifier) {
+        return modifier->type == duckdb::ResultModifierType::LIMIT_MODIFIER;
+      });
+  if (existing != modifiers.end()) modifiers.erase(existing);
+
+  // An empty LIMIT modifier can produce an empty result, even for OFFSET 0.
+  if (limit.count != HA_POS_ERROR || limit.offset != 0) {
+    const auto constant = [](ha_rows n) {
+      return duckdb::make_uniq<duckdb::ConstantExpression>(
+          duckdb::Value::BIGINT(static_cast<int64_t>(n)));
+    };
+    auto modifier = duckdb::make_uniq<duckdb::LimitModifier>();
+    if (limit.count != HA_POS_ERROR) modifier->limit = constant(limit.count);
+    if (limit.offset != 0) modifier->offset = constant(limit.offset);
+    modifiers.push_back(std::move(modifier));
+  }
+  return context.Query(std::move(statements.front()), true);
+}
+
+static std::unique_ptr<duckdb::QueryResult> run_query(
+    duckdb::ClientContext &context, const std::string &query, bool keep_schema,
+    std::optional<SelectLimit> select_limit = std::nullopt) {
   if (myduck::duckdb_log_options & LOG_DUCKDB_QUERY) {
     LogErr(INFORMATION_LEVEL, ER_DUCKDB, query.c_str());
   }
@@ -129,7 +159,8 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(
   /* Guard captures and restores schema only if keep_schema is true */
   DuckdbSchemaGuard schema_guard(context, keep_schema);
 
-  auto res = context.Query(query, true);
+  auto res = select_limit ? query_with_limit(context, query, *select_limit)
+                          : context.Query(query, true);
 
   if (myduck::duckdb_log_options & LOG_DUCKDB_QUERY_RESULT) {
     if (res->HasError()) {
@@ -140,6 +171,41 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(
   }
 
   return res;
+}
+
+static std::unique_ptr<duckdb::QueryResult> run_session_query(
+    THD *thd, const std::string &query, bool need_config, bool keep_schema,
+    std::optional<SelectLimit> select_limit) {
+  DuckdbThdContext *context = thd->get_duckdb_context();
+  /* Config duckdb parameters before executing query. */
+  if (need_config) {
+    auto res = context->config_duckdb_env(thd, context->get_connection());
+    if (res && res->HasError()) {
+      return res;
+    }
+  }
+
+  return run_query(*context->get_connection().context, query, keep_schema,
+                   select_limit);
+}
+
+std::unique_ptr<duckdb::QueryResult> duckdb_query(THD *thd,
+                                                  const std::string &query,
+                                                  bool need_config,
+                                                  bool keep_schema) {
+  return run_session_query(thd, query, need_config, keep_schema, std::nullopt);
+}
+
+std::unique_ptr<duckdb::QueryResult> duckdb_query(
+    duckdb::Connection &connection, const std::string &query,
+    bool keep_schema) {
+  return run_query(*connection.context, query, keep_schema);
+}
+
+std::unique_ptr<duckdb::QueryResult> duckdb_query(const std::string &query,
+                                                  bool keep_schema) {
+  auto connection = DuckdbManager::CreateConnection();
+  return duckdb_query(*connection, query, keep_schema);
 }
 
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
@@ -154,7 +220,20 @@ bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
     return true;
   }
 
-  auto res = duckdb_query(thd, query, true);
+  std::optional<SelectLimit> select_limit;
+  if (send_result && thd->lex->sql_command == SQLCOM_SELECT)
+    select_limit = select_limit_override(thd);
+
+  std::unique_ptr<duckdb::QueryResult> res;
+  try {
+    res = run_session_query(thd, query, true, true, select_limit);
+  } catch (const std::exception &ex) {
+    if (push_error && !thd->is_error()) {
+      const duckdb::ErrorData error(ex);
+      my_error(ER_DUCKDB_CLIENT, MYF(0), error.RawMessage().c_str());
+    }
+    return true;
+  }
 
   if (res->HasError()) {
     if (push_error) {

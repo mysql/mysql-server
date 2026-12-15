@@ -85,6 +85,10 @@ connection can retry initialization.
 Query execution
 ===============
 
+DuckDB uses the effective MySQL SQL_SELECT_LIMIT for the outermost SELECT.
+An explicit LIMIT overrides the session setting. LIMIT 18446744073709551615
+keeps any OFFSET and allows all remaining rows.
+
 A DuckDB SELECT that requests row locks or an INTO destination returns
 ER_CHECK_NOT_IMPLEMENTED. Both SQL normalization settings apply this check.
 With sql_safe_updates enabled, MySQL rejects direct DuckDB UPDATE and DELETE
