@@ -62,7 +62,15 @@ CREATE TABLE dt.t_x(id int primary key, v varchar(32));
 SHOW CREATE TABLE db.t;
 
 STOP REPLICA;
-
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.first')) FOR CHANNEL 'channel_3';
+SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
+ WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.second')) FOR CHANNEL 'channel_3';
+SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
+ WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=() FOR CHANNEL 'channel_3';
+SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
+ WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
 CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('db__.t__','db.t'), ('dt_%.t_x_%','dt.t_x')) FOR CHANNEL 'channel_3';
 CHANGE REPLICATION FILTER REPLICATE_DO_DB=(db1) FOR CHANNEL 'channel_3';
 START REPLICA;

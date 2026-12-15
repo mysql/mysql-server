@@ -969,22 +969,23 @@ int Rpl_filter::set_wild_table_rewrite(mem_root_deque<Item *> *table_pair_list,
   DBUG_TRACE;
   m_rpl_filter_lock->assert_some_wrlock();
   if (!table_pair_list) return 0;
-  int status = 0;
-  // free_string_pair_list(&rewrite_db);
-
+  Table_rule_array replacement(key_memory_TABLE_RULE_ENT);
   auto it = table_pair_list->begin();
-
-  /* Please note that grammar itself allows only even number of db values. So
-   * it is ok to do it++ twice without checking anything. */
-  while (status == 0 && it != table_pair_list->end()) {
-    Item *tbl_key = *it++;
-    Item *tbl_val = *it++;
-    String buf1, buf2;
-    status = add_wild_table_rewrite(tbl_key->val_str(&buf1)->c_ptr(),
-                                    tbl_val->val_str(&buf2)->c_ptr());
+  while (it != table_pair_list->end()) {
+    Item *key = *it++;
+    Item *value = *it++;
+    String from, to;
+    if (add_table_rule_to_array(&replacement, key->val_str(&from)->c_ptr(),
+                                value->val_str(&to)->c_ptr())) {
+      free_string_array(&replacement);
+      return 1;
+    }
   }
+  wild_rewrite_table.swap(replacement);
+  free_string_array(&replacement);
+  wild_rewrite_table_inited = !wild_rewrite_table.empty();
   rewrite_wild_table_statistics.set_all(configured_by);
-  return status;
+  return 0;
 }
 
 int Rpl_filter::add_string_list(I_List<i_string> *list, const char *spec) {

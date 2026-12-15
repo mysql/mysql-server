@@ -44,6 +44,21 @@ t	CREATE TABLE `t` (
   PRIMARY KEY (`id`)
 ) ENGINE=DUCKDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 STOP REPLICA;
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.first')) FOR CHANNEL 'channel_3';
+SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
+WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
+FILTER_RULE
+tmp.%,db.first
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.second')) FOR CHANNEL 'channel_3';
+SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
+WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
+FILTER_RULE
+tmp.%,db.second
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=() FOR CHANNEL 'channel_3';
+SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
+WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
+FILTER_RULE
+
 CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('db__.t__','db.t'), ('dt_%.t_x_%','dt.t_x')) FOR CHANNEL 'channel_3';
 CHANGE REPLICATION FILTER REPLICATE_DO_DB=(db1) FOR CHANNEL 'channel_3';
 START REPLICA;
