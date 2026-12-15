@@ -250,6 +250,23 @@ class Arg_comparator {
     if ((*right)->is_temporal()) (*right)->cmp_context = INT_RESULT;
   }
 
+  /**
+    Keep reading the left operand from @p stable when it is currently read
+    through @p slot.
+
+    Comparison setup may replace a constant argument with a value converted
+    to the other side's field type. NULLIF must compare the converted value
+    but return the original expression, so the caller puts the original item
+    back into @p slot. If this comparator already cached the left operand,
+    the cache refers to the converted item itself and this is a no-op.
+  */
+  void preserve_left_operand(Item **slot, Item *stable) {
+    if (left == slot) {
+      left_cache = stable;
+      left = &left_cache;
+    }
+  }
+
   Item_result get_compare_type() const { return m_compare_type; }
 
   uint get_child_comparator_count() const { return comparator_count; }
@@ -1637,12 +1654,19 @@ class Item_bool_if final : public Item_bool_func {
 
 class Item_func_nullif final : public Item_bool_func2 {
   enum Item_result cached_result_type;
+  /**
+    args[0] after comparison constant conversion, when that conversion
+    replaced the result expression. The comparator reads this item.
+    args[0] itself stays the original expression, which is what NULLIF returns.
+  */
+  Item *m_cmp_arg0{nullptr};
 
  public:
   Item_func_nullif(const POS &pos, Item *a, Item *b)
       : Item_bool_func2(pos, a, b), cached_result_type(INT_RESULT) {
     null_on_null = false;
   }
+  bool set_cmp_func() override;
   double val_real() override;
   longlong val_int() override;
   String *val_str(String *str) override;

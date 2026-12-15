@@ -403,3 +403,45 @@ NULL
 SELECT CAST(NULLIF(19961121, 0) AS DATE) AS d;
 d
 1996-11-21
+#
+# NULLIF must return its first argument unchanged when a temporal
+# constant is compared with a field of a different temporal type.
+# Constant conversion for the comparison must not replace expr1.
+#
+CREATE TEMPORARY TABLE nullif_probe AS
+SELECT
+NULLIF(
+CAST('1970-01-01 00:00:03.141590' AS DATETIME(6)),
+d.c0
+) AS actual,
+CASE
+WHEN CAST('1970-01-01 00:00:03.141590' AS DATETIME(6)) = d.c0
+THEN NULL
+ELSE CAST('1970-01-01 00:00:03.141590' AS DATETIME(6))
+END AS expected_control
+FROM (
+SELECT CAST(NULL AS TIME(1)) AS c0
+) AS d;
+SHOW COLUMNS FROM nullif_probe;
+Field	Type	Null	Key	Default	Extra
+actual	datetime(6)	YES		NULL	NULL
+expected_control	datetime(6)	YES		NULL	NULL
+SELECT * FROM nullif_probe;
+actual	expected_control
+1970-01-01 00:00:03.141590	1970-01-01 00:00:03.141590
+DROP TEMPORARY TABLE nullif_probe;
+CREATE TABLE t (c0 TIME(1));
+INSERT INTO t VALUES ('00:00:03.1'), ('00:00:04.0'), (NULL);
+SELECT c0,
+NULLIF(CAST('1970-01-01 00:00:03.141590' AS DATETIME(6)), c0) AS actual,
+CASE
+WHEN CAST('1970-01-01 00:00:03.141590' AS DATETIME(6)) = c0 THEN NULL
+ELSE CAST('1970-01-01 00:00:03.141590' AS DATETIME(6))
+END AS expected,
+NULLIF(c0, CAST('1970-01-01 00:00:03.141590' AS DATETIME(6))) AS arg0_is_field
+FROM t ORDER BY c0;
+c0	actual	expected	arg0_is_field
+NULL	1970-01-01 00:00:03.141590	1970-01-01 00:00:03.141590	NULL
+00:00:03.1	NULL	NULL	NULL
+00:00:04.0	1970-01-01 00:00:03.141590	1970-01-01 00:00:03.141590	00:00:04.0
+DROP TABLE t;
