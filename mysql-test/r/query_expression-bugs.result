@@ -1228,7 +1228,7 @@ c0	c1	c0	c1
 NULL	NULL	NULL	NULL
 DROP TABLE t0, t1;
 #
-# EXISTS/IN over a derived set operation must keep qualifying outer
+# EXISTS over a derived set operation must keep qualifying outer
 # rows when semijoin is enabled. The set operation stays inside the
 # subquery instead of being scanned as a semijoin inner table.
 #

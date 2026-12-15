@@ -1599,12 +1599,11 @@ bool Item_exists_subselect::transformer(THD *, Item **) {
   UNION, EXCEPT, or INTERSECT, including one nested inside another derived
   table.
 
-  The set operation fills its derived table. Semijoin flattening then scans
-  that table from the outer query. For a small set operation the table is
-  marked materialized while the outer query is optimized, and the semijoin
-  scan runs without executing the set operation, so a qualifying outer row
-  disappears. Keeping the predicate as a subquery runs the set operation in
-  its own query expression.
+  [NOT] EXISTS has no outer equality, so semijoin flattens it to a
+  duplicate-weedout scan of that derived table. A small set operation is
+  marked materialized while the outer query is optimized, and the scan then
+  runs without executing the set operation, so a qualifying outer row
+  disappears. IN keeps the outer equality, so it stays eligible for semijoin.
 */
 static bool contains_set_operation(const Query_block *qb) {
   if (qb == nullptr) return false;
@@ -1691,8 +1690,9 @@ bool Item_exists_subselect::is_semijoin_candidate(THD *thd) const {
           expressions, are compatible with the transformation.
       14. Antijoins are supported, or it's not an antijoin (it's a semijoin).
       15. OFFSET starts from the first row and LIMIT is not 0.
-      16. No derived table in the subquery is a UNION, EXCEPT, or INTERSECT.
-          See contains_set_operation().
+      16. For [NOT] EXISTS, no derived table in the subquery is a UNION,
+          EXCEPT, or INTERSECT. IN stays eligible. See
+          contains_set_operation().
   */
   SecondaryEngineFlags engine_flags = 0;
   if (const handlerton *secondary_engine = SecondaryEngineHandlerton(thd);
@@ -1724,7 +1724,8 @@ bool Item_exists_subselect::is_semijoin_candidate(THD *thd) const {
       allow_table_subquery_transform() &&                                  // 13
       !(use_anti_join_transform() && cannot_do_antijoin) &&                // 14
       inner->limit_offset_preserves_first_row() &&                         // 15
-      !contains_set_operation(inner)) {                                    // 16
+      (subquery_type() != EXISTS_SUBQUERY ||                               // 16
+       !contains_set_operation(inner))) {                                  // 16
     return true;
   }
   return false;

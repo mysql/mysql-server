@@ -521,7 +521,7 @@ SELECT * FROM t0 RIGHT JOIN t1 ON t0.c1 > t1.c1;
 DROP TABLE t0, t1;
 
 --echo #
---echo # EXISTS/IN over a derived set operation must keep qualifying outer
+--echo # EXISTS over a derived set operation must keep qualifying outer
 --echo # rows when semijoin is enabled. The set operation stays inside the
 --echo # subquery instead of being scanned as a semijoin inner table.
 --echo #
