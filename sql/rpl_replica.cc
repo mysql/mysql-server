@@ -8422,7 +8422,11 @@ QUEUE_EVENT_RESULT queue_event(Master_info *mi, const char *buf,
     case mysql::binlog::event::TRANSACTION_CONTEXT_EVENT: {
       tcle = new Transaction_context_log_event(buf,
                                                mi->get_mi_description_event());
-      tcle->decode_snapshot_version();
+      if (!tcle->is_valid() || tcle->decode_snapshot_version()) {
+        mi->report(ERROR_LEVEL, ER_REPLICA_CORRUPT_EVENT,
+                   "Invalid GTID snapshot in a transaction context event.");
+        goto err;
+      }
     } break;
 
     case mysql::binlog::event::ANONYMOUS_GTID_LOG_EVENT: {

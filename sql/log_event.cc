@@ -14304,9 +14304,11 @@ void Transaction_context_log_event::claim_memory_ownership(bool claim) {
 #ifdef MYSQL_SERVER
 int Transaction_context_log_event::pack_info(Protocol *protocol) {
   DBUG_TRACE;
+  if (decode_snapshot_version()) return 1;
   size_t length = snapshot_version->get_string_length();
   char *buf =
       (char *)my_malloc(key_memory_log_event, length + 256, MYF(MY_WME));
+  if (!buf) return 1;
   size_t bytes = to_string(buf);
   protocol->store_string(buf, bytes, &my_charset_bin);
   my_free(buf);
@@ -14337,11 +14339,13 @@ void Transaction_context_log_event::print(
 int Transaction_context_log_event::do_apply_event(Relay_log_info const *rli
                                                   [[maybe_unused]]) {
   DBUG_TRACE;
-  assert(rli->info_thd == thd);
-  assert(rli->info_thd->in_active_multi_stmt_transaction());
-
 #ifdef HAVE_DUCKDB
-  rli->info_thd->get_duckdb_context()->add_gtid_set(snapshot_version);
+  if (myduck::global_mode_on()) {
+    assert(rli->info_thd == thd);
+    assert(thd->in_active_multi_stmt_transaction());
+    if (decode_snapshot_version()) return 1;
+    thd->get_duckdb_context()->add_gtid_set(snapshot_version);
+  }
 #endif  // HAVE_DUCKDB
 
   return 0;
@@ -14436,6 +14440,12 @@ bool Transaction_context_log_event::write_data_set(
 
 bool Transaction_context_log_event::read_snapshot_version() {
   DBUG_TRACE;
+  // GR requires sidnos from the global map, even if an observer already
+  // decoded the encoded snapshot into this event's private map.
+  if (snapshot_decoded) {
+    snapshot_version->clear_set_and_tsid_map();
+    snapshot_decoded = false;
+  }
   assert(snapshot_version->is_empty());
 
   global_tsid_lock->wrlock();
@@ -14443,19 +14453,20 @@ bool Transaction_context_log_event::read_snapshot_version() {
   global_tsid_lock->unlock();
   if (return_status != RETURN_STATUS_OK) return true;
 
-  return snapshot_version->add_gtid_encoding(encoded_snapshot_version,
-                                             encoded_snapshot_version_length) !=
-         RETURN_STATUS_OK;
+  return decode_snapshot_version();
 }
 #endif
 
 bool Transaction_context_log_event::decode_snapshot_version() {
   DBUG_TRACE;
+  if (snapshot_decoded || !encoded_snapshot_version) return false;
   assert(snapshot_version->is_empty());
-
-  return snapshot_version->add_gtid_encoding(encoded_snapshot_version,
-                                             encoded_snapshot_version_length) !=
-         RETURN_STATUS_OK;
+  if (snapshot_version->add_gtid_encoding(encoded_snapshot_version,
+                                          encoded_snapshot_version_length) !=
+      RETURN_STATUS_OK)
+    return true;
+  snapshot_decoded = true;
+  return false;
 }
 
 size_t Transaction_context_log_event::get_snapshot_version_size() {

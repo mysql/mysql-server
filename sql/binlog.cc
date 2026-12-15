@@ -4067,7 +4067,8 @@ static enum_read_gtids_from_binlog_status read_gtids_from_binlog(
         if (all_gtids) {
           Transaction_context_log_event *tcle =
               (Transaction_context_log_event *)ev;
-          if (all_gtids->add_gtid_set(tcle->get_snapshot_version())) {
+          if (tcle->decode_snapshot_version() ||
+              all_gtids->add_gtid_set(tcle->get_snapshot_version())) {
             ret = ERROR, done = true;
           }
         }

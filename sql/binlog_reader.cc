@@ -291,10 +291,17 @@ Binlog_read_error::Error_type binlog_event_deserialize(
     case mysql::binlog::event::DELETE_ROWS_EVENT:
       ev = new Delete_rows_log_event(buf, fde);
       break;
-    case mysql::binlog::event::TRANSACTION_CONTEXT_EVENT:
-      ev = new Transaction_context_log_event(buf, fde);
-      ((Transaction_context_log_event *)ev)->decode_snapshot_version();
+    case mysql::binlog::event::TRANSACTION_CONTEXT_EVENT: {
+      auto *context = new Transaction_context_log_event(buf, fde);
+      ev = context;
+#ifndef MYSQL_SERVER
+      // mysqlbinlog displays the snapshot. Server consumers decode it with
+      // the TSID map appropriate to the applier, recovery or GR certification.
+      if (context->is_valid() && context->decode_snapshot_version())
+        context->common_header->set_is_valid(false);
+#endif
       break;
+    }
     case mysql::binlog::event::VIEW_CHANGE_EVENT:
       ev = new View_change_log_event(buf, fde);
       break;

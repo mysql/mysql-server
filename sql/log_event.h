@@ -4368,6 +4368,7 @@ class Transaction_context_log_event
   /// A gtid_set which is used to store the transaction set used for
   /// conflict detection.
   Gtid_set *snapshot_version;
+  bool snapshot_decoded{false};
 
 #ifdef MYSQL_SERVER
   bool write_data_header(Basic_ostream *ostream) override;
