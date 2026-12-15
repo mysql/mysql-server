@@ -176,6 +176,18 @@ bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
   return false;
 }
 
+// A streaming failure may return an empty chunk and set the result error.
+std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
+    duckdb::QueryResult &result) {
+  auto chunk = result.Fetch();
+  DBUG_EXECUTE_IF("duckdb_fail_final_fetch", {
+    if (!chunk || chunk->size() == 0)
+      result.SetError(duckdb::ErrorData("injected DuckDB fetch failure"));
+  });
+  if (result.HasError()) result.ThrowError();
+  return chunk;
+}
+
 static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
   assert(result.statement_type == duckdb::StatementType::EXPLAIN_STATEMENT);
 
@@ -193,7 +205,7 @@ static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
   }
 
   std::string plan_str;
-  std::unique_ptr<duckdb::DataChunk> data_chunk = result.Fetch();
+  std::unique_ptr<duckdb::DataChunk> data_chunk = fetch_duckdb_chunk(result);
   while (true) {
     if (!data_chunk || !data_chunk->size()) {
       break;
@@ -204,7 +216,7 @@ static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
       plan_str += "\n";
       plan_str += data_chunk->GetValue(1, row_idx).ToString();
     }
-    data_chunk = result.Fetch();
+    data_chunk = fetch_duckdb_chunk(result);
   }
   if (plan_str.empty()) {
     my_error(ER_INTERNAL_ERROR, MYF(0), "Failed to get query plan from duckdb");
@@ -270,7 +282,7 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
   thd->send_result_metadata(visible_field_list,
                             Protocol::SEND_NUM_ROWS | Protocol::SEND_EOF);
 
-  std::unique_ptr<duckdb::DataChunk> data_chunk = result.Fetch();
+  std::unique_ptr<duckdb::DataChunk> data_chunk = fetch_duckdb_chunk(result);
   if (result.statement_type == duckdb::StatementType::INSERT_STATEMENT) {
     my_eof(thd);
     return;
@@ -499,7 +511,7 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
 #endif
       throw duckdb::InterruptException();
     }
-    data_chunk = result.Fetch();
+    data_chunk = fetch_duckdb_chunk(result);
   }
 }
 

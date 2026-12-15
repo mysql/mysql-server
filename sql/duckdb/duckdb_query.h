@@ -69,6 +69,9 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(const std::string &query,
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
                            bool push_error);
 
+std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
+    duckdb::QueryResult &result);
+
 void duckdb_send_result(THD *thd, duckdb::QueryResult &result);
 
 std::string BytesToHumanReadableString(uint64_t bytes,

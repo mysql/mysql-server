@@ -1,0 +1,14 @@
+--source include/have_debug.inc
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2);
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+--error ER_DUCKDB_SEND_RESULT_ERROR
+SELECT id FROM t ORDER BY id;
+--error ER_DUCKDB_SEND_RESULT_ERROR
+SELECT id FROM t WHERE id=3;
+--error ER_DUCKDB_SEND_RESULT_ERROR
+EXPLAIN SELECT id FROM t;
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SELECT id FROM t WHERE id=3;
+SELECT id FROM t ORDER BY id;
+DROP TABLE t;

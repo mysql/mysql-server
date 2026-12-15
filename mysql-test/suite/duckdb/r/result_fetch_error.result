@@ -1,0 +1,17 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2);
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+SELECT id FROM t ORDER BY id;
+ERROR HY000: [DuckDB] DuckDB send result error. injected DuckDB fetch failure
+SELECT id FROM t WHERE id=3;
+ERROR HY000: [DuckDB] DuckDB send result error. injected DuckDB fetch failure
+EXPLAIN SELECT id FROM t;
+ERROR HY000: [DuckDB] DuckDB send result error. injected DuckDB fetch failure
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SELECT id FROM t WHERE id=3;
+id
+SELECT id FROM t ORDER BY id;
+id
+1
+2
+DROP TABLE t;
