@@ -44,7 +44,8 @@ FUNCTION(MYSQL_UNPACK_DUCKDB package build_root source_out key_out)
   SET(patches
     "${package}/patches/01-complete-profiling-timer.patch"
     "${package}/patches/02-parse-cgroup-memory-limits.patch"
-    "${package}/patches/03-detect-native-platform.patch")
+    "${package}/patches/03-detect-native-platform.patch"
+    "${package}/patches/04-disable-external-extension-loading.patch")
   SET_PROPERTY(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}" ${patches})
   SET(fingerprint "${actual}")
   FOREACH(patch IN LISTS patches)
@@ -110,7 +111,7 @@ FUNCTION(MYSQL_CHECK_DUCKDB)
       "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
       -DOVERRIDE_GIT_DESCRIBE=v1.5.1-736-g8a66223119
       -DBUILD_SHELL=OFF -DBUILD_UNITTESTS=OFF -DBUILD_PYTHON=OFF
-      -DBUILD_JEMALLOC=OFF -DEXTENSION_STATIC_BUILD=ON
+      -DBUILD_JEMALLOC=OFF -DEXTENSION_STATIC_BUILD=ON -DDISABLE_EXTENSION_LOAD=ON
       "-DENABLE_SANITIZER=${WITH_ASAN}" "-DENABLE_UBSAN=${WITH_UBSAN}"
       "-DENABLE_THREAD_SANITIZER=${WITH_TSAN}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG>

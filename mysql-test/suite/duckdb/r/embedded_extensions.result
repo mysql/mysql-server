@@ -6,3 +6,19 @@ BOOLEAN
 true
 
 
+CALL dbms_duckdb.query('SELECT json_valid(''[1,2]'') AS valid_json, year(timezone(''UTC'', timestamptz ''2001-01-01 00:00:00+00'')) AS utc_year');
+RESULT
+valid_json	utc_year	
+BOOLEAN	BIGINT	
+[ Rows: 1]
+true	2001
+
+
+CALL dbms_duckdb.query('INSTALL mysql_test_unavailable');
+RESULT
+Permission Error: Installing external extensions is disabled through a compile time flag
+
+CALL dbms_duckdb.query('LOAD mysql_test_unavailable');
+RESULT
+Permission Error: Loading external extensions is disabled through a compile time flag
+

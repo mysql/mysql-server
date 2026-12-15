@@ -13,7 +13,7 @@ tree and archive digest. Configuration and compilation use local sources.
 Changes to the archive or patches produce a new build-directory source tree.
 
 The server statically links DuckDB with core_functions, JSON, ICU and Parquet.
-Set duckdb_mode=ON
+External extension installation and loading are disabled. Set duckdb_mode=ON
 at server startup to use ENGINE=DuckDB tables. The setting defaults to NONE.
 An enabled build also provides CALL dbms_duckdb.query(sql).
 
