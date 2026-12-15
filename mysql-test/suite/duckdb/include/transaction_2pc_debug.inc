@@ -32,7 +32,7 @@ SET SESSION DEBUG="-d,crash_after_binlog_sync";
 --echo # Duckdb doesn't support 2pc, but we have a mechanism to keep the
 --echo # consistenty between duckdb engine, innodb engine and binlog.
 SELECT * FROM t_duckdb;
-SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ',', FIND_IN_SET('0ccccccc-cccc-cccc-cccc-cccccccccccc', REPLACE(@@global.gtid_executed, ':', ','))), ',', -1) AS filtered_gtid;
+--eval $filter_test_gtids
 
 --echo # Check innodb transaction
 
@@ -58,7 +58,7 @@ SET SESSION DEBUG="-d,crash_after_binlog_sync";
 
 --echo # innodb can keep consistent between innodb and binlog.
 SELECT * FROM t_innodb;
-SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ',', FIND_IN_SET('0ccccccc-cccc-cccc-cccc-cccccccccccc', REPLACE(@@global.gtid_executed, ':', ','))), ',', -1) AS filtered_gtid;
+--eval $filter_test_gtids
 
 --echo # Check duckdb and innodb mix transaction
 
@@ -93,7 +93,7 @@ SET SESSION DEBUG="-d,crash_after_binlog_sync";
 
 SELECT * FROM t_innodb;
 SELECT * FROM t_duckdb;
-SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ',', FIND_IN_SET('0ccccccc-cccc-cccc-cccc-cccccccccccc', REPLACE(@@global.gtid_executed, ':', ','))), ',', -1) AS filtered_gtid;
+--eval $filter_test_gtids
 
 SET GTID_NEXT = AUTOMATIC;
 

@@ -32,7 +32,7 @@ SET SESSION DEBUG="-d,crash_before_duckdb_commit";
 --echo # duckdb not support 2pc commit, so the data of '2' is lost by duckdb but binlog consist this.
 --echo # We admit this inconsistency between duckdb and binlog is by design.
 SELECT * FROM t_duckdb;
-SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ',', FIND_IN_SET('0ccccccc-cccc-cccc-cccc-cccccccccccc', REPLACE(@@global.gtid_executed, ':', ','))), ',', -1) AS filtered_gtid;
+--eval $filter_test_gtids
 
 
 --echo # ② Check duckdb and innodb mix transaction
@@ -69,7 +69,7 @@ SET SESSION DEBUG="-d,crash_before_duckdb_commit";
 
 SELECT * FROM t_innodb;
 SELECT * FROM t_duckdb;
-SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ',', FIND_IN_SET('0ccccccc-cccc-cccc-cccc-cccccccccccc', REPLACE(@@global.gtid_executed, ':', ','))), ',', -1) AS filtered_gtid;
+--eval $filter_test_gtids
 
 
 --echo # ④ Check duckdb and innodb mix transaction2
@@ -107,7 +107,7 @@ SET SESSION DEBUG="-d,crash_before_duckdb_commit";
 
 SELECT * FROM t_innodb;
 SELECT * FROM t_duckdb;
-SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(@@global.gtid_executed, ',', FIND_IN_SET('0ccccccc-cccc-cccc-cccc-cccccccccccc', REPLACE(@@global.gtid_executed, ':', ','))), ',', -1) AS filtered_gtid;
+--eval $filter_test_gtids
 
 
 SET GTID_NEXT = AUTOMATIC;
