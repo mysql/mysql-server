@@ -984,11 +984,14 @@ int ha_duckdb::rnd_next(uchar *buf) {
 
   /* fetch new chunk when current chunk is empty */
   if (!current_chunk || current_row_index >= current_chunk->size()) {
-    current_chunk.reset();
-    current_chunk = query_result->Fetch();
-
-    /* return when data is exhausted */
-    if (!current_chunk) {
+    try {
+      current_chunk = myduck::fetch_duckdb_chunk(*query_result);
+    } catch (const std::exception &ex) {
+      const duckdb::ErrorData error(ex);
+      my_error(ER_DUCKDB_QUERY_ERROR, MYF(0), error.RawMessage().c_str());
+      return HA_ERR_INTERNAL_ERROR;
+    }
+    if (!current_chunk || current_chunk->size() == 0) {
       return HA_ERR_END_OF_FILE;
     }
     current_row_index = 0;

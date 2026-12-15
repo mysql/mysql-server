@@ -1,0 +1,11 @@
+--source include/have_debug.inc
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2);
+SET SESSION duckdb_copy_data_between_tables_use_ins_sel=OFF;
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+--error ER_DUCKDB_QUERY_ERROR
+ALTER TABLE t ADD COLUMN marker INT DEFAULT 3, ALGORITHM=COPY;
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SHOW COLUMNS FROM t;
+SELECT id FROM t ORDER BY id;
+DROP TABLE t;
