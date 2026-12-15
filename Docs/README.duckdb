@@ -81,3 +81,9 @@ connection can retry initialization.
     Checks the exact public variable names supplied by the optional engine.
     Generic help and variable-coverage tests exclude these optional entries;
     the persisted-variable test keeps separate strict ON/OFF counts.
+
+Query execution
+===============
+
+A DuckDB SELECT that requests row locks or an INTO destination returns
+ER_CHECK_NOT_IMPLEMENTED. Both SQL normalization settings apply this check.

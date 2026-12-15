@@ -600,6 +600,11 @@ bool Sql_cmd_dml::prepare(THD *thd) {
     }
 
     if (exist_duckdb_table) {
+      if (lex->result != nullptr) {
+        my_error(ER_CHECK_NOT_IMPLEMENTED, MYF(0),
+                 "SELECT INTO on DuckDB tables");
+        goto err;
+      }
       for (const Table_ref *table = lex->query_tables; table;
            table = table->next_global) {
         const auto lock = table->lock_descriptor().type;

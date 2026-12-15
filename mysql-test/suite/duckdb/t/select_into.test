@@ -1,0 +1,13 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+SET @saved_value=42;
+SET SESSION duckdb_sql_normalization=OFF;
+--error ER_CHECK_NOT_IMPLEMENTED
+SELECT id INTO @saved_value FROM t;
+SET SESSION duckdb_sql_normalization=ON;
+--error ER_CHECK_NOT_IMPLEMENTED
+SELECT id FROM t INTO @saved_value;
+SELECT @saved_value;
+--error ER_CHECK_NOT_IMPLEMENTED
+SELECT id FROM t INTO OUTFILE 'unused_duckdb_into.txt';
+DROP TABLE t;
