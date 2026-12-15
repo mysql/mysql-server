@@ -1,0 +1,8 @@
+CALL dbms_duckdb.query('SELECT regexp_full_match(platform, ''linux_[a-z0-9_]+'' ) AS has_platform FROM pragma_platform()');
+RESULT
+has_platform	
+BOOLEAN	
+[ Rows: 1]
+true
+
+
