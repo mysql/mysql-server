@@ -45,7 +45,7 @@
     "source_revision": "8a66223119b16000f3814fa7150cfa7370b63209",
     "git_describe": "v1.5.1-736-g8a66223119",
     "source_tree": "1e844fdd6729e3039bde927aa74cb8cdaf5c0a30",
-    "build": "Verify the local archive, extract in the build directory and apply patches in filename order. Build and link the static DuckDB bundle in the build directory.",
+    "build": "Verify the local archive, extract in the build directory and apply patches in filename order. Link the configured static extension targets and generated loader into the server.",
     "archive": "extra/duckdb/duckdb-8a66223119.tar.xz",
     "archive_sha256": "aa2bb61bc31296217d3ec2e80d15647e0308d51d9db94087ef35397225ad73eb",
     "archive_files": 14468,

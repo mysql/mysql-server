@@ -45,7 +45,8 @@ FUNCTION(MYSQL_UNPACK_DUCKDB package build_root source_out key_out)
     "${package}/patches/01-complete-profiling-timer.patch"
     "${package}/patches/02-parse-cgroup-memory-limits.patch"
     "${package}/patches/03-detect-native-platform.patch"
-    "${package}/patches/04-disable-external-extension-loading.patch")
+    "${package}/patches/04-disable-external-extension-loading.patch"
+    "${package}/patches/05-export-static-bundle-inputs.patch")
   SET_PROPERTY(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}" ${patches})
   SET(fingerprint "${actual}")
   FOREACH(patch IN LISTS patches)
@@ -109,14 +110,16 @@ FUNCTION(MYSQL_CHECK_DUCKDB)
       "-DCMAKE_AR=${CMAKE_AR}"
       "-DCMAKE_RANLIB=${CMAKE_RANLIB}"
       "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+      "-DMYSQL_DUCKDB_BUNDLE_MANIFEST=${binary}/bundle-inputs"
       -DOVERRIDE_GIT_DESCRIBE=v1.5.1-736-g8a66223119
       -DBUILD_SHELL=OFF -DBUILD_UNITTESTS=OFF -DBUILD_PYTHON=OFF
       -DBUILD_JEMALLOC=OFF -DEXTENSION_STATIC_BUILD=ON -DDISABLE_EXTENSION_LOAD=ON
       "-DENABLE_SANITIZER=${WITH_ASAN}" "-DENABLE_UBSAN=${WITH_UBSAN}"
       "-DENABLE_THREAD_SANITIZER=${WITH_TSAN}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG>
+      --target mysql_duckdb_bundle_inputs
       COMMAND "${CMAKE_COMMAND}"
-        "-DDUCKDB_BINARY_DIR=${binary}"
+        "-DDUCKDB_ARCHIVES_FILE=${binary}/bundle-inputs-$<CONFIG>.list"
         "-DDUCKDB_BUNDLE=${output}" "-DDUCKDB_AR=${CMAKE_AR}"
         -P "${CMAKE_SOURCE_DIR}/cmake/duckdb_bundle.cmake"
     BUILD_BYPRODUCTS "${output}"
