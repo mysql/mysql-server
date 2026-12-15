@@ -1,0 +1,68 @@
+--- a/src/common/cgroups.cpp
++++ b/src/common/cgroups.cpp
+@@ -167,14 +167,26 @@
+ 	auto handle = fs.OpenFile(file_path, FileFlags::FILE_FLAGS_READ);
+ 	char buffer[100];
+ 	auto bytes_read = fs.Read(*handle, buffer, 99);
+-	buffer[bytes_read] = '\0';
+-
+-	auto contents = string_t(buffer);
+-	idx_t value;
+-	if (TryCast::Operation<string_t, idx_t>(contents, value)) {
+-		return optional_idx(value);
+-	}
+-	return optional_idx();
++	// Kernel counters are unsigned decimal integers. SQL casts may coerce
++	// non-numeric strings (including the cgroup v2 sentinel "max") to zero.
++	if (bytes_read <= 0 || bytes_read >= 99) {
++		return optional_idx();
++	}
++	if (buffer[bytes_read - 1] == '\n') {
++		--bytes_read;
++	}
++	if (bytes_read == 0) {
++		return optional_idx();
++	}
++	idx_t value = 0;
++	for (int64_t i = 0; i < bytes_read; ++i) {
++		const char c = buffer[i];
++		if (c < '0' || c > '9' || value > (NumericLimits<idx_t>::Maximum() - (c - '0')) / 10) {
++			return optional_idx();
++		}
++		value = value * 10 + (c - '0');
++	}
++	return value == NumericLimits<idx_t>::Maximum() ? optional_idx() : optional_idx(value);
+ }
+ 
+ } // namespace
+@@ -220,17 +232,19 @@
+ 		}
+ 	}
+ 	if (root_entry.IsValid()) {
+-		auto &entry = cgroup_entries[root_entry.GetIndex()];
+-		auto path = StringUtil::Format(MEMORY_MAX, entry.cgroup_path);
+-		auto memory_limit = ReadMemoryLimit(fs, path.c_str());
+-		if (memory_limit.IsValid()) {
+-			return memory_limit;
+-		}
+-		//! try falling back to the root directory
+-		path = StringUtil::Format(MEMORY_MAX, "");
+-		memory_limit = ReadMemoryLimit(fs, path.c_str());
+-		if (memory_limit.IsValid()) {
+-			return memory_limit;
++		// A child with no local limit is still constrained by its ancestors.
++		auto path = cgroup_entries[root_entry.GetIndex()].cgroup_path;
++		optional_idx limit;
++		for (;;) {
++			auto current = ReadMemoryLimit(fs, StringUtil::Format(MEMORY_MAX, path));
++			if (current.IsValid() && (!limit.IsValid() || current.GetIndex() < limit.GetIndex())) {
++				limit = current;
++			}
++			if (path.empty()) {
++				return limit;
++			}
++			auto slash = path.rfind('/');
++			path.resize(slash == string::npos ? 0 : slash);
+ 		}
+ 	}
+ 	return optional_idx();

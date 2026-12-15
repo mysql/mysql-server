@@ -460,6 +460,12 @@ FOREACH(test ${SERVER_TESTS})
   )
 ENDFOREACH()
 
+IF(HAVE_DUCKDB)
+  MYSQL_ADD_EXECUTABLE(duckdb_cgroup-t duckdb_cgroup-t.cc
+    ADD_TEST duckdb_cgroup SKIP_INSTALL
+    LINK_LIBRARIES gunit_small libduckdb)
+ENDIF()
+
 ADD_LIBRARY(rpl_channel_credentials_lib STATIC
   ${CMAKE_SOURCE_DIR}/sql/rpl_channel_credentials.cc
 )
