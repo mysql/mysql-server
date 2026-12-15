@@ -946,6 +946,11 @@ int ha_duckdb::rnd_init(bool) {
     return HA_ERR_INTERNAL_ERROR;
   }
 
+  if (query_result->types.size() != table->s->fields) {
+    my_error(ER_DUCKDB_TABLE_STRUCT_INVALID, MYF(0),
+             "Column count differs from the MySQL table definition");
+    return HA_ERR_INTERNAL_ERROR;
+  }
   return 0;
 }
 
@@ -982,26 +987,24 @@ int ha_duckdb::rnd_next(uchar *buf) {
   /* clean the old record */
   memset(buf, 0, table->s->reclength);
 
-  /* fetch new chunk when current chunk is empty */
-  if (!current_chunk || current_row_index >= current_chunk->size()) {
-    try {
+  try {
+    if (!current_chunk || current_row_index >= current_chunk->size()) {
       current_chunk = myduck::fetch_duckdb_chunk(*query_result);
-    } catch (const std::exception &ex) {
+      if (!current_chunk || current_chunk->size() == 0)
+        return HA_ERR_END_OF_FILE;
+      current_row_index = 0;
+    }
+    for (size_t col = 0; col < current_chunk->ColumnCount(); ++col) {
+      auto value = current_chunk->GetValue(col, current_row_index);
+      if (store_duckdb_field_in_mysql_format(table->field[col], value, thd))
+        return HA_ERR_INTERNAL_ERROR;
+    }
+  } catch (const std::exception &ex) {
+    if (!thd->is_error()) {
       const duckdb::ErrorData error(ex);
       my_error(ER_DUCKDB_QUERY_ERROR, MYF(0), error.RawMessage().c_str());
-      return HA_ERR_INTERNAL_ERROR;
     }
-    if (!current_chunk || current_chunk->size() == 0) {
-      return HA_ERR_END_OF_FILE;
-    }
-    current_row_index = 0;
-  }
-  /* store the fields of a tuple */
-  for (size_t col_idx = 0; col_idx < current_chunk->ColumnCount(); ++col_idx) {
-    duckdb::Value value = current_chunk->GetValue(col_idx, current_row_index);
-    Field *field = table->field[col_idx];
-    if (store_duckdb_field_in_mysql_format(field, value, thd))
-      return HA_ERR_INTERNAL_ERROR;
+    return HA_ERR_INTERNAL_ERROR;
   }
 
   /* update NULL field tag */

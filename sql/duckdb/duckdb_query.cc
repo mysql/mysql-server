@@ -42,6 +42,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "mysql/components/services/log_builtins.h"
 #include "mysql/strings/m_ctype.h"
 #include "mysqld_error.h"
+#include "scope_guard.h"
 #include "sql/debug_sync.h"
 #include "sql/duckdb/duckdb_context.h"
 #include "sql/duckdb/duckdb_log.h"
@@ -254,8 +255,11 @@ bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
     return true;
   } else if (send_result) {
     try {
-      return duckdb_send_result(thd, *res);
-    } catch (std::exception &ex) {
+      const bool failed = duckdb_send_result(thd, *res);
+      if (failed && push_error && !thd->is_error() && !thd->killed)
+        my_error(ER_NET_ERROR_ON_WRITE, MYF(0));
+      return failed || thd->is_error();
+    } catch (const std::exception &ex) {
       duckdb::ErrorData error(ex);
       if (push_error && !thd->is_error()) {
         my_error(ER_DUCKDB_SEND_RESULT_ERROR, MYF(0),
@@ -446,6 +450,12 @@ bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
                         item->collation.collation});
   }
 
+  if (mysql_data_types.size() != result.types.size()) {
+    my_error(ER_DUCKDB_SEND_RESULT_ERROR, MYF(0),
+             "DuckDB result column count differs from MySQL metadata");
+    return true;
+  }
+
   if (thd->send_result_metadata(visible_field_list,
                                 Protocol::SEND_NUM_ROWS | Protocol::SEND_EOF))
     return true;
@@ -493,11 +503,11 @@ bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
       }
 
       protocol->start_row();
+      auto abort_row =
+          create_scope_guard([protocol] { protocol->abort_row(); });
 
-      idx_t mysql_col = 0;
-      for (idx_t col = 0; col < data_chunk->ColumnCount();) {
-        std::string col_name = result.ColumnName(col);
-        result_template &mysql_type = mysql_data_types[mysql_col];
+      for (idx_t col = 0; col < data_chunk->ColumnCount(); ++col) {
+        const auto &mysql_type = mysql_data_types[col];
         auto value = data_chunk->GetValue(col, row_index);
         bool store_error = false;
         if (value.IsNull()) {
@@ -675,23 +685,15 @@ bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               break;
             }
             default:
-              // TODO: no support
-              assert(0);
-              break;
+              my_error(ER_DUCKDB_SEND_RESULT_ERROR, MYF(0),
+                       "Unsupported MySQL result column type");
+              return true;
           }
         }
-        if (store_error || thd->is_error()) {
-          protocol->abort_row();
-          return true;
-        }
-        col++;
-        mysql_col++;
+        if (store_error || thd->is_error()) return true;
       }
-      DBUG_EXECUTE_IF("duckdb_fail_send_row", {
-        protocol->abort_row();
-        my_error(ER_NET_ERROR_ON_WRITE, MYF(0));
-        return true;
-      });
+      DBUG_EXECUTE_IF("duckdb_fail_send_row", { return true; });
+      abort_row.release();
       thd->inc_sent_row_count(1);
       if (protocol->end_row()) return true;
     }

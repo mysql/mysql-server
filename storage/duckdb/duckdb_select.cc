@@ -83,7 +83,10 @@ static void store_field_temporal_value(Field *field, MYSQL_TIME *ltime) {
 bool store_duckdb_field_in_mysql_format(Field *field, duckdb::Value &value,
                                         THD *thd) {
   if (value.IsNull()) {
-    assert(field->is_nullable());
+    if (!field->is_nullable()) {
+      my_error(ER_BAD_NULL_ERROR, MYF(0), field->field_name);
+      return true;
+    }
     field->set_default();
     field->set_null();
   } else {
@@ -243,9 +246,9 @@ bool store_duckdb_field_in_mysql_format(Field *field, duckdb::Value &value,
         break;
       }
       default:
-        /* TODO: no support */
-        assert(0);
-        break;
+        my_error(ER_DUCKDB_QUERY_ERROR, MYF(0),
+                 "Unsupported MySQL column type during scan");
+        return true;
     }
   }
   return false;
