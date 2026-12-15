@@ -210,4 +210,13 @@ MATCH(t2.b) AGAINST ('"proximity innodb"@3' IN BOOLEAN MODE));
 id	a	b
 9	test proximity fts search, test, proximity and phrase	search, with proximity innodb
 10	test more of proximity for fts search, test, more proximity and phrase	search, with proximity innodb
+SELECT COUNT(*) AS fts_index_tables FROM INFORMATION_SCHEMA.INNODB_TABLES
+WHERE NAME LIKE 'test/fts\_%\_index\_%';
+fts_index_tables
+12
+ALTER TABLE t1 DROP INDEX idx_1, DROP INDEX idx_2, ALGORITHM=INPLACE;
+SELECT COUNT(*) AS fts_index_tables FROM INFORMATION_SCHEMA.INNODB_TABLES
+WHERE NAME LIKE 'test/fts\_%\_index\_%';
+fts_index_tables
+0
 DROP TABLE t1;
