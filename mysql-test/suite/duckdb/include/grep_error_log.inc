@@ -24,12 +24,18 @@
   my $trunc   = $ENV{'_GEL_TRUNCATE'} || '0';
 
   if (open(my $fh, '<', $log)) {
+    my @matches;
     while (<$fh>) {
+      if (/^CURRENT_TEST:/) {
+        @matches = ();
+        next;
+      }
       next unless /$pattern/;
       next if $exclude ne '' && /$exclude/;
       next unless s/.*my_duckdb: //;
-      print;
+      push @matches, $_;
     }
+    print @matches;
     close $fh;
   }
 

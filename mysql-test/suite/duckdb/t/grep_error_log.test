@@ -4,6 +4,9 @@ DO 0;
 
 --let $log_file= $MYSQLTEST_VARDIR/tmp/duckdb_grep_error.log
 --write_file $log_file
+CURRENT_TEST: duckdb.previous_test
+2026-01-01 my_duckdb: DELETE FROM earlier_table;
+CURRENT_TEST: duckdb.grep_error_log
 int ha_duckdb::write_row: duckdb_print_dml: DELETE FROM `test`.`t1` WHERE `id` = 1
 2026-01-01 my_duckdb: DELETE FROM `t1` WHERE id < 100;
 2026-01-01 my_duckdb: DELETE FROM `t1` WHERE `#alibaba_rds_row_no` = 1;
