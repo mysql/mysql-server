@@ -361,7 +361,9 @@ bool Query_block::prepare(THD *thd, mem_root_deque<Item *> *insert_field_list) {
     if (m_having_cond->const_item() && !thd->lex->is_view_context_analysis() &&
         !m_having_cond->walk(&Item::is_non_const_over_literals,
                              enum_walk::POSTFIX, nullptr) &&
+#ifdef HAVE_DUCKDB
         thd->lex->optimizer_rewrite_enabled &&
+#endif  // HAVE_DUCKDB
         simplify_const_condition(thd, &m_having_cond, false))
       return true;
   }
@@ -439,9 +441,14 @@ bool Query_block::prepare(THD *thd, mem_root_deque<Item *> *insert_field_list) {
          query involving a view is optimized, not when the view
          is created
   */
+#ifdef HAVE_DUCKDB
   if (unit->item &&  // 1)
       !thd->lex->is_view_context_analysis() &&
       thd->lex->optimizer_rewrite_enabled)  // 2)
+#else
+  if (unit->item &&                           // 1)
+      !thd->lex->is_view_context_analysis())  // 2)
+#endif  // HAVE_DUCKDB
   {
     if (remove_redundant_subquery_clauses(thd)) return true;
   }
@@ -501,7 +508,9 @@ bool Query_block::prepare(THD *thd, mem_root_deque<Item *> *insert_field_list) {
        (parent_lex->m_sql_cmd != nullptr &&
         thd->secondary_engine_optimization() ==
             Secondary_engine_optimization::SECONDARY)) &&
+#ifdef HAVE_DUCKDB
       thd->lex->optimizer_rewrite_enabled &&
+#endif  // HAVE_DUCKDB
       transform_scalar_subqueries_to_join_with_derived(thd))
     return true; /* purecov: inspected */
 
@@ -584,9 +593,13 @@ bool Query_block::prepare(THD *thd, mem_root_deque<Item *> *insert_field_list) {
 
   if (query_result() && query_result()->prepare(thd, fields, unit)) return true;
 
+#ifdef HAVE_DUCKDB
   if (thd->lex->optimizer_rewrite_enabled && has_sj_candidates() &&
       flatten_subqueries(thd))
     return true;
+#else
+  if (has_sj_candidates() && flatten_subqueries(thd)) return true;
+#endif  // HAVE_DUCKDB
 
   set_sj_candidates(nullptr);
 
@@ -602,7 +615,11 @@ bool Query_block::prepare(THD *thd, mem_root_deque<Item *> *insert_field_list) {
          parent_lex->sql_command == SQLCOM_END ||
          parent_lex->sql_command == SQLCOM_LOAD) &&
         outer_query_block()->outer_query_block() == nullptr)) &&
+#ifdef HAVE_DUCKDB
       !skip_local_transforms && thd->lex->optimizer_rewrite_enabled) {
+#else
+      !skip_local_transforms) {
+#endif  // HAVE_DUCKDB
     /*
       This code is invoked in the following cases:
       - if this is not a create view statement as transformations are
@@ -1431,13 +1448,17 @@ bool Query_block::resolve_placeholder_tables(THD *thd, bool apply_semijoin) {
     assert(!tl->is_merged() && !tl->uses_materialization());
 
     if (tl->resolve_derived(thd, apply_semijoin)) return true;
-    /*
-      Merge the derived tables that do not require materialization into
-      the current query block, if possible.
-      Merging is only done once and must not be repeated for prepared execs.
-    */
+      /*
+        Merge the derived tables that do not require materialization into
+        the current query block, if possible.
+        Merging is only done once and must not be repeated for prepared execs.
+      */
+#ifdef HAVE_DUCKDB
     if (!thd->lex->is_view_context_analysis() &&
         thd->lex->optimizer_rewrite_enabled) {
+#else
+    if (!thd->lex->is_view_context_analysis()) {
+#endif  // HAVE_DUCKDB
       if (tl->is_mergeable() && merge_derived(thd, tl))
         return true; /* purecov: inspected */
     }
@@ -1583,7 +1604,9 @@ bool Query_block::setup_conds(THD *thd) {
     if (m_where_cond->const_item() && !thd->lex->is_view_context_analysis() &&
         !m_where_cond->walk(&Item::is_non_const_over_literals,
                             enum_walk::POSTFIX, nullptr) &&
+#ifdef HAVE_DUCKDB
         thd->lex->optimizer_rewrite_enabled &&
+#endif  // HAVE_DUCKDB
         simplify_const_condition(thd, &m_where_cond))
       return true;
 
@@ -1640,7 +1663,9 @@ bool Query_block::setup_join_cond(THD *thd, mem_root_deque<Table_ref *> *tables,
       if ((*ref)->const_item() && !thd->lex->is_view_context_analysis() &&
           !(*ref)->walk(&Item::is_non_const_over_literals, enum_walk::POSTFIX,
                         nullptr) &&
+#ifdef HAVE_DUCKDB
           thd->lex->optimizer_rewrite_enabled &&
+#endif  // HAVE_DUCKDB
           simplify_const_condition(thd, ref, remove_cond))
         return true;
 

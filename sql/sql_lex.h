@@ -4980,13 +4980,9 @@ struct LEX : public Query_tables_list {
 
  public:
   bool use_duckdb_computation_engine{false};
-#endif  // HAVE_DUCKDB
-  /** When this parameter is true, we will not perform any SQL rewrite. */
-#ifdef HAVE_DUCKDB
+  // Preserve the parsed expression tree when normalizing a DuckDB query.
   bool optimizer_rewrite_enabled{false};
-#else
-  static constexpr bool optimizer_rewrite_enabled = true;
-#endif
+#endif  // HAVE_DUCKDB
 };
 
 /**

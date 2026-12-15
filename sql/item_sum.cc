@@ -4729,7 +4729,11 @@ bool Item_func_group_concat::fix_fields(THD *thd, Item **ref) {
     Item *item = args[i];
     fields.push_back(item);
     if (item->const_item() && !thd->lex->is_view_context_analysis() &&
+#ifdef HAVE_DUCKDB
         item->is_null() && thd->lex->optimizer_rewrite_enabled) {
+#else
+        item->is_null()) {
+#endif  // HAVE_DUCKDB
       // "is_null()" may cause error:
       if (thd->is_error()) return true;
       m_null_resolved = true;
