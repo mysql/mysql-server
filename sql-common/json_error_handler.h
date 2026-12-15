@@ -24,6 +24,8 @@
    along with this program; if not, write to the Free Software
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 
+#include "my_config.h"
+
 #include <cstdlib>
 #include <functional>
 
@@ -99,7 +101,9 @@ class JsonParseDefaultErrorHandler {
       : m_func_name(func_name), m_arg_idx(arg_idx) {}
 
   void operator()(const char *parse_err, size_t err_offset) const;
+#ifdef HAVE_DUCKDB
   bool m_caller_is_duckdb = false;
+#endif  // HAVE_DUCKDB
 
  private:
   const char *m_func_name;
@@ -178,7 +182,9 @@ class JsonCoercionDeprecatedDefaultHandler {
  public:
   void operator()(MYSQL_TIME_STATUS &status) const;
 };
+#ifdef HAVE_DUCKDB
 void JsonDocumentDefaultDepthHandlerDuckDB();
+#endif  // HAVE_DUCKDB
 
 #endif  // MYSQL_SERVER
 #endif  // JSON_ERROR_HANDLER_INCLUDED

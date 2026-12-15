@@ -410,8 +410,12 @@ static bool check_convertible_to_json(const Item *item, int argument_number,
 */
 static bool json_is_valid(Item **args, uint arg_idx, String *value,
                           const char *func_name, Json_dom_ptr *dom,
+#ifdef HAVE_DUCKDB
                           bool require_str_or_json, bool *valid,
                           bool caller_is_duckdb = false) {
+#else
+                          bool require_str_or_json, bool *valid) {
+#endif  // HAVE_DUCKDB
   Item *const arg_item = args[arg_idx];
 
   const enum_field_types field_type = get_normalized_field_type(arg_item);
@@ -442,9 +446,13 @@ static bool json_is_valid(Item **args, uint arg_idx, String *value,
     return !*valid;
   } else {
     String *const res = arg_item->val_str(value);
+#ifdef HAVE_DUCKDB
     if (!caller_is_duckdb) {
       if (current_thd->is_error()) return true;
     }
+#else
+    if (current_thd->is_error()) return true;
+#endif  // HAVE_DUCKDB
 
     if (arg_item->null_value) {
       *valid = true;
@@ -454,9 +462,7 @@ static bool json_is_valid(Item **args, uint arg_idx, String *value,
     bool parse_error = false;
     const bool failure = parse_json(
         *res, dom, require_str_or_json,
-        [&parse_error, arg_idx, func_name, caller_is_duckdb](
-            const char *parse_err, size_t err_offset) {
-          (void)caller_is_duckdb;
+        [=, &parse_error](const char *parse_err, size_t err_offset) {
 #ifdef HAVE_DUCKDB
           if (caller_is_duckdb) {
             throw duckdb::InvalidInputException("Invalid input in json func");
@@ -1023,8 +1029,12 @@ bool json_value(Item *arg, Json_wrapper *result, bool *has_value) {
 }
 
 bool get_json_wrapper(Item **args, uint arg_idx, String *str,
+#ifdef HAVE_DUCKDB
                       const char *func_name, Json_wrapper *wrapper,
                       bool caller_is_duckdb) {
+#else
+                      const char *func_name, Json_wrapper *wrapper) {
+#endif  // HAVE_DUCKDB
   Item *const arg = args[arg_idx];
 
   bool has_value;
@@ -1044,8 +1054,12 @@ bool get_json_wrapper(Item **args, uint arg_idx, String *str,
   Json_dom_ptr dom;  //@< we'll receive a DOM here from a successful text parse
 
   bool valid;
+#ifdef HAVE_DUCKDB
   if (json_is_valid(args, arg_idx, str, func_name, &dom, true, &valid,
                     caller_is_duckdb))
+#else
+  if (json_is_valid(args, arg_idx, str, func_name, &dom, true, &valid))
+#endif  // HAVE_DUCKDB
     return true;
 
   if (!valid) {
@@ -1610,8 +1624,12 @@ longlong Item_func_json_depth::val_int() {
   Json_wrapper wrapper;
 
   try {
+#ifdef HAVE_DUCKDB
     if (get_json_wrapper(args, 0, &m_doc_value, func_name(), &wrapper,
                          m_caller_is_duckdb))
+#else
+    if (get_json_wrapper(args, 0, &m_doc_value, func_name(), &wrapper))
+#endif  // HAVE_DUCKDB
       return error_int();
   } catch (...) {
     /* purecov: begin inspected */
@@ -3635,8 +3653,12 @@ String *Item_func_json_unquote::val_str(String *str) {
   try {
     if (args[0]->data_type() == MYSQL_TYPE_JSON) {
       Json_wrapper wr;
+#ifdef HAVE_DUCKDB
       if (get_json_wrapper(args, 0, str, func_name(), &wr,
                            m_caller_is_duckdb)) {
+#else
+      if (get_json_wrapper(args, 0, str, func_name(), &wr)) {
+#endif  // HAVE_DUCKDB
         return error_str();
       }
 
@@ -3647,6 +3669,7 @@ String *Item_func_json_unquote::val_str(String *str) {
 
       m_value.length(0);
 
+#ifdef HAVE_DUCKDB
       if (m_caller_is_duckdb) {
         if (wr.to_string(&m_value, false, func_name(),
                          JsonDocumentDefaultDepthHandlerDuckDB)) {
@@ -3654,6 +3677,9 @@ String *Item_func_json_unquote::val_str(String *str) {
         }
       } else if (wr.to_string(&m_value, false, func_name(),
                               JsonDepthErrorHandler)) {
+#else
+      if (wr.to_string(&m_value, false, func_name(), JsonDepthErrorHandler)) {
+#endif  // HAVE_DUCKDB
         return error_str();
       }
 
@@ -3709,7 +3735,9 @@ String *Item_func_json_unquote::val_str(String *str) {
 
     Json_dom_ptr dom;
     JsonParseDefaultErrorHandler parse_handler(func_name(), 0);
+#ifdef HAVE_DUCKDB
     parse_handler.m_caller_is_duckdb = m_caller_is_duckdb;
+#endif  // HAVE_DUCKDB
     if (parse_json(*utf8str, &dom, true, parse_handler,
                    JsonDepthErrorHandler)) {
       return error_str();
@@ -3738,6 +3766,7 @@ String *Item_func_json_unquote::val_str(String *str) {
   return str;
 }
 
+#ifdef HAVE_DUCKDB
 void Item_func_json_unquote::print(const THD *thd, String *str,
                                    enum_query_type query_type) const {
   if (query_type & QT_DUCKDB_REWRITE) {
@@ -3756,6 +3785,7 @@ void Item_func_json_unquote::print(const THD *thd, String *str,
   }
   Item_func::print(thd, str, query_type);
 }
+#endif  // HAVE_DUCKDB
 
 String *Item_func_json_pretty::val_str(String *str) {
   assert(fixed);
@@ -4292,15 +4322,23 @@ longlong Item_func_json_overlaps::val_int() {
     Json_wrapper *doc_b = &wr_b;
 
     // arg 0 is the document 1
+#ifdef HAVE_DUCKDB
     if (get_json_wrapper(args, 0, &m_doc_value, func_name(), doc_a,
                          m_caller_is_duckdb) ||
+#else
+    if (get_json_wrapper(args, 0, &m_doc_value, func_name(), doc_a) ||
+#endif  // HAVE_DUCKDB
         args[0]->null_value) {
       return error_int();
     }
 
     // arg 1 is the document 2
+#ifdef HAVE_DUCKDB
     if (get_json_wrapper(args, 1, &m_doc_value, func_name(), doc_b,
                          m_caller_is_duckdb) ||
+#else
+    if (get_json_wrapper(args, 1, &m_doc_value, func_name(), doc_b) ||
+#endif  // HAVE_DUCKDB
         args[1]->null_value) {
       return error_int();
     }
@@ -4436,6 +4474,7 @@ longlong Item_func_member_of::val_int() {
 
 void Item_func_member_of::print(const THD *thd, String *str,
                                 enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     str->append(STRING_WITH_LEN("member_of("));
     args[0]->print(thd, str, query_type);
@@ -4444,6 +4483,7 @@ void Item_func_member_of::print(const THD *thd, String *str,
     str->append(')');
     return;
   }
+#endif  // HAVE_DUCKDB
   args[0]->print(thd, str, query_type);
   str->append(STRING_WITH_LEN(" member of ("));
   args[1]->print(thd, str, query_type);
@@ -4942,6 +4982,7 @@ bool Item_func_json_value::fix_fields(THD *thd, Item **ref) {
 
 void Item_func_json_value::print(const THD *thd, String *str,
                                  enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     str->append(STRING_WITH_LEN("cast("));
     str->append(STRING_WITH_LEN("json_value("));
@@ -4952,21 +4993,22 @@ void Item_func_json_value::print(const THD *thd, String *str,
     str->append(STRING_WITH_LEN(" AS "));
     print_cast_type(m_cast_target, this, str);
     str->append(')');
-  } else {
-    str->append(STRING_WITH_LEN("json_value("));
-    args[0]->print(thd, str, query_type);
-    str->append(STRING_WITH_LEN(", "));
-    args[1]->print(thd, str, query_type);
-    str->append(STRING_WITH_LEN(" returning "));
-    print_cast_type(m_cast_target, this, str);
-    // ON EMPTY
-    print_on_empty_or_error(thd, str, query_type, /*on_empty=*/true, m_on_empty,
-                            args[2]);
-    // ON ERROR
-    print_on_empty_or_error(thd, str, query_type, /*on_empty=*/false,
-                            m_on_error, args[3]);
-    str->append(')');
+    return;
   }
+#endif  // HAVE_DUCKDB
+  str->append(STRING_WITH_LEN("json_value("));
+  args[0]->print(thd, str, query_type);
+  str->append(STRING_WITH_LEN(", "));
+  args[1]->print(thd, str, query_type);
+  str->append(STRING_WITH_LEN(" returning "));
+  print_cast_type(m_cast_target, this, str);
+  // ON EMPTY
+  print_on_empty_or_error(thd, str, query_type, /*on_empty=*/true, m_on_empty,
+                          args[2]);
+  // ON ERROR
+  print_on_empty_or_error(thd, str, query_type, /*on_empty=*/false, m_on_error,
+                          args[3]);
+  str->append(')');
 }
 
 /**
