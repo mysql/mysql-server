@@ -283,11 +283,7 @@ bool Sql_cmd_delete::delete_from_single_table(THD *thd) {
     std::string query(thd->query().str);
 
     if (lex->is_explain() && !lex->is_explain_analyze) {
-      myduck::duckdb_query_and_send(thd, query, true, true);
-      if (thd->is_error()) {
-        return true;
-      }
-      return false;
+      return myduck::duckdb_query_and_send(thd, query, true, true);
     } else if (lex->is_explain() && lex->is_explain_analyze) {
       /**
        In MySQL, explain analyze UPDATE/DELETE statements do not modify data or

@@ -163,10 +163,10 @@ bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
     return true;
   } else if (send_result) {
     try {
-      duckdb_send_result(thd, *res);
+      return duckdb_send_result(thd, *res);
     } catch (std::exception &ex) {
       duckdb::ErrorData error(ex);
-      if (push_error) {
+      if (push_error && !thd->is_error()) {
         my_error(ER_DUCKDB_SEND_RESULT_ERROR, MYF(0),
                  error.RawMessage().c_str());
       }
@@ -188,7 +188,7 @@ std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
   return chunk;
 }
 
-static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
+static bool duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
   assert(result.statement_type == duckdb::StatementType::EXPLAIN_STATEMENT);
 
   Query_result_send my_result;
@@ -199,8 +199,7 @@ static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
     field_list.push_back(item);
     if (my_result.send_result_set_metadata(
             thd, field_list, Protocol::SEND_NUM_ROWS | Protocol::SEND_EOF)) {
-      my_result.send_eof(thd);
-      return;
+      return true;
     }
   }
 
@@ -220,8 +219,7 @@ static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
   }
   if (plan_str.empty()) {
     my_error(ER_INTERNAL_ERROR, MYF(0), "Failed to get query plan from duckdb");
-    my_result.send_eof(thd);
-    return;
+    return true;
   }
 
   {
@@ -235,20 +233,18 @@ static void duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
     }
 
     if (my_result.send_data(thd, field_list)) {
-      my_result.send_eof(thd);
-      return;
+      return true;
     }
   }
 
-  my_result.send_eof(thd);
+  return my_result.send_eof(thd);
 }
 
 // TODO: extract Result_convertor for converting from QueryResult to item_list
-void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
+bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
   if (result.statement_type == duckdb::StatementType::EXPLAIN_STATEMENT) {
     thd->status_var.com_duckdb_explain++;
-    duckdb_send_explain_result(thd, result);
-    return;
+    return duckdb_send_explain_result(thd, result);
   }
 
   DEBUG_SYNC(thd, "wait_duckdb_send_result");
@@ -279,13 +275,14 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
                         item->collation.collation});
   }
 
-  thd->send_result_metadata(visible_field_list,
-                            Protocol::SEND_NUM_ROWS | Protocol::SEND_EOF);
+  if (thd->send_result_metadata(visible_field_list,
+                                Protocol::SEND_NUM_ROWS | Protocol::SEND_EOF))
+    return true;
 
   std::unique_ptr<duckdb::DataChunk> data_chunk = fetch_duckdb_chunk(result);
   if (result.statement_type == duckdb::StatementType::INSERT_STATEMENT) {
     my_eof(thd);
-    return;
+    return false;
   }
 
   /* DuckDB returns results without going through `Query_result`, therefore it
@@ -298,15 +295,15 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
   if ((!data_chunk || data_chunk->size() == 0) && thd->stmt_arena &&
       thd->stmt_arena->is_duckdb_cursor_disabled &&
       thd->variables.duckdb_psmt_cursor_send_extra_eof) {
-    thd->get_protocol()->send_eof(thd->server_status, 0);
+    if (thd->get_protocol()->send_eof(thd->server_status, 0)) return true;
     my_eof(thd);
-    return;
+    return false;
   }
 
   while (true) {
     if (!data_chunk || data_chunk->size() == 0) {
       my_eof(thd);
-      return;
+      return false;
     }
     assert(data_chunk->ColumnCount() == result.types.size());
 
@@ -331,8 +328,9 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
         std::string col_name = result.ColumnName(col);
         result_template &mysql_type = mysql_data_types[mysql_col];
         auto value = data_chunk->GetValue(col, row_index);
+        bool store_error = false;
         if (value.IsNull()) {
-          protocol->store_null();
+          store_error = protocol->store_null();
         } else {
           switch (mysql_type.type) {
             case MYSQL_TYPE_TINY_BLOB:
@@ -355,9 +353,11 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
                       myduck::get_utf8mb4_charset_for_latin1(mysql_type.cs);
                   /* Here we donot do the conversion, but use utf8mb4 as input.
                   protocol will convert to character_set_result if need. */
-                  protocol->store_string(varchar, varchar_len, utf8mb4_cs);
+                  store_error =
+                      protocol->store_string(varchar, varchar_len, utf8mb4_cs);
                 } else {
-                  protocol->store_string(varchar, varchar_len, mysql_type.cs);
+                  store_error = protocol->store_string(varchar, varchar_len,
+                                                       mysql_type.cs);
                 }
               } else {
                 auto str = value.GetValueUnsafe<duckdb::string>();
@@ -369,7 +369,8 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
                   varchar = str.c_str() + 1;
                   varchar_len -= 1;
                 }
-                protocol->store_string(varchar, varchar_len, &my_charset_bin);
+                store_error = protocol->store_string(varchar, varchar_len,
+                                                     &my_charset_bin);
               }
               break;
             }
@@ -384,24 +385,25 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               auto str = value.GetValue<duckdb::string>();
               auto varchar = str.c_str();
               auto varchar_len = str.size();
-              protocol->store_string(varchar, varchar_len, system_charset_info);
+              store_error = protocol->store_string(varchar, varchar_len,
+                                                   system_charset_info);
               break;
             }
             case MYSQL_TYPE_TINY: {
               int64_t v = value.GetValue<int64_t>();
-              protocol->store_tiny(v);
+              store_error = protocol->store_tiny(v);
               break;
             }
             case MYSQL_TYPE_YEAR:
             case MYSQL_TYPE_SHORT: {
               int64_t v = value.GetValue<int64_t>();
-              protocol->store_short(v);
+              store_error = protocol->store_short(v);
               break;
             }
             case MYSQL_TYPE_INT24:
             case MYSQL_TYPE_LONG: {
               int64_t v = value.GetValue<int64_t>();
-              protocol->store_long(v);
+              store_error = protocol->store_long(v);
               break;
             }
             case MYSQL_TYPE_LONGLONG: {
@@ -411,7 +413,7 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               } else {
                 v = value.GetValue<int64_t>();
               }
-              protocol->store_longlong(v, mysql_type.is_unsigned);
+              store_error = protocol->store_longlong(v, mysql_type.is_unsigned);
               break;
             }
             case MYSQL_TYPE_DATE: {
@@ -419,17 +421,17 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               duckdb::date_t v =
                   value.GetValue<duckdb::date_t>() + days_at_timestart;
               get_date_from_daynr(v.days, &tm.year, &tm.month, &tm.day);
-              protocol->store_date(Date_val(tm.year, tm.month, tm.day));
+              store_error = protocol->store_date(Date_val(tm.year, tm.month, tm.day));
               break;
             }
             case MYSQL_TYPE_FLOAT: {
               float v = value.GetValue<float>();
-              protocol->store_float(v, mysql_type.decimals, 0);
+              store_error = protocol->store_float(v, mysql_type.decimals, 0);
               break;
             }
             case MYSQL_TYPE_DOUBLE: {
               double v = value.GetValue<double>();
-              protocol->store_double(v, mysql_type.decimals, 0);
+              store_error = protocol->store_double(v, mysql_type.decimals, 0);
               break;
             }
             case MYSQL_TYPE_DATETIME: {
@@ -454,7 +456,8 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
                 my_micro_time_to_timeval(v, &tm);
                 time_zone->gmt_sec_to_TIME(&ltime, tm);
               }
-              protocol->store_datetime(ltime, mysql_type.decimals);
+              store_error =
+                  protocol->store_datetime(ltime, mysql_type.decimals);
               break;
             }
             case MYSQL_TYPE_TIMESTAMP: {
@@ -463,7 +466,8 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               my_timeval tm;
               my_micro_time_to_timeval(v, &tm);
               thd->time_zone()->gmt_sec_to_TIME(&ltime, tm);
-              protocol->store_datetime(ltime, mysql_type.decimals);
+              store_error =
+                  protocol->store_datetime(ltime, mysql_type.decimals);
               break;
             }
             case MYSQL_TYPE_TIME: {
@@ -489,7 +493,8 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               ltime.neg = negative;
               ltime.time_zone_displacement = 0;
               ltime.time_type = MYSQL_TIMESTAMP_TIME;
-              protocol->store_time(Time_val(ltime), mysql_type.decimals);
+              store_error =
+                  protocol->store_time(Time_val(ltime), mysql_type.decimals);
               break;
             }
             default:
@@ -498,10 +503,19 @@ void duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               break;
           }
         }
+        if (store_error || thd->is_error()) {
+          protocol->abort_row();
+          return true;
+        }
         col++;
         mysql_col++;
       }
-      protocol->end_row();
+      DBUG_EXECUTE_IF("duckdb_fail_send_row", {
+        protocol->abort_row();
+        my_error(ER_NET_ERROR_ON_WRITE, MYF(0));
+        return true;
+      });
+      if (protocol->end_row()) return true;
     }
 
     DBUG_EXECUTE_IF("simulate_interrupt_duckdb_chunk", { sleep(1); });

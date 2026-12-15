@@ -1178,14 +1178,12 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
                           QT_IGNORE_QB_NAME | QT_HIDE_ROLLUP_FUNCTIONS |
                           QT_NO_DEFAULT_DB | QT_DUCKDB_REWRITE));
       std::string query(str.ptr(), str.length());
-      myduck::duckdb_query_and_send(thd, query, true, true);
+      return myduck::duckdb_query_and_send(thd, query, true, true);
     } else {
       std::string query(thd->query().str);
-      myduck::duckdb_query_and_send(thd, query, true, true);
+      return myduck::duckdb_query_and_send(thd, query, true, true);
     }
 
-    if (thd->is_error()) return true;
-    return false;
   } else if (lex->sql_command == SQLCOM_INSERT_SELECT) {
     bool insert_duckdb_table = false;
     bool exist_duckdb_table = false;
@@ -1214,11 +1212,7 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
         std::string query(thd->query().str);
 
         if (lex->is_explain() && !lex->is_explain_analyze) {
-          myduck::duckdb_query_and_send(thd, query, true, true);
-          if (thd->is_error()) {
-            return true;
-          }
-          return false;
+          return myduck::duckdb_query_and_send(thd, query, true, true);
         } else if (lex->is_explain() && lex->is_explain_analyze) {
           /**
            In MySQL, explain analyze UPDATE/DELETE statements do not modify data
@@ -1309,11 +1303,7 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
       std::string query(thd->query().str);
 
       if (lex->is_explain() && !lex->is_explain_analyze) {
-        myduck::duckdb_query_and_send(thd, query, true, true);
-        if (thd->is_error()) {
-          return true;
-        }
-        return false;
+        return myduck::duckdb_query_and_send(thd, query, true, true);
       } else if (lex->is_explain() && lex->is_explain_analyze) {
         /**
          In MySQL, explain analyze UPDATE/DELETE statements do not modify data
@@ -1385,11 +1375,7 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
       std::string query(thd->query().str);
 
       if (lex->is_explain() && !lex->is_explain_analyze) {
-        myduck::duckdb_query_and_send(thd, query, true, true);
-        if (thd->is_error()) {
-          return true;
-        }
-        return false;
+        return myduck::duckdb_query_and_send(thd, query, true, true);
       } else if (lex->is_explain() && lex->is_explain_analyze) {
         /**
          In MySQL, explain analyze UPDATE/DELETE statements do not modify data

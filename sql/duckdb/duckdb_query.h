@@ -72,7 +72,7 @@ bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
 std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
     duckdb::QueryResult &result);
 
-void duckdb_send_result(THD *thd, duckdb::QueryResult &result);
+bool duckdb_send_result(THD *thd, duckdb::QueryResult &result);
 
 std::string BytesToHumanReadableString(uint64_t bytes,
                                        uint64_t multiplier = 1024);
