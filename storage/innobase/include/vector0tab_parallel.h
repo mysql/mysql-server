@@ -226,9 +226,12 @@ class Vector_tab_parallel_reader::SubTableCtx : public Parallel_reader::Ctx {
 
     ut_ad(part >= 0);
     const int result = m_next_partition_id - part;
-    // This boundary check runs once for each traversed record, BEFORE MVCC.
-    // Do not count the first record of the next list or page sentinels. Each
-    // context has one worker, so no shared atomic update is needed per row.
+    // Count work here because even postings rejected by MVCC cost a visit.
+    // This check sees each user record before MVCC, and result > 0 excludes
+    // the first record beyond this list. Each context has a single worker.
+    // The scan uses the total at group boundaries to decide whether to expand.
+    // Keep the increment in this AUX override: moving it to common base, made
+    // SELECT COUNT(*) measurably slower on warm-buffer and narrow rows.
     if (result > 0 && m_examined != std::numeric_limits<uint64_t>::max())
       ++m_examined;
     return result;
