@@ -80,6 +80,20 @@ jobs:
       - name: Build
         working-directory: source
         run: ../trusted/scripts/ci/build.sh debug -DWITH_DUCKDB_STORAGE_ENGINE=${{ matrix.duckdb }}
+      - name: Check native server isolation
+        if: matrix.duckdb == 'OFF'
+        working-directory: source
+        shell: bash
+        run: |
+          # Registration tests alone miss unused adapter functions and globals.
+          nm -C --defined-only build/runtime_output_directory/mysqld |
+            awk 'tolower($0) ~ /duckdb|myduck::|thd::multi_trx_in_batch/ {
+              print "::error::DuckDB symbol in native mysqld: " $0
+              found = 1
+            } END {
+              if (!NR) print "::error::No symbols found in native mysqld"
+              exit (found || !NR)
+            }'
       - name: Show ccache stats
         if: always()
         working-directory: source

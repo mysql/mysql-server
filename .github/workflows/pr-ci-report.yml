@@ -49,8 +49,10 @@ jobs:
                 path: '.github/workflows/pr-build.yml',
                 primarySteps: [
                   { job: 'Debug build (gcc)', step: 'Build' },
+                  { job: 'Debug build (gcc)', step: 'Check native server isolation' },
                   { job: 'Debug build (gcc, DuckDB ON)', step: 'Build' },
                   { job: 'Debug build (clang)', step: 'Build' },
+                  { job: 'Debug build (clang)', step: 'Check native server isolation' },
                   { job: 'Debug build (clang, DuckDB ON)', step: 'Build' },
                 ],
               }],
