@@ -78,15 +78,7 @@ class DuckdbThdContext {
     return m_con->HasActiveTransaction();
   }
 
-  bool duckdb_trans_begin() {
-    assert(m_con && !m_con->HasActiveTransaction());
-
-    auto result = duckdb_query(*m_con, "BEGIN");
-    if (result->HasError()) {
-      return true;
-    }
-    return false;
-  }
+  bool duckdb_trans_begin();
 
   void reset_batch();
 

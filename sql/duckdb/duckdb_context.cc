@@ -561,6 +561,16 @@ int DuckdbThdContext::commit_partial_batch() {
   return ret;
 }
 
+bool DuckdbThdContext::duckdb_trans_begin() {
+  assert(m_con && !m_con->HasActiveTransaction());
+  const char *sql = DBUG_EVALUATE_IF(
+      "duckdb_fail_begin", "SELECT error('injected BEGIN failure')", "BEGIN");
+  auto result = duckdb_query(*m_con, sql);
+  if (!result->HasError()) return false;
+  my_error(ER_DUCKDB_QUERY_ERROR, MYF(0), result->GetError().c_str());
+  return true;
+}
+
 bool DuckdbThdContext::duckdb_trans_commit(std::string &error_msg) {
   assert(m_con);
 

@@ -99,38 +99,40 @@ bool Binlog_ext::duckdb_commit(THD *thd) {
   */
 
   auto duckdb_ctx = thd->get_duckdb_context();
-  if (!duckdb_ctx->has_transaction() && duckdb_ctx->duckdb_trans_begin())
-    assert(1);
-  if (thd->get_transaction()->is_active(Transaction_ctx::SESSION)) {
-    trans_register_ha(thd, true, myduck_hton, nullptr);
-  } else if (thd->get_transaction()->is_active(Transaction_ctx::STMT)) {
-    /*
-      If a SQL does nothing(e.g ALTER TABLE t1), it even doesn't open the
-      table. It will be the status that both transaction and stmt is not
-      active. In this case, ha_commit_trans will not be called.
-      tc_log->commit is called directly. It should not be registered
-      in this case.
-    */
-    trans_register_ha(thd, false, myduck_hton, nullptr);
-  }
-
-  std::ostringstream stmt;
-  stmt << "INSERT INTO mysql.duckdb_binlog_position VALUES('" << m_log_name
-       << "', " << mysql_bin_log.m_binlog_file->get_real_file_size() << ")";
-
-  auto query_res = myduck::duckdb_query(thd, stmt.str(), false);
-
-  // For the case SQL does nothing, commit DuckDB Engine here.
-  if (!query_res->HasError() &&
-      !thd->get_transaction()->is_active(Transaction_ctx::SESSION) &&
-      !thd->get_transaction()->is_active(Transaction_ctx::STMT)) {
-    query_res = myduck::duckdb_query(thd, "COMMIT", false);
-    DBUG_EXECUTE_IF("crash_after_duckdb_commit", DBUG_SUICIDE(););
-  }
-
-  if (query_res->HasError()) {
+  if (!duckdb_ctx->has_transaction() && duckdb_ctx->duckdb_trans_begin()) {
     thd->commit_error = THD::CE_COMMIT_ERROR;
-    my_error(ER_DUCKDB_COMMIT_ERROR, MYF(0), query_res->GetError().c_str());
+  } else {
+    if (thd->get_transaction()->is_active(Transaction_ctx::SESSION)) {
+      trans_register_ha(thd, true, myduck_hton, nullptr);
+    } else if (thd->get_transaction()->is_active(Transaction_ctx::STMT)) {
+      /*
+        If a SQL does nothing(e.g ALTER TABLE t1), it even doesn't open the
+        table. It will be the status that both transaction and stmt is not
+        active. In this case, ha_commit_trans will not be called.
+        tc_log->commit is called directly. It should not be registered
+        in this case.
+      */
+      trans_register_ha(thd, false, myduck_hton, nullptr);
+    }
+
+    std::ostringstream stmt;
+    stmt << "INSERT INTO mysql.duckdb_binlog_position VALUES('" << m_log_name
+         << "', " << mysql_bin_log.m_binlog_file->get_real_file_size() << ")";
+
+    auto query_res = myduck::duckdb_query(thd, stmt.str(), false);
+
+    // For the case SQL does nothing, commit DuckDB Engine here.
+    if (!query_res->HasError() &&
+        !thd->get_transaction()->is_active(Transaction_ctx::SESSION) &&
+        !thd->get_transaction()->is_active(Transaction_ctx::STMT)) {
+      query_res = myduck::duckdb_query(thd, "COMMIT", false);
+      DBUG_EXECUTE_IF("crash_after_duckdb_commit", DBUG_SUICIDE(););
+    }
+
+    if (query_res->HasError()) {
+      thd->commit_error = THD::CE_COMMIT_ERROR;
+      my_error(ER_DUCKDB_COMMIT_ERROR, MYF(0), query_res->GetError().c_str());
+    }
   }
 
   if (thd->commit_error == THD::CE_NONE) {

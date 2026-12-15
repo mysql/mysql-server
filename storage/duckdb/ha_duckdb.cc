@@ -190,6 +190,15 @@ static int duckdb_register_trx(THD *thd) {
     return HA_DUCKDB_REGISTER_TRX_ERROR;
   }
 
+  /*
+    It should start an explicit transaction even MySQL is in AUTOCOMMIT mode.
+    whether a duckdb transaction should commit or rollback is controlled by
+    MySQL. DuckDB should not commit a transaction implicitly.
+  */
+  auto *context = thd->get_duckdb_context();
+  if (!context->has_transaction() && context->duckdb_trans_begin())
+    return HA_DUCKDB_REGISTER_TRX_ERROR;
+
   /* When log_bin=on but log_replica_updates=off, we need to set_no_2pc
      explicitly */
   bool need_set_no_2pc =
@@ -206,13 +215,6 @@ static int duckdb_register_trx(THD *thd) {
     }
   }
 
-  /*
-    It should start an explicit transaction even MySQL is in AUTOCOMMIT mode.
-    whether a duckdb transaction should commit or rollback is controlled by
-    MySQL. DuckDB should not commit a transaction implicitly.
-  */
-  if (!thd->get_duckdb_context()->has_transaction())
-    thd->get_duckdb_context()->duckdb_trans_begin();
   return 0;
 }
 
@@ -231,7 +233,7 @@ static void duckdb_drop_database(handlerton *, const char *path) {
   std::string query = "DROP SCHEMA IF EXISTS ";
   query.append(myduck::quote_duckdb_ident(db));
 
-  duckdb_register_trx(thd);
+  if (duckdb_register_trx(thd)) return;
   [[maybe_unused]] auto query_result = myduck::duckdb_query(thd, query, false);
   assert(!query_result->HasError());
 }
@@ -248,7 +250,7 @@ static void duckdb_create_database(handlerton *, char *db) {
   std::string query = "CREATE SCHEMA IF NOT EXISTS ";
   query.append(myduck::quote_duckdb_ident(db));
 
-  duckdb_register_trx(thd);
+  if (duckdb_register_trx(thd)) return;
   [[maybe_unused]] auto query_result = myduck::duckdb_query(thd, query, false);
   assert(!query_result->HasError());
 }
