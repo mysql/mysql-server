@@ -1447,6 +1447,13 @@ IF(MSVC)
 ENDIF()
 
 SET_TARGET_PROPERTIES(mysqld PROPERTIES ENABLE_EXPORTS TRUE)
+IF(HAVE_DUCKDB)
+  # MySQL plugins use server symbols. The embedded DuckDB archive is private.
+  SET(duckdb_exports "${CMAKE_SOURCE_DIR}/storage/duckdb/duckdb.exports")
+  TARGET_LINK_OPTIONS(mysqld PRIVATE "LINKER:--exclude-libs,libduckdb_bundle.a"
+    "LINKER:--version-script,${duckdb_exports}")
+  SET_PROPERTY(TARGET mysqld APPEND PROPERTY LINK_DEPENDS "${duckdb_exports}")
+ENDIF()
 TARGET_LINK_LIBRARIES(mysqld
   sql_main sql_gis binlog rpl rpl_source rpl_replica sql_dd mysys
   minchassis mysql_binlog_event ext::icu)
