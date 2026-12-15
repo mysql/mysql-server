@@ -32,12 +32,14 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "my_server_version.h"
 #include "my_time.h"
 #include "mysql/components/services/log_builtins.h"
 #include "mysql/strings/m_ctype.h"
@@ -49,6 +51,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "sql/duckdb/duckdb_manager.h"
 #include "sql/duckdb/duckdb_table.h"
 #include "sql/item.h"
+#include "sql/log_event.h"  // net_field_length_checked
 #include "sql/opt_explain.h"
 #include "sql/protocol.h"
 #include "sql/sql_class.h"  // THD
@@ -415,6 +418,36 @@ static bool duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {
   return my_result.send_eof(thd);
 }
 
+// Bug#112090. Older Connector/J versions wait for a second terminator
+// when a requested cursor falls back to an empty binary result set.
+// Other clients would read that packet as part of their next response.
+static bool needs_extra_cursor_eof(const THD *thd) {
+  const auto &attrs = thd->m_connection_attributes;
+  const auto *pos = reinterpret_cast<const uchar *>(attrs.data());
+  size_t remaining = attrs.size();
+  auto read_string = [&](std::string_view *out) {
+    size_t length;
+    if (net_field_length_checked(&pos, &remaining, &length) ||
+        length > remaining)
+      return false;
+    *out = std::string_view(reinterpret_cast<const char *>(pos), length);
+    pos += length;
+    remaining -= length;
+    return true;
+  };
+
+  std::string_view name, version;
+  while (remaining != 0) {
+    std::string_view key, value;
+    if (!read_string(&key) || !read_string(&value)) return false;
+    if (key == "_client_name") name = value;
+    if (key == "_client_version") version = value;
+  }
+  if (name != "MySQL Connector/J" || version.empty()) return false;
+  const uint id = My_server_version::version_string_to_id(std::string(version));
+  return id != 0 && id < My_server_version::encode_version(9, 5, 0);
+}
+
 // TODO: extract Result_convertor for converting from QueryResult to item_list
 bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
   if (result.statement_type == duckdb::StatementType::EXPLAIN_STATEMENT) {
@@ -466,16 +499,11 @@ bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
     return false;
   }
 
-  /* DuckDB returns results without going through `Query_result`, therefore it
-  does not support server-side cursors. In `mysqld_stmt_execute`, server-side
-  cursors are disabled for DuckDB, meaning `SERVER_STATUS_CURSOR_EXIST` returns
-  false. JDBC has a Bug#112090, when handles this situation, jdbc client will be
-  blocked forever. This bug is fixed by jdbc version 9.5.0 in commit#1e484a2.
-  Therefore, for empty query results without rows, we send an additional EOF
-  packet. */
   if ((!data_chunk || data_chunk->size() == 0) && thd->stmt_arena &&
       thd->stmt_arena->is_duckdb_cursor_disabled &&
-      thd->variables.duckdb_psmt_cursor_send_extra_eof) {
+      thd->variables.duckdb_psmt_cursor_send_extra_eof &&
+      thd->get_protocol()->has_client_capability(CLIENT_DEPRECATE_EOF) &&
+      needs_extra_cursor_eof(thd)) {
     if (thd->get_protocol()->send_eof(thd->server_status, 0)) return true;
     my_eof(thd);
     return false;

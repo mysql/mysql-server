@@ -24359,9 +24359,11 @@ static void test_duckdb_pstmt_cursor() {
   const char *query = "select id from t_duckdb";
   stmt = open_cursor(query);
   rc = mysql_stmt_execute(stmt);
+  check_execute(stmt, rc);
+  mysql_stmt_close(stmt);
 
   rc = mysql_query(mysql, "drop table t_duckdb");
-  mysql_stmt_close(stmt);
+  myquery(rc);
 }
 #endif  // HAVE_DUCKDB
 

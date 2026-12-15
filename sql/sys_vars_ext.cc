@@ -334,10 +334,8 @@ static Sys_var_ulonglong Sys_duckdb_max_threads_per_query_rpl(
 
 static Sys_var_bool Sys_duckdb_psmt_cursor_send_extra_eof(
     "duckdb_psmt_cursor_send_extra_eof",
-    "Send extra EOF packet to client when"
-    "execute prepared statement with cursor request and return empty result "
-    "set."
-    "Needs to be ON when using JDBC and version less than 9.5.0.",
+    "Send an extra EOF for empty DuckDB cursor results when connection "
+    "attributes identify a MySQL Connector/J version older than 9.5.0.",
     SESSION_VAR(duckdb_psmt_cursor_send_extra_eof), CMD_LINE(OPT_ARG),
     DEFAULT(true), NO_MUTEX_GUARD, NOT_IN_BINLOG, ON_CHECK(0), ON_UPDATE(0));
 
