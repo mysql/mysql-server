@@ -38,6 +38,7 @@ class Connection;
 }  // namespace duckdb
 
 class THD;
+struct TABLE;
 struct CHARSET_INFO;
 
 //===--------------------------------------------------------------------===//
@@ -66,6 +67,9 @@ std::unique_ptr<duckdb::MaterializedQueryResult> duckdb_query(
 
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
                            bool push_error);
+
+/** Verify MySQL write requirements before direct execution in DuckDB. */
+bool check_duckdb_write(THD *thd, const TABLE *table);
 
 /** Execute a single write and validate its affected-row count before logging.
  */

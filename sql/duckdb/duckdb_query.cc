@@ -46,12 +46,14 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "sql/duckdb/duckdb_context.h"
 #include "sql/duckdb/duckdb_log.h"
 #include "sql/duckdb/duckdb_manager.h"
+#include "sql/duckdb/duckdb_table.h"
 #include "sql/item.h"
 #include "sql/opt_explain.h"
 #include "sql/protocol.h"
 #include "sql/sql_class.h"  // THD
 #include "sql/sql_lex.h"    // lex
 #include "sql/sql_time.h"
+#include "sql/table_trigger_dispatcher.h"
 #include "sql/tztime.h"
 
 //===--------------------------------------------------------------------===//
@@ -284,6 +286,35 @@ std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
   });
   if (result.HasError()) result.ThrowError();
   return chunk;
+}
+
+bool check_duckdb_write(THD *thd, const TABLE *table) {
+  if (!is_duckdb_table(table)) return false;
+
+  const LEX *lex = thd->lex;
+  const bool insert = lex->sql_command == SQLCOM_INSERT_SELECT;
+  assert(insert || lex->sql_command == SQLCOM_UPDATE ||
+         lex->sql_command == SQLCOM_DELETE);
+  // Direct execution has no MySQL access plan from which to verify a key.
+  if (!insert && (thd->variables.option_bits & OPTION_SAFE_UPDATES) &&
+      !lex->query_block->has_limit()) {
+    my_error(ER_UPDATE_WITHOUT_KEY_IN_SAFE_MODE, MYF(0),
+             "MySQL cannot verify key access for a DuckDB update or delete.");
+    return true;
+  }
+
+  // DuckDB executes the whole statement without MySQL's per-row callbacks.
+  if (!table->triggers) return false;
+  const auto event = insert                              ? TRG_EVENT_INSERT
+                     : lex->sql_command == SQLCOM_UPDATE ? TRG_EVENT_UPDATE
+                                                         : TRG_EVENT_DELETE;
+  if (table->triggers->has_triggers(event, TRG_ACTION_BEFORE) ||
+      table->triggers->has_triggers(event, TRG_ACTION_AFTER)) {
+    my_error(ER_CHECK_NOT_IMPLEMENTED, MYF(0),
+             "row triggers on pushed-down DuckDB writes");
+    return true;
+  }
+  return false;
 }
 
 bool execute_duckdb_dml(THD *thd, const std::string &query,

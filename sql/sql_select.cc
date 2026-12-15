@@ -847,19 +847,12 @@ bool Sql_cmd_dml::execute(THD *thd) {
   }
 
 #ifdef HAVE_DUCKDB
-  // Direct DuckDB DML has no MySQL access plan from which to verify a key.
-  if ((thd->variables.option_bits & OPTION_SAFE_UPDATES) &&
-      !lex->is_explain() &&
-      (lex->sql_command == SQLCOM_UPDATE ||
-       lex->sql_command == SQLCOM_DELETE) &&
-      !lex->query_block->has_limit()) {
+  if (!lex->is_explain() && (lex->sql_command == SQLCOM_UPDATE ||
+                             lex->sql_command == SQLCOM_DELETE)) {
     const auto *target = lex->query_block->get_table_list();
     if (target->is_updatable() && !target->is_multiple_tables() &&
-        myduck::is_duckdb_table(target->updatable_base_table()->table)) {
-      my_error(ER_UPDATE_WITHOUT_KEY_IN_SAFE_MODE, MYF(0),
-               "MySQL cannot verify key access for a DuckDB update or delete.");
+        myduck::check_duckdb_write(thd, target->updatable_base_table()->table))
       goto err;
-    }
   }
 #endif
 
@@ -1254,6 +1247,8 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
                    "statement");
           return true;
         }
+        if (myduck::check_duckdb_write(thd, lex->insert_table_leaf->table))
+          return true;
         thd->status_var.com_duckdb_insert_select++;
         ha_rows affected_rows;
         if (myduck::execute_duckdb_dml(thd, query, &affected_rows,

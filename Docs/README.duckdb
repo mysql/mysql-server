@@ -95,6 +95,8 @@ With sql_safe_updates enabled, MySQL rejects direct DuckDB UPDATE and DELETE
 without a LIMIT because there is no MySQL access plan to verify key use.
 A LIMIT remains subject to the backend's supported DML syntax.
 
-Direct writes and the INSERT ... SELECT
+Direct UPDATE, DELETE and DuckDB-to-DuckDB INSERT ... SELECT reject a
+matching row trigger with ER_CHECK_NOT_IMPLEMENTED. MySQL still invokes
+triggers for row-by-row INSERT. Direct writes and the INSERT ... SELECT
 path for ALTER TABLE validate the affected-row count and check for a final
 fetch error before reporting success.

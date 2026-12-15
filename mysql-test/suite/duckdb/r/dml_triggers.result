@@ -1,0 +1,30 @@
+CREATE TABLE t (id INT PRIMARY KEY, v INT) ENGINE=DuckDB;
+CREATE TABLE src LIKE t;
+INSERT INTO src VALUES (2,10);
+CREATE TRIGGER bump BEFORE INSERT ON t FOR EACH ROW SET NEW.v=NEW.v+1;
+INSERT INTO t VALUES (1,10);
+SELECT * FROM t;
+id	v
+1	11
+INSERT INTO t SELECT * FROM src;
+ERROR 42000: The storage engine for the table doesn't support row triggers on pushed-down DuckDB writes
+UPDATE t SET v=v+1 WHERE id=1;
+CREATE TRIGGER remember_update AFTER UPDATE ON t FOR EACH ROW SET @seen=NEW.id;
+CREATE TRIGGER remember_delete BEFORE DELETE ON t FOR EACH ROW SET @seen=OLD.id;
+SET @seen=0;
+UPDATE t SET v=20 WHERE id=1;
+ERROR 42000: The storage engine for the table doesn't support row triggers on pushed-down DuckDB writes
+DELETE FROM t WHERE id=1;
+ERROR 42000: The storage engine for the table doesn't support row triggers on pushed-down DuckDB writes
+SELECT @seen;
+@seen
+0
+SELECT * FROM t ORDER BY id;
+id	v
+1	12
+DROP TRIGGER remember_delete;
+DELETE FROM t WHERE id=1;
+SELECT COUNT(*) FROM t;
+COUNT(*)
+0
+DROP TABLE t,src;
