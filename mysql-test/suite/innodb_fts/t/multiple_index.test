@@ -168,4 +168,14 @@ MATCH(t2.a) AGAINST ('"proximity search"@3' IN BOOLEAN MODE));
 SELECT * FROM t1 WHERE t1.id > (SELECT MIN(t2.id) FROM t1 AS t2 WHERE
 MATCH(t2.b) AGAINST ('"proximity innodb"@3' IN BOOLEAN MODE));
 
+# Dropping both FULLTEXT indexes in one ALTER must remove both sets of
+# index-specific auxiliary tables (Bug #119661).
+SELECT COUNT(*) AS fts_index_tables FROM INFORMATION_SCHEMA.INNODB_TABLES
+WHERE NAME LIKE 'test/fts\_%\_index\_%';
+
+ALTER TABLE t1 DROP INDEX idx_1, DROP INDEX idx_2, ALGORITHM=INPLACE;
+
+SELECT COUNT(*) AS fts_index_tables FROM INFORMATION_SCHEMA.INNODB_TABLES
+WHERE NAME LIKE 'test/fts\_%\_index\_%';
+
 DROP TABLE t1;
