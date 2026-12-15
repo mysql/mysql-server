@@ -62,7 +62,19 @@ CREATE TABLE dt.t_x(id int primary key, v varchar(32));
 SHOW CREATE TABLE db.t;
 
 STOP REPLICA;
+
+# A multibyte identifier may use up to 64 characters in each component.
+--disable_query_log
+--let $identifier= `SELECT REPEAT(CONVERT(0xe7958c USING utf8mb4), 64)`
+--eval CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','$identifier.$identifier')) FOR CHANNEL 'channel_3'
+--enable_query_log
+SELECT CHAR_LENGTH(SUBSTRING_INDEX(filter_rule, ',', -1)) AS destination_characters,
+       OCTET_LENGTH(SUBSTRING_INDEX(filter_rule, ',', -1)) AS destination_bytes
+  FROM performance_schema.replication_applier_filters
+  WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
 CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.first')) FOR CHANNEL 'channel_3';
+--error ER_INVALID_RPL_WILD_TABLE_FILTER_PATTERN
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','missing_table')) FOR CHANNEL 'channel_3';
 SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
  WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
 CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.second')) FOR CHANNEL 'channel_3';

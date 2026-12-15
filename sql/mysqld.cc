@@ -13088,7 +13088,12 @@ bool mysqld_get_one_option(int optid,
       if (is_rpl_global_filter_setting(argument)) {
         if (parse_replicate_rewrite_kv(&key, &val, argument)) return true;
 
-        rpl_global_filter.add_wild_table_rewrite(key, val);
+        if (rpl_global_filter.add_wild_table_rewrite(key, val)) {
+          LogErr(ERROR_LEVEL, ER_LOG_PRINTF_MSG,
+                 "Invalid replicate-rewrite-wild-table rule; expected a "
+                 "database.table destination.");
+          return true;
+        }
 
         rpl_global_filter.rewrite_wild_table_statistics.set_all(
             CONFIGURED_BY_STARTUP_OPTIONS);
@@ -13096,7 +13101,12 @@ bool mysqld_get_one_option(int optid,
         parse_filter_arg(&channel_name, &filter_val, argument);
         rpl_filter = rpl_channel_filters.get_channel_filter(channel_name);
         if (parse_replicate_rewrite_kv(&key, &val, filter_val)) return true;
-        rpl_filter->add_wild_table_rewrite(key, val);
+        if (rpl_filter->add_wild_table_rewrite(key, val)) {
+          LogErr(ERROR_LEVEL, ER_LOG_PRINTF_MSG,
+                 "Invalid replicate-rewrite-wild-table rule; expected a "
+                 "database.table destination.");
+          return true;
+        }
         rpl_filter->rewrite_wild_table_statistics.set_all(
             CONFIGURED_BY_STARTUP_OPTIONS_FOR_CHANNEL);
       }

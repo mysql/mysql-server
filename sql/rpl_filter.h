@@ -24,6 +24,7 @@
 #ifndef RPL_FILTER_H
 #define RPL_FILTER_H
 
+#include <string_view>
 #include "my_config.h"
 
 #include <stddef.h>
@@ -290,6 +291,8 @@ class Rpl_filter {
 
   int add_db_rewrite(const char *from_db, const char *to_db);
 
+  // Return the separator of a valid db.table destination, or string_view::npos.
+  static size_t rewrite_target_separator(std::string_view target);
   int add_wild_table_rewrite(const char *from_tbl, const char *to_tbl);
   char *get_rewrite_table(const char *db, const char *tbl, size_t *new_len);
   void get_rewrite_table(String *str);

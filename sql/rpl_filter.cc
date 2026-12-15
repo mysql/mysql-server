@@ -629,8 +629,20 @@ int Rpl_filter::add_db_rewrite(const char *from_db, const char *to_db) {
   return ret;
 }
 
+size_t Rpl_filter::rewrite_target_separator(std::string_view target) {
+  const size_t dot = target.find('.');
+  if (dot == std::string_view::npos ||
+      target.find('\0') != std::string_view::npos ||
+      check_table_name(target.data(), dot) != Ident_name_check::OK ||
+      check_table_name(target.data() + dot + 1, target.size() - dot - 1) !=
+          Ident_name_check::OK)
+    return std::string_view::npos;
+  return dot;
+}
+
 int Rpl_filter::add_wild_table_rewrite(const char *from_tbl_spec,
                                        const char *to_tbl) {
+  if (rewrite_target_separator(to_tbl) == std::string_view::npos) return 1;
   if (!wild_rewrite_table_inited)
     init_table_rule_array(&wild_rewrite_table, &wild_rewrite_table_inited);
   return add_table_rule_to_array(&wild_rewrite_table, from_tbl_spec, to_tbl);
@@ -1486,6 +1498,20 @@ bool Sql_cmd_change_repl_filter::change_rpl_filter(THD *thd) {
     my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, MYF(0),
              "SUPER or REPLICATION_SLAVE_ADMIN");
     return ret = true;
+  }
+
+  // Validate all destinations before changing any channel or global filter.
+  if (rewrite_wild_table_pair_list) {
+    for (size_t i = 1; i < rewrite_wild_table_pair_list->size(); i += 2) {
+      String tmp;
+      String *target = (*rewrite_wild_table_pair_list)[i]->val_str(&tmp);
+      if (!target ||
+          Rpl_filter::rewrite_target_separator(
+              {target->ptr(), target->length()}) == std::string_view::npos) {
+        my_error(ER_INVALID_RPL_WILD_TABLE_FILTER_PATTERN, MYF(0));
+        return true;
+      }
+    }
   }
 
   channel_map.rdlock();

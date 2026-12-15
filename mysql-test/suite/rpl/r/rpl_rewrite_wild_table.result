@@ -44,7 +44,15 @@ t	CREATE TABLE `t` (
   PRIMARY KEY (`id`)
 ) ENGINE=DUCKDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 STOP REPLICA;
+SELECT CHAR_LENGTH(SUBSTRING_INDEX(filter_rule, ',', -1)) AS destination_characters,
+OCTET_LENGTH(SUBSTRING_INDEX(filter_rule, ',', -1)) AS destination_bytes
+FROM performance_schema.replication_applier_filters
+WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
+destination_characters	destination_bytes
+129	385
 CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','db.first')) FOR CHANNEL 'channel_3';
+CHANGE REPLICATION FILTER REPLICATE_REWRITE_WILD_TABLE=(('tmp.%','missing_table')) FOR CHANNEL 'channel_3';
+ERROR HY000: Supplied filter list contains a value which is not in the required format 'db_pattern.table_pattern'
 SELECT FILTER_RULE FROM performance_schema.replication_applier_filters
 WHERE channel_name='channel_3' AND filter_name='REPLICATE_REWRITE_WILD_TABLE';
 FILTER_RULE

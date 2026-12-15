@@ -11270,13 +11270,16 @@ int Table_map_log_event::do_apply_event(Relay_log_info const *rli) {
     const char *rewritten_tbl =
         rli->rpl_filter->get_rewrite_table(db_mem, tname_mem, &dummy_len);
     if (rewritten_tbl != nullptr) {
-      const char *p = strchr(rewritten_tbl, '.');
-      if (p != nullptr) {
-        strmake(db_mem, rewritten_tbl, p - rewritten_tbl);
-        my_stpcpy(tname_mem, p + 1);
-        rli->rpl_filter->get_rewrite_wild_table_statistics()
-            ->increase_counter();
+      const size_t dot =
+          Rpl_filter::rewrite_target_separator({rewritten_tbl, dummy_len});
+      if (dot == std::string_view::npos) {
+        my_free(memory);
+        my_error(ER_INVALID_RPL_WILD_TABLE_FILTER_PATTERN, MYF(0));
+        return HA_ERR_INTERNAL_ERROR;
       }
+      strmake(db_mem, rewritten_tbl, dot);
+      strmake(tname_mem, rewritten_tbl + dot + 1, dummy_len - dot - 1);
+      rli->rpl_filter->get_rewrite_wild_table_statistics()->increase_counter();
     }
   }
 
