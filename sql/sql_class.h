@@ -127,9 +127,11 @@
 #include "thr_lock.h"
 #include "violite.h"
 
+#ifdef HAVE_DUCKDB
 namespace myduck {
 class DuckdbThdContext;
 }
+#endif  // HAVE_DUCKDB
 
 enum enum_check_fields : int;
 enum enum_tx_isolation : int;
@@ -4891,11 +4893,10 @@ class THD : public MDL_context_owner,
   */
   bool m_inside_system_variable_global_update;
 
-  Gtid_specification gtid_next_saved_before_convert_engine;
 #ifdef HAVE_DUCKDB
   myduck::DuckdbThdContext *get_duckdb_context(bool create = true);
-#endif  // HAVE_DUCKDB
   bool multi_trx_in_batch();
+#endif
 
  public:
   /** The parameter value bindings for the current query. Allocated on the THD

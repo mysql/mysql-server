@@ -55,8 +55,7 @@
 #include "sql/changestreams/apply/metrics/applier_metrics.h"
 #include "sql/changestreams/apply/metrics/applier_metrics_stub.h"
 #include "sql/changestreams/apply/parallel_worker_context.h"  // Parallel_worker_context
-#include "sql/duckdb/duckdb_config.h"
-#include "sql/log_event.h"  //Gtid_log_event
+#include "sql/log_event.h"                                    //Gtid_log_event
 #include "sql/psi_memory_key.h"
 #include "sql/query_options.h"
 #include "sql/rpl_gtid.h"         // Gtid_set
@@ -80,16 +79,15 @@ class Slave_worker;
 class String;
 struct LEX_SOURCE_INFO;
 
-extern bool duckdb_multi_trx_in_batch;
-
-extern ulonglong duckdb_multi_trx_timeout;
-
-extern ulonglong duckdb_multi_trx_max_batch_length;
-
 extern uint sql_replica_skip_counter;
 
+#ifdef HAVE_DUCKDB
+extern bool duckdb_multi_trx_in_batch;
+extern ulonglong duckdb_multi_trx_timeout;
+extern ulonglong duckdb_multi_trx_max_batch_length;
 extern bool duckdb_commit_multi_trx_due_to_rotate;
 extern uint duckdb_commit_multi_trx_due_to_rotate_frequency;
+#endif
 
 typedef Prealloced_array<Slave_worker *, 4> Slave_worker_array;
 
@@ -684,6 +682,7 @@ class Relay_log_info : public Rpl_info {
   */
   bool is_applier_source_position_info_invalid() const;
 
+#ifdef HAVE_DUCKDB
   void set_global_duckdb_idempotent_flag(bool duckdb_idempotent_flag) {
     m_global_duckdb_idempotent_flag = duckdb_idempotent_flag;
   }
@@ -711,6 +710,7 @@ class Relay_log_info : public Rpl_info {
   }
 
   ulonglong get_transaction_length() const { return m_transaction_length; }
+#endif  // HAVE_DUCKDB
 
   /*
     Let's call a group (of events) :
@@ -883,20 +883,18 @@ class Relay_log_info : public Rpl_info {
   */
   bool m_is_applier_source_position_info_invalid;
 
-  /* Used by SQL Thread, set to true when Start SQL Thread. */
-  bool m_global_duckdb_idempotent_flag;
-
-  /* Set to True only when the worker need to replay idempotently */
-  bool m_local_duckdb_idempotent_flag;
-
-  /* Set to True when the transaction only has inserts */
-  bool m_duckdb_insert_only_flag;
-
-  /* Length in Bytes of current transaction */
-  ulonglong m_transaction_length;
+#ifdef HAVE_DUCKDB
+  // The coordinator requests idempotent replay until the next source rotate.
+  bool m_global_duckdb_idempotent_flag{false};
+  bool m_local_duckdb_idempotent_flag{false};
+  bool m_duckdb_insert_only_flag{false};
+  ulonglong m_transaction_length{0};
+#endif
 
  public:
-  uint m_duckdb_skip_commit_due_to_rotate_cnt;
+#ifdef HAVE_DUCKDB
+  uint m_duckdb_skip_commit_due_to_rotate_cnt{0};
+#endif
 
   bool is_relay_log_truncated() { return m_relay_log_truncated; }
 

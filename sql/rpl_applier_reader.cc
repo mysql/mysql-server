@@ -28,6 +28,7 @@
 #include "mysql/components/services/log_builtins.h"
 #ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_context.h"
+#include "sql/duckdb/duckdb_log.h"
 #endif
 #include "sql/log.h"
 #include "sql/mysqld.h"
@@ -37,8 +38,9 @@
 #include "sql/sql_backup_lock.h"
 #include "string_with_len.h"
 
-#include "sql/duckdb/duckdb_log.h"
+#ifdef HAVE_DUCKDB
 bool duckdb_commit_multi_trx_due_to_reader = true;
+#endif
 
 /**
    It manages a stage and the related mutex and makes the process of
@@ -241,9 +243,8 @@ Log_event *Rpl_applier_reader::read_next_event() {
         }
       }
 
-      mysql_mutex_unlock(&m_rli->data_lock);
-
 #ifdef HAVE_DUCKDB
+      mysql_mutex_unlock(&m_rli->data_lock);
       if (duckdb_commit_multi_trx_due_to_reader &&
           m_rli->info_thd->multi_trx_in_batch()) {
         DBUG_EXECUTE_IF("debug_sync_before_reader_commit", {
@@ -265,9 +266,8 @@ Log_event *Rpl_applier_reader::read_next_event() {
           assert(!debug_sync_set_action(current_thd, STRING_WITH_LEN(act)));
         };);
       }
-#endif  // HAVE_DUCKDB
-
       mysql_mutex_lock(&m_rli->data_lock);
+#endif  // HAVE_DUCKDB
 
       /* Lock LOCK_binlog_end_pos before wait */
       Stage_controller stage_controller(

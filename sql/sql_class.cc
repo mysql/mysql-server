@@ -1651,10 +1651,10 @@ void THD::awake(THD::killed_state state_to_set) {
     killed = state_to_set;
   }
 
+#ifdef HAVE_DUCKDB
   /* Interrupt duckdb query. Note that duckdb_context is created without
   LOCK_thd_data lock, so there may be a minor gap in which con cannot be killed,
   which is not a big problem. */
-#ifdef HAVE_DUCKDB
   if (this->get_duckdb_context(false) != nullptr && this->killed) {
     this->get_duckdb_context(false)->interrupt();
   }
@@ -3429,15 +3429,11 @@ myduck::DuckdbThdContext *THD::get_duckdb_context(bool create) {
 
   return duckdb_context;
 }
-#endif  // HAVE_DUCKDB
 
 bool THD::multi_trx_in_batch() {
-#ifdef HAVE_DUCKDB
-  return (duckdb_context != nullptr && duckdb_context->multi_trx_in_batch());
-#else
-  return false;
-#endif
+  return duckdb_context != nullptr && duckdb_context->multi_trx_in_batch();
 }
+#endif  // HAVE_DUCKDB
 
 /**
   @brief Check if there are event subscribers for the event

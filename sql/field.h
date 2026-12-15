@@ -3721,7 +3721,9 @@ class Field_blob : public Field_longstr {
       We should only need to keep a copy of the blob 'value' in the case
       where this is a virtual generated column (that is indexed).
     */
-    // assert(is_virtual_gcol());
+#ifndef HAVE_DUCKDB
+    assert(is_virtual_gcol());
+#endif
 
     /*
       If set to true, ensure that 'value' is copied to 'old_value' when
@@ -3730,7 +3732,9 @@ class Field_blob : public Field_longstr {
     m_keep_old_value = old_value_flag;
   }
 
+#ifdef HAVE_DUCKDB
   bool get_keep_old_value() const { return m_keep_old_value; }
+#endif  // HAVE_DUCKDB
 
   /**
     Save the current BLOB value to avoid that it gets overwritten.
@@ -3769,7 +3773,9 @@ class Field_blob : public Field_longstr {
       We should only need to keep a copy of the blob value in the case
       where this is a virtual generated column (that is indexed).
     */
-    // assert(is_virtual_gcol());
+#ifndef HAVE_DUCKDB
+    assert(is_virtual_gcol());
+#endif
 
     // Transfer ownership of the current BLOB value to old_value
     if (m_keep_old_value) {

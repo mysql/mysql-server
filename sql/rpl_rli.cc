@@ -89,6 +89,7 @@
 #include "strmake.h"
 #include "thr_mutex.h"
 
+#ifdef HAVE_DUCKDB
 bool duckdb_multi_trx_in_batch = false;
 
 ulonglong duckdb_multi_trx_timeout = 5000;
@@ -97,6 +98,7 @@ ulonglong duckdb_multi_trx_max_batch_length = 256 * 1024 * 1024;
 
 bool duckdb_commit_multi_trx_due_to_rotate = true;
 uint duckdb_commit_multi_trx_due_to_rotate_frequency = 1;
+#endif  // HAVE_DUCKDB
 
 class Item;
 
@@ -173,10 +175,6 @@ Relay_log_info::Relay_log_info(bool is_slave_recovery,
       m_require_row_format(false),
       m_require_table_primary_key_check(PK_CHECK_STREAM),
       m_is_applier_source_position_info_invalid(false),
-      m_global_duckdb_idempotent_flag(false),
-      m_local_duckdb_idempotent_flag(false),
-      m_duckdb_insert_only_flag(false),
-      m_duckdb_skip_commit_due_to_rotate_cnt(0),
       is_group_master_log_pos_invalid(false),
       log_space_total(0),
       last_master_timestamp(0),
@@ -2538,7 +2536,11 @@ int Relay_log_info::set_rli_description_event(
           DBUG_PRINT("info",
                      ("Setting gtid_next.type to NOT_YET_DETERMINED_GTID"));
           info_thd->variables.gtid_next.set_not_yet_determined();
-        } else if (!info_thd->multi_trx_in_batch() && in_active_multi_stmt) {
+#ifdef HAVE_DUCKDB
+        } else if (in_active_multi_stmt && !info_thd->multi_trx_in_batch()) {
+#else
+        } else if (in_active_multi_stmt) {
+#endif
           my_error(ER_VARIABLE_NOT_SETTABLE_IN_TRANSACTION, MYF(0),
                    "gtid_next");
           return 1;

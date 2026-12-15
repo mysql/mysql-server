@@ -113,9 +113,11 @@
 #include "sql/binlog_reader.h"
 #include "sql/clone_handler.h"  // is_provisioning
 #include "sql/current_thd.h"
-#include "sql/debug_sync.h"            // DEBUG_SYNC
-#include "sql/derror.h"                // ER_THD
+#include "sql/debug_sync.h"  // DEBUG_SYNC
+#include "sql/derror.h"      // ER_THD
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_config.h"  // myduck::global_mode
+#endif                                 // HAVE_DUCKDB
 #include "sql/dynamic_ids.h"           // Server_ids
 #include "sql/handler.h"
 #include "sql/item.h"
@@ -5067,6 +5069,7 @@ static int exec_relay_log_event(THD *thd, Relay_log_info *rli,
         return 1;
     }
 
+#ifdef HAVE_DUCKDB
     if (myduck::global_mode_on() &&
         (ev->get_type_code() == mysql::binlog::event::GTID_LOG_EVENT ||
          ev->get_type_code() == mysql::binlog::event::GTID_TAGGED_LOG_EVENT) &&
@@ -5074,6 +5077,7 @@ static int exec_relay_log_event(THD *thd, Relay_log_info *rli,
       auto gtid_ev = (Gtid_log_event *)ev;
       gtid_ev->set_gtid_duckdb_idempotent_flag(true);
     }
+#endif  // HAVE_DUCKDB
 
     DBUG_EXECUTE_IF("wait_on_exec_relay_log_event", {
       if (ev->get_type_code() == mysql::binlog::event::WRITE_ROWS_EVENT) {
@@ -6848,9 +6852,11 @@ err:
            non-zero  as failure
 */
 static int slave_start_workers(Relay_log_info *rli, ulong n, bool *mts_inited) {
+#ifdef HAVE_DUCKDB
   // Trunk configures at least one worker. DuckDB's multi-transaction batching
   // keeps the transaction on the coordinator, using the existing serial path.
   if (myduck::global_mode_on() && duckdb_multi_trx_in_batch && n == 1) n = 0;
+#endif  // HAVE_DUCKDB
   int error = 0;
   /**
     gtid_monitoring_info must be cleared when MTS is enabled or
@@ -7167,7 +7173,9 @@ extern "C" void *handle_slave_sql(void *arg) {
   Rpl_applier_reader applier_reader(rli);
   Relay_log_info::enum_priv_checks_status priv_check_status =
       Relay_log_info::enum_priv_checks_status::SUCCESS;
+#ifdef HAVE_DUCKDB
   rli->set_global_duckdb_idempotent_flag(true);
+#endif  // HAVE_DUCKDB
 
   auto time_start = std::chrono::system_clock::now();
 
@@ -11686,12 +11694,14 @@ static int check_slave_sql_config_conflict(const Relay_log_info *rli) {
     replica_parallel_workers = opt_mts_replica_parallel_workers;
   }
 
+#ifdef HAVE_DUCKDB
   // Check channel startup after the replication services have initialized.
   if (rli && myduck::global_mode_on() && duckdb_multi_trx_in_batch &&
       rli->get_applier_worker_count() > 1) {
     my_error(ER_DUCKDB_DONT_SUPPORT_BATCH_MULTI_TRX, MYF(0));
     return ER_DUCKDB_DONT_SUPPORT_BATCH_MULTI_TRX;
   }
+#endif  // HAVE_DUCKDB
 
   if (rli) {
     const char *channel = const_cast<Relay_log_info *>(rli)->get_channel();

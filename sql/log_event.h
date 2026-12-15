@@ -2830,7 +2830,9 @@ class Rows_log_event : public virtual mysql::binlog::event::Rows_event,
     ROW_LOOKUP_INDEX_SCAN = 2,
     ROW_LOOKUP_TABLE_SCAN = 3,
     ROW_LOOKUP_HASH_SCAN = 4,
+#ifdef HAVE_DUCKDB
     ROW_LOOKUP_DUCKDB = 5
+#endif  // HAVE_DUCKDB
   };
 
   /**
@@ -3221,7 +3223,9 @@ class Rows_log_event : public virtual mysql::binlog::event::Rows_event,
    */
   int do_table_scan_and_update(Relay_log_info const *rli);
 
+#ifdef HAVE_DUCKDB
   int do_duckdb_update(Relay_log_info const *rli);
+#endif  // HAVE_DUCKDB
 
   /**
     Seek past the after-image of an update event, in case a row was processed
@@ -4156,9 +4160,11 @@ class Gtid_log_event : public mysql::binlog::event::Gtid_event,
 
   /// @returns The GTID event specification
   Gtid_specification get_gtid_spec();
+#ifdef HAVE_DUCKDB
   void set_gtid_duckdb_idempotent_flag(bool flag) {
     duckdb_idempotent_flag = flag;
   }
+#endif  // HAVE_DUCKDB
 
   /// string holding the text "SET @@GLOBAL.GTID_NEXT = '"
   static const char *SET_STRING_PREFIX;
@@ -4179,8 +4185,10 @@ class Gtid_log_event : public mysql::binlog::event::Gtid_event,
   Gtid_specification spec;
   /// TSID for this GTID.
   Tsid tsid;
+#ifdef HAVE_DUCKDB
   /// Whether to replay this transaction idempotently.
   bool duckdb_idempotent_flag{false};
+#endif  // HAVE_DUCKDB
 
  public:
   /**
