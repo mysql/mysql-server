@@ -68,7 +68,7 @@ class ha_duckdb : public handler, public Partition_handler {
 
  public:
   ha_duckdb(handlerton *hton, TABLE_SHARE *table_arg, bool partitioned = false);
-  ~ha_duckdb();
+  ~ha_duckdb() override;
 
   enum row_type get_real_row_type(
       const HA_CREATE_INFO *create_info) const override;
@@ -334,7 +334,7 @@ class ha_duckdb : public handler, public Partition_handler {
     return m_partitioned ? static_cast<Partition_handler *>(this) : nullptr;
   }
 
-  enum row_type get_partition_row_type(const dd::Table *table [[maybe_unused]],
+  enum row_type get_partition_row_type(const dd::Table * /*dd_table*/,
                                        uint part_id [[maybe_unused]]) override {
     return table_share->real_row_type;
   }

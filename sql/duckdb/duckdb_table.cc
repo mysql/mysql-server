@@ -588,7 +588,7 @@ inline static bool report_unsupported_delete() {
   right-hand side is a constant value.
 
   @param[in]         item  Item_func_eq
-  @param[in, table]  table  TABLE object
+  @param[in,out]     table  Table receiving the key value
   @return false if success, otherwise true.
 */
 inline static bool fill_single_pk_field(Item_func_eq *item, TABLE *table) {
@@ -625,7 +625,7 @@ inline static bool fill_single_pk_field(Item_func_eq *item, TABLE *table) {
 /**
   Fill multi fields of primary key.
   @param[in]         item  Item_cond_and
-  @param[in, table]  table  TABLE object
+  @param[in,out]     table  Table receiving the key value
   @return false if success, otherwise true.
 */
 inline static bool fill_multi_pk_fields(Item_cond_and *item, TABLE *table) {

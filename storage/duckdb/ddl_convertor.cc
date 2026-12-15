@@ -104,16 +104,11 @@ inline static Field *find_field(const Create_field *new_field,
 }
 
 /** Check if the key is primary key.
-@param[in]  new_key   key
+@param[in]  key   index definition
 @return true if primary key, false otherwise */
 inline static bool is_primary_key(const KEY *key) {
   return ((key->flags & HA_NOSAME) != 0) &&
          (my_strcasecmp(system_charset_info, key->name, primary_key_name) == 0);
-}
-
-inline static bool contains_space(const char *str) {
-  std::string s(str);
-  return s.find(' ') != std::string::npos;
 }
 
 /** Get expression for duckdb.
@@ -459,10 +454,8 @@ inline static void append_stmt_column_change_type(
 @param[in, out]  output       statement stream
 @param[in]       schema_name  schema name
 @param[in]       table_name   table name
-@param[in]       column_name  column name
-@param[in]       column_type  column type
-@param[in]       has_default  whether has default value
-@param[in]       default_value  default value */
+@param[in]       old_column_name  original column name
+@param[in]       new_column_name  new column name */
 inline static void append_stmt_column_rename(
     std::ostringstream &output, const std::string &schema_name,
     const std::string &table_name, const std::string &old_column_name,

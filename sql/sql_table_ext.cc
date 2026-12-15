@@ -99,9 +99,8 @@ static bool convert_partition_engine(partition_info *part_info,
 
   @param[in]     thd          Thread descriptor.
 
-  @return
-     @retval true      the type of thd is a ignore type
-     @retval false     thd is null or the type is another type
+  @retval true      the type of thd is a ignore type
+  @retval false     thd is null or the type is another type
 */
 
 static bool is_ignore_thread_type(const THD *thd) {
@@ -126,9 +125,8 @@ static bool is_ignore_thread_type(const THD *thd) {
 
   @param[in]     schema      input schema name.
 
-  @return
-     @retval true      the schema is a system schema
-     @retval false     schema is null or the schema is not system schema
+  @retval true      the schema is a system schema
+  @retval false     schema is null or the schema is not system schema
 
 */
 
@@ -163,9 +161,8 @@ static bool is_system_schema(const char *schema) {
   @param[in]     table    Table descriptor.
 
 
-  @return
-     @retval true      the table is a partition table
-     @retval false     otherwise
+  @retval true      the table is a partition table
+  @retval false     otherwise
 
 */
 
@@ -377,7 +374,7 @@ class Record_buffers {
 /**
   Find field by field name.
   @param[in]  table     TABLE object
-  @param[in]  fiel_name field name.
+  @param[in]  field_name field name.
 
   @return target field.
 */

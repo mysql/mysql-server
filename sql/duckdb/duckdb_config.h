@@ -30,7 +30,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "my_inttypes.h"
 #include "sql/set_var.h"
 
-class handlerton;
+struct handlerton;
 
 namespace myduck {
 extern ulonglong global_mode;

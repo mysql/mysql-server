@@ -65,7 +65,7 @@ class Sql_cmd_duckdb_query : public Sql_cmd_duckdb_proc_base {
   /**
     Implementation of Proc execution body.
 
-    @param[in]    THD           Thread context
+    @param[in]    thd           Thread context
 
     @retval       true          Failure
     @retval       false         Success
