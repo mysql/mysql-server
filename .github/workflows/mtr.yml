@@ -37,6 +37,9 @@ jobs:
           - shard: services
             suites: perfschema,router,secondary_engine,service_status_var_registration,service_sys_var_registration,service_udf_registration,sys_vars,sysschema,test_service_sql_api,test_services
             run_unit_tests: true
+          - shard: duckdb
+            suites: duckdb,duckdb_rpl
+            run_unit_tests: false
     permissions:
       contents: read
     env:
@@ -97,7 +100,9 @@ jobs:
           df -h .
       - name: Build
         working-directory: source
-        run: ../trusted/scripts/ci/build.sh debug
+        env:
+          DUCKDB: ${{ matrix.shard == 'duckdb' && 'ON' || 'OFF' }}
+        run: ../trusted/scripts/ci/build.sh debug -DWITH_DUCKDB_STORAGE_ENGINE="$DUCKDB"
       - name: Show ccache stats
         if: always()
         working-directory: source
@@ -117,6 +122,19 @@ jobs:
             "--suite=${MTR_SUITES}"
           )
           ../trusted/scripts/ci/mtr.sh "${args[@]}"
+      - name: Check native integration with DuckDB compiled in
+        if: matrix.shard == 'duckdb'
+        working-directory: source
+        run: |
+          ../trusted/scripts/ci/mtr.sh --parallel=auto group_replication.gr_applier_metrics \
+            binlog_nogtid.binlog_persist_variables binlog_nogtid.binlog_persist_only_variables \
+            innodb.innodb-autoinc rpl.rpl_rewrite_wild_table sys_vars.log_error_suppression_list_basic
+      - name: Verify mixed-format DuckDB DML and cgroup detection
+        if: matrix.shard == 'duckdb'
+        working-directory: source
+        run: |
+          ../trusted/scripts/ci/mtr.sh --suite=duckdb --do-test='^duckdb_support_dml(_rpl)?$' --mysqld=--binlog-format=MIXED
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^duckdb_cgroup$'
       - name: Run unit tests
         if: ${{ matrix.run_unit_tests }}
         working-directory: source

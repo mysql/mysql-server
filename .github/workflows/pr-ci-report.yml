@@ -49,7 +49,9 @@ jobs:
                 path: '.github/workflows/pr-build.yml',
                 primarySteps: [
                   { job: 'Debug build (gcc)', step: 'Build' },
+                  { job: 'Debug build (gcc, DuckDB ON)', step: 'Build' },
                   { job: 'Debug build (clang)', step: 'Build' },
+                  { job: 'Debug build (clang, DuckDB ON)', step: 'Build' },
                 ],
               }],
               ['MTR', {
@@ -61,6 +63,9 @@ jobs:
                   { job: 'MTR (core)', step: 'Run MTR' },
                   { job: 'MTR (services)', step: 'Run MTR' },
                   { job: 'MTR (services)', step: 'Run unit tests' },
+                  { job: 'MTR (duckdb)', step: 'Run MTR' },
+                  { job: 'MTR (duckdb)', step: 'Check native integration with DuckDB compiled in' },
+                  { job: 'MTR (duckdb)', step: 'Verify mixed-format DuckDB DML and cgroup detection' },
                 ],
               }],
               ['Format Check', {

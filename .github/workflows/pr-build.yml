@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Debug build (${{ matrix.compiler }})
+    name: Debug build (${{ matrix.compiler }}${{ matrix.duckdb == 'ON' && ', DuckDB ON' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
@@ -23,6 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         compiler: [gcc, clang]
+        duckdb: ["OFF", "ON"]
     env:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
       CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
@@ -78,7 +79,7 @@ jobs:
           df -h .
       - name: Build
         working-directory: source
-        run: ../trusted/scripts/ci/build.sh debug
+        run: ../trusted/scripts/ci/build.sh debug -DWITH_DUCKDB_STORAGE_ENGINE=${{ matrix.duckdb }}
       - name: Show ccache stats
         if: always()
         working-directory: source
