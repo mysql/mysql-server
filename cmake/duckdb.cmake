@@ -21,7 +21,7 @@
 # 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 
 OPTION(WITH_DUCKDB_STORAGE_ENGINE "Enable the embedded DuckDB storage engine"
-  ${LINUX})
+  OFF)
 SET(HAVE_DUCKDB OFF)
 SET(DUCKDB_LIBRARY "")
 

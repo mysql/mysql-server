@@ -1,13 +1,9 @@
 DuckDB build configuration
 ==========================
 
-WITH_DUCKDB_STORAGE_ENGINE controls the embedded DuckDB engine and its server
-integration. It defaults to ON for Linux server builds and OFF on other
-platforms. Enabling it explicitly on an unsupported server platform fails during
-CMake configuration with an explanation of how to disable it.
+WITH_DUCKDB_STORAGE_ENGINE defaults to OFF. Enable it for a Linux server with
 
   cmake -S . -B build -DWITH_DUCKDB_STORAGE_ENGINE=ON
-  cmake -S . -B build-native -DWITH_DUCKDB_STORAGE_ENGINE=OFF
 
 An ON build embeds the engine statically. Its runtime duckdb_mode setting still
 defaults to NONE; use duckdb_mode=ON to enable DuckDB table operations. The
