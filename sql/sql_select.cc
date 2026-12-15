@@ -600,6 +600,15 @@ bool Sql_cmd_dml::prepare(THD *thd) {
     }
 
     if (exist_duckdb_table) {
+      for (const Table_ref *table = lex->query_tables; table;
+           table = table->next_global) {
+        const auto lock = table->lock_descriptor().type;
+        if (lock == TL_WRITE || lock == TL_READ_WITH_SHARED_LOCKS) {
+          my_error(ER_CHECK_NOT_IMPLEMENTED, MYF(0),
+                   "locking reads on DuckDB tables");
+          goto err;
+        }
+      }
       lex->use_duckdb_computation_engine = true;
       if (thd->variables.duckdb_sql_normalization) {
         lex->optimizer_rewrite_enabled = false;
