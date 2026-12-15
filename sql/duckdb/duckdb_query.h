@@ -29,6 +29,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include <memory>
 #include "duckdb_manager.h"
 #include "field_types.h"
+#include "mysql_time.h"
 
 namespace duckdb {
 class ClientContext;
@@ -68,6 +69,9 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(const std::string &query,
 
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
                            bool push_error);
+
+/** Return false when the backend date is outside the MySQL DATE range. */
+bool convert_duckdb_date(duckdb::date_t value, MYSQL_TIME *out);
 
 std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
     duckdb::QueryResult &result);

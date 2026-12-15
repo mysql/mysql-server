@@ -176,6 +176,14 @@ bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
   return false;
 }
 
+bool convert_duckdb_date(duckdb::date_t value, MYSQL_TIME *out) {
+  const int64_t day = static_cast<int64_t>(value.days) + days_at_timestart;
+  if (day < 0 || day > MAX_DAY_NUMBER) return false;
+  get_date_from_daynr(day, &out->year, &out->month, &out->day);
+  out->time_type = MYSQL_TIMESTAMP_DATE;
+  return true;
+}
+
 // A streaming failure may return an empty chunk and set the result error.
 std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
     duckdb::QueryResult &result) {
@@ -417,11 +425,17 @@ bool duckdb_send_result(THD *thd, duckdb::QueryResult &result) {
               break;
             }
             case MYSQL_TYPE_DATE: {
-              MYSQL_TIME tm;
-              duckdb::date_t v =
-                  value.GetValue<duckdb::date_t>() + days_at_timestart;
-              get_date_from_daynr(v.days, &tm.year, &tm.month, &tm.day);
-              store_error = protocol->store_date(Date_val(tm.year, tm.month, tm.day));
+              MYSQL_TIME tm{};
+              if (!convert_duckdb_date(value.GetValue<duckdb::date_t>(), &tm)) {
+                push_warning_printf(thd, Sql_condition::SL_WARNING,
+                                    ER_DATETIME_FUNCTION_OVERFLOW,
+                                    ER_THD(thd, ER_DATETIME_FUNCTION_OVERFLOW),
+                                    "datetime");
+                store_error = protocol->store_null();
+              } else {
+                store_error =
+                    protocol->store_date(Date_val(tm.year, tm.month, tm.day));
+              }
               break;
             }
             case MYSQL_TYPE_FLOAT: {

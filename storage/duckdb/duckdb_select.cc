@@ -80,7 +80,7 @@ static void store_field_temporal_value(Field *field, MYSQL_TIME *ltime) {
   @param value            the value to be stored
   @param thd              the thread handle
 */
-void store_duckdb_field_in_mysql_format(Field *field, duckdb::Value &value,
+bool store_duckdb_field_in_mysql_format(Field *field, duckdb::Value &value,
                                         THD *thd) {
   if (value.IsNull()) {
     assert(field->is_nullable());
@@ -179,12 +179,13 @@ void store_duckdb_field_in_mysql_format(Field *field, duckdb::Value &value,
         break;
       }
       case MYSQL_TYPE_DATE: {
-        MYSQL_TIME tm;
-        memset(&tm, 0, sizeof(tm));
-        tm.time_type = MYSQL_TIMESTAMP_DATE;
-        duckdb::date_t v =
-            value.GetValue<duckdb::date_t>() + myduck::days_at_timestart;
-        get_date_from_daynr(v.days, &tm.year, &tm.month, &tm.day);
+        MYSQL_TIME tm{};
+        if (!myduck::convert_duckdb_date(value.GetValue<duckdb::date_t>(),
+                                         &tm)) {
+          my_error(ER_DUCKDB_QUERY_ERROR, MYF(0),
+                   "DATE outside the MySQL range");
+          return true;
+        }
         store_field_temporal_value(field, &tm);
         break;
       }
@@ -247,4 +248,5 @@ void store_duckdb_field_in_mysql_format(Field *field, duckdb::Value &value,
         break;
     }
   }
+  return false;
 }

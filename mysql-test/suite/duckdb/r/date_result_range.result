@@ -1,0 +1,12 @@
+CREATE TABLE t (d DATE PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES ('9999-12-30'),('9999-12-31');
+SELECT d, DATE_ADD(d, INTERVAL 1 DAY) AS following_day FROM t ORDER BY d;
+d	following_day
+9999-12-30	9999-12-31
+9999-12-31	NULL
+Warnings:
+Warning	1441	Datetime function: datetime field overflow
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1441	Datetime function: datetime field overflow
+DROP TABLE t;

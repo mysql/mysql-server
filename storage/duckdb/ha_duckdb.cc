@@ -1000,7 +1000,8 @@ int ha_duckdb::rnd_next(uchar *buf) {
   for (size_t col_idx = 0; col_idx < current_chunk->ColumnCount(); ++col_idx) {
     duckdb::Value value = current_chunk->GetValue(col_idx, current_row_index);
     Field *field = table->field[col_idx];
-    store_duckdb_field_in_mysql_format(field, value, thd);
+    if (store_duckdb_field_in_mysql_format(field, value, thd))
+      return HA_ERR_INTERNAL_ERROR;
   }
 
   /* update NULL field tag */
