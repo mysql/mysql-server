@@ -3470,10 +3470,12 @@ bool Query_log_event::write(Basic_ostream *ostream) {
       *start++ = false;
     }
   }
+#ifdef HAVE_DUCKDB
   if (thd && thd->variables.duckdb_data_import_mode) {
     *start++ = Q_DUCKDB_DATA_IMPORT_MODE;
     *start++ = 1;
   }
+#endif
 
   /*
     NOTE: When adding new status vars, please don't forget to update
@@ -4754,12 +4756,15 @@ int Query_log_event::do_apply_event(Relay_log_info const *rli,
         }
       }
 
-      if (duckdb_data_import_mode != 0xff) {
-        assert(duckdb_data_import_mode == 1);
-        thd->variables.duckdb_data_import_mode = true;
-      } else {
-        thd->variables.duckdb_data_import_mode = false;
+#ifdef HAVE_DUCKDB
+      thd->variables.duckdb_data_import_mode = duckdb_data_import_mode == 1;
+#else
+      if (duckdb_data_import_mode == 1) {
+        my_error(ER_FEATURE_DISABLED, MYF(0), "DuckDB data import",
+                 "WITH_DUCKDB_STORAGE_ENGINE=ON");
+        goto compare_errors;
       }
+#endif
       assert(enable_cascade_triggers == 0 || enable_cascade_triggers == 1);
       const bool new_val = static_cast<bool>(enable_cascade_triggers);
       if (thd->variables.enable_cascade_triggers != new_val) {

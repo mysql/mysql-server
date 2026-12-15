@@ -112,7 +112,14 @@ class LogEventStatusSizeTest : public ::testing::Test {
     qe.needs_default_table_encryption = 1;
     qe.default_collation_for_utf8mb4_number = 1;
     qe.need_enable_cascade_triggers = 1;
+#ifdef HAVE_DUCKDB
     qe.thd->variables.duckdb_data_import_mode = true;
+    constexpr size_t max_written_status_size = MAX_SIZE_LOG_EVENT_STATUS;
+#else
+    // The reader still accepts the one-byte code and value from enabled
+    // servers.
+    constexpr size_t max_written_status_size = MAX_SIZE_LOG_EVENT_STATUS - 2;
+#endif
 
     for (size_t did = 0; did < MAX_DBS_IN_EVENT_MTS; ++did) {
       std::string db = fill_str(NAME_LEN, 'a' + did);
@@ -126,7 +133,7 @@ class LogEventStatusSizeTest : public ::testing::Test {
 
     // make sure that the length of status variables is equal to
     // MAX_SIZE_LOG_EVENT_STATUS
-    ASSERT_EQ(MAX_SIZE_LOG_EVENT_STATUS, qe.status_vars_len);
+    ASSERT_EQ(max_written_status_size, qe.status_vars_len);
 
     srv.TearDown();
   }
