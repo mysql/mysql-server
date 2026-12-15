@@ -846,6 +846,23 @@ bool Sql_cmd_dml::execute(THD *thd) {
     if (lock_tables(thd, lex->query_tables, lex->table_count, 0)) goto err;
   }
 
+#ifdef HAVE_DUCKDB
+  // Direct DuckDB DML has no MySQL access plan from which to verify a key.
+  if ((thd->variables.option_bits & OPTION_SAFE_UPDATES) &&
+      !lex->is_explain() &&
+      (lex->sql_command == SQLCOM_UPDATE ||
+       lex->sql_command == SQLCOM_DELETE) &&
+      !lex->query_block->has_limit()) {
+    const auto *target = lex->query_block->get_table_list();
+    if (target->is_updatable() && !target->is_multiple_tables() &&
+        myduck::is_duckdb_table(target->updatable_base_table()->table)) {
+      my_error(ER_UPDATE_WITHOUT_KEY_IN_SAFE_MODE, MYF(0),
+               "MySQL cannot verify key access for a DuckDB update or delete.");
+      goto err;
+    }
+  }
+#endif
+
   // Perform statement-specific execution
   if (execute_inner(thd)) goto err;
 
