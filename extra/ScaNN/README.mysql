@@ -50,5 +50,7 @@ Windows portability:
 - The smoke test also exercises collector move/clone/selection, status messages,
   quantization, training, partitioner serialization/reload and query tokenization.
 
-This remains an x86-64 proof of concept with an AVX2/FMA baseline.
+Linux x86-64 builds use an SSE4.1 baseline. ScaNN selects its AVX kernels
+using CPU and OS support; its AVX2 and wider kernels also require FMA.
+MSVC builds use the compiler's default x64 instruction set for ScaNN.
 See kmeans_interface/README.md in the MySQL source root for build commands.

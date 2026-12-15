@@ -10,8 +10,9 @@ No Bazel build, prebuilt
 ## Configuration
 
 The integration supports Linux and Windows x86-64 and requires
-`WITH_PROTOBUF=bundled`. The ScaNN target uses AVX2/FMA instructions; select a
-compatible host CPU. The settings are declared in
+`WITH_PROTOBUF=bundled`. Linux builds use an SSE4.1 baseline and select AVX
+kernels at runtime. Windows builds use the default MSVC x64 instruction set
+for ScaNN. The settings are declared in
 [storage/innobase/CMakeLists.txt](../storage/innobase/CMakeLists.txt).
 
 | CMake option | Controls | Default for a fresh build directory |

@@ -80,10 +80,12 @@ SCANN_INLINE void DenseDistanceManyToManyImpl2(
   } else if (RuntimeSupportsAvx2()) {
     return avx2::DenseDistanceManyToManyImpl(dist, queries, database, pool,
                                              std::move(callback));
-  } else {
+  } else if (RuntimeSupportsAvx1()) {
     return avx1::DenseDistanceManyToManyImpl(dist, queries, database, pool,
                                              std::move(callback));
   }
+  return CallOneToManyDistance(dist, queries, database, pool,
+                               std::move(callback));
 
 #else
   return HWY_NAMESPACE::DenseDistanceManyToManyImpl(dist, queries, database,

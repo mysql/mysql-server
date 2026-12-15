@@ -28,6 +28,7 @@ ABSL_DECLARE_FLAG(bool, ignore_avx2);
 namespace research_scann {
 namespace flags_internal {
 
+extern bool should_use_avx1;
 extern bool should_use_avx2;
 extern bool should_use_avx512;
 extern bool should_use_avx512_vnni;
@@ -40,7 +41,8 @@ bool TryEnableAmx();
 
 inline bool RuntimeSupportsSse4() { return true; }
 
-inline bool RuntimeSupportsAvx1() { return true; }
+inline bool RuntimeSupportsAvx1() { return flags_internal::should_use_avx1; }
+// Whether ScaNN can use its AVX2 kernels, which also require FMA.
 inline bool RuntimeSupportsAvx2() { return flags_internal::should_use_avx2; }
 inline bool RuntimeSupportsAvx512() {
   return flags_internal::should_use_avx512;
@@ -132,6 +134,7 @@ class ScopedPlatformOverride {
   bool IsSupported();
 
  private:
+  bool original_avx1_;
   bool original_avx2_;
   bool original_avx512_;
   bool original_avx512_vnni_;

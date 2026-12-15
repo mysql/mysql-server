@@ -48,8 +48,11 @@ ABSL_RETIRED_FLAG(bool, ignore_sse4, false, "Ignore SSE4");
 namespace research_scann {
 namespace flags_internal {
 
-bool should_use_avx2 = port::TestCPUFeature(port::AVX2);
-bool should_use_avx512 = port::TestCPUFeature(port::AVX512F) &&
+bool should_use_avx1 = port::TestCPUFeature(port::AVX);
+// The AVX2 and wider kernels in attributes.h also enable FMA.
+bool should_use_avx2 = port::TestCPUFeature(port::AVX2) &&
+                       port::TestCPUFeature(port::FMA);
+bool should_use_avx512 = should_use_avx2 && port::TestCPUFeature(port::AVX512F) &&
                          port::TestCPUFeature(port::AVX512DQ) &&
                          port::TestCPUFeature(port::AVX512BW);
 bool should_use_avx512_vnni =
@@ -81,10 +84,12 @@ bool TryEnableAmx() {
 }  // namespace flags_internal
 
 ScopedPlatformOverride::ScopedPlatformOverride(PlatformGeneration generation) {
+  original_avx1_ = flags_internal::should_use_avx1;
   original_avx2_ = flags_internal::should_use_avx2;
   original_avx512_ = flags_internal::should_use_avx512;
   original_avx512_vnni_ = flags_internal::should_use_avx512_vnni;
   original_amx_ = flags_internal::should_use_amx;
+  flags_internal::should_use_avx1 = false;
   flags_internal::should_use_avx2 = false;
   flags_internal::should_use_avx512 = false;
   flags_internal::should_use_avx512_vnni = false;
@@ -111,6 +116,8 @@ ScopedPlatformOverride::ScopedPlatformOverride(PlatformGeneration generation) {
       ABSL_FALLTHROUGH_INTENDED;
 
     case kSandyBridgeAvx1:
+      flags_internal::should_use_avx1 = true;
+      ABSL_FALLTHROUGH_INTENDED;
     case kBaselineSse4:
     case kFallbackForNonX86:
       hwy::DisableTargets(HWY_AVX2 | (HWY_AVX2 - 1));
@@ -122,6 +129,7 @@ ScopedPlatformOverride::ScopedPlatformOverride(PlatformGeneration generation) {
 }
 
 ScopedPlatformOverride::~ScopedPlatformOverride() {
+  flags_internal::should_use_avx1 = original_avx1_;
   flags_internal::should_use_avx2 = original_avx2_;
   flags_internal::should_use_avx512 = original_avx512_;
   flags_internal::should_use_avx512_vnni = original_avx512_vnni_;
@@ -135,8 +143,13 @@ bool ScopedPlatformOverride::IsSupported() {
     LOG(WARNING) << "The CPU lacks AVX512 support! (skipping some tests)";
     return false;
   }
-  if (flags_internal::should_use_avx2 && !port::TestCPUFeature(port::AVX2)) {
-    LOG(WARNING) << "The CPU lacks AVX2 support! (skipping some tests)";
+  if (flags_internal::should_use_avx1 && !port::TestCPUFeature(port::AVX)) {
+    LOG(WARNING) << "The CPU lacks AVX support! (skipping some tests)";
+    return false;
+  }
+  if (flags_internal::should_use_avx2 &&
+      !(port::TestCPUFeature(port::AVX2) && port::TestCPUFeature(port::FMA))) {
+    LOG(WARNING) << "The CPU lacks AVX2/FMA support! (skipping some tests)";
     return false;
   }
   if (flags_internal::should_use_avx512_vnni &&

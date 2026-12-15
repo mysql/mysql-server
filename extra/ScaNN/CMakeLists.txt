@@ -123,15 +123,14 @@ FOREACH(target IN LISTS scann_compile_targets)
     absl::flat_hash_set absl::log absl::check absl::status absl::statusor
     absl::strings absl::str_format absl::synchronization absl::time
     absl::random_random absl::hash)
-  # Match the contribution's x86 baseline; portability beyond this is follow-up.
-  # The CPU detector requires this platform macro even when -mavx2 is enabled.
+  # Enable ScaNN's x86 CPU detector for runtime kernel selection.
   TARGET_COMPILE_DEFINITIONS(${target} PRIVATE PLATFORM_IS_X86)
   IF(MSVC)
     TARGET_COMPILE_DEFINITIONS(${target} PRIVATE PLATFORM_WINDOWS)
-    TARGET_COMPILE_OPTIONS(${target} PRIVATE /arch:AVX2 /bigobj /w)
+    TARGET_COMPILE_OPTIONS(${target} PRIVATE /bigobj /w)
   ELSE()
     TARGET_COMPILE_OPTIONS(${target} PRIVATE
-      -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions -w)
+      -msse4.1 -fpermissive -flax-vector-conversions -w)
   ENDIF()
 ENDFOREACH()
 IF(TARGET scann_mutators)
@@ -152,10 +151,10 @@ TARGET_INCLUDE_DIRECTORIES(scann_mysql_smoke SYSTEM PRIVATE
   ${CMAKE_SOURCE_DIR}/extra/googletest/googletest-1.17.0/googletest/include)
 TARGET_COMPILE_DEFINITIONS(scann_mysql_smoke PRIVATE PLATFORM_IS_X86)
 IF(MSVC)
-  TARGET_COMPILE_OPTIONS(scann_mysql_smoke PRIVATE /arch:AVX2 /bigobj /w)
+  TARGET_COMPILE_OPTIONS(scann_mysql_smoke PRIVATE /bigobj /w)
 ELSE()
   # The artifact layout checks include the same SIMD headers as scann_mysql.
   TARGET_COMPILE_OPTIONS(scann_mysql_smoke PRIVATE
-    -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions
+    -msse4.1 -fpermissive -flax-vector-conversions
     -Wno-deprecated-declarations)
 ENDIF()

@@ -220,7 +220,7 @@ inline double DenseDotProduct<double, double>(const DatapointPtr<double>& a,
 template <>
 inline double DenseDotProduct<int8_t, float>(const DatapointPtr<int8_t>& a,
                                              const DatapointPtr<float>& b) {
-  if (RuntimeSupportsAvx2()) {
+  if (RuntimeSupportsAvx2()) [[likely]] {
     return dp_internal::DenseDotProductAvx2(a, b);
   } else if (RuntimeSupportsAvx1()) {
     return dp_internal::DenseDotProductAvx1(a, b);

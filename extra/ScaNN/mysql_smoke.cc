@@ -206,9 +206,11 @@ int main() {
     require(research_scann::port::TestCPUFeature(research_scann::port::FMA) == fma,
             "ScaNN FMA detection");
 #ifdef __x86_64__
-    require(research_scann::RuntimeSupportsAvx2() == avx2,
+    require(research_scann::RuntimeSupportsAvx1() == bool(__builtin_cpu_supports("avx")),
+            "ScaNN AVX dispatch initialization");
+    require(research_scann::RuntimeSupportsAvx2() == (avx2 && fma),
             "ScaNN AVX2 dispatch initialization");
-    require(research_scann::RuntimeSupportsAvx512() == avx512,
+    require(research_scann::RuntimeSupportsAvx512() == (avx2 && fma && avx512),
             "ScaNN AVX512 dispatch initialization");
 #else
     // MSVC uses ScaNN's portable/Highway paths, not its GNU target kernels.
