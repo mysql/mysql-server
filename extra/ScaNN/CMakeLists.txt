@@ -92,29 +92,55 @@ IF(NOT MSVC)
   SET_SOURCE_FILES_PROPERTIES(scann/distance_measures/one_to_one/limited_inner_product.cc
     PROPERTIES COMPILE_OPTIONS -fno-tree-vectorize)
 ENDIF()
+SET(scann_compile_targets scann_mysql)
+IF(LINUX AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   (WITH_LTO OR CMAKE_COMPILER_FLAG_WITH_LTO))
+  # GCC LTO can leave weak references to ScaNN's explicitly instantiated
+  # mutator methods. A weak reference alone does not pull the defining
+  # object out of a static archive. Keep those objects in a separate archive
+  # so the final link can include all four without pulling in all of ScaNN.
+  SET(scann_mutator_sources
+    scann/base/single_machine_base_mutator.cc
+    scann/brute_force/brute_force_mutator.cc
+    scann/data_format/dataset_mutator.cc
+    scann/hashes/asymmetric_hashing2/searcher_mutator.cc)
+  LIST(REMOVE_ITEM SCANN_SOURCES ${scann_mutator_sources})
+  ADD_LIBRARY(scann_mutators STATIC ${scann_mutator_sources})
+  LIST(APPEND scann_compile_targets scann_mutators)
+ENDIF()
 ADD_LIBRARY(scann_mysql STATIC ${SCANN_SOURCES}
   ${CMAKE_SOURCE_DIR}/kmeans_interface/scann_interface.cc)
 SET_PROPERTY(GLOBAL APPEND PROPERTY JOB_POOLS scann_compile=8)
-SET_PROPERTY(TARGET scann_mysql PROPERTY JOB_POOL_COMPILE scann_compile)
-TARGET_INCLUDE_DIRECTORIES(scann_mysql SYSTEM PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/extra/eigen
-  ${CMAKE_SOURCE_DIR}/extra/googletest/googletest-1.17.0/googletest/include)
-TARGET_INCLUDE_DIRECTORIES(scann_mysql PUBLIC ${CMAKE_SOURCE_DIR}/kmeans_interface)
-TARGET_LINK_LIBRARIES(scann_mysql PUBLIC scann_proto_lib PRIVATE
-  scann_hwy_sort absl::base absl::flags absl::flags_parse absl::flat_hash_map
-  absl::flat_hash_set absl::log absl::check absl::status absl::statusor
-  absl::strings absl::str_format absl::synchronization absl::time
-  absl::random_random absl::hash)
-# Match the contribution's x86 baseline; portability beyond this is follow-up.
-# The CPU detector requires this platform macro even when -mavx2 is enabled.
-TARGET_COMPILE_DEFINITIONS(scann_mysql PRIVATE PLATFORM_IS_X86)
-IF(MSVC)
-  TARGET_COMPILE_DEFINITIONS(scann_mysql PRIVATE PLATFORM_WINDOWS)
-  TARGET_COMPILE_OPTIONS(scann_mysql PRIVATE /arch:AVX2 /bigobj /w)
-ELSE()
-  TARGET_COMPILE_OPTIONS(scann_mysql PRIVATE
-    -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions -w)
+FOREACH(target IN LISTS scann_compile_targets)
+  SET_PROPERTY(TARGET ${target} PROPERTY JOB_POOL_COMPILE scann_compile)
+  TARGET_INCLUDE_DIRECTORIES(${target} SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/extra/eigen
+    ${CMAKE_SOURCE_DIR}/extra/googletest/googletest-1.17.0/googletest/include)
+  TARGET_INCLUDE_DIRECTORIES(${target} PUBLIC ${CMAKE_SOURCE_DIR}/kmeans_interface)
+  TARGET_LINK_LIBRARIES(${target} PUBLIC scann_proto_lib PRIVATE
+    scann_hwy_sort absl::base absl::flags absl::flags_parse absl::flat_hash_map
+    absl::flat_hash_set absl::log absl::check absl::status absl::statusor
+    absl::strings absl::str_format absl::synchronization absl::time
+    absl::random_random absl::hash)
+  # Match the contribution's x86 baseline; portability beyond this is follow-up.
+  # The CPU detector requires this platform macro even when -mavx2 is enabled.
+  TARGET_COMPILE_DEFINITIONS(${target} PRIVATE PLATFORM_IS_X86)
+  IF(MSVC)
+    TARGET_COMPILE_DEFINITIONS(${target} PRIVATE PLATFORM_WINDOWS)
+    TARGET_COMPILE_OPTIONS(${target} PRIVATE /arch:AVX2 /bigobj /w)
+  ELSE()
+    TARGET_COMPILE_OPTIONS(${target} PRIVATE
+      -mavx2 -mfma -msse4.1 -fpermissive -flax-vector-conversions -w)
+  ENDIF()
+ENDFOREACH()
+IF(TARGET scann_mutators)
+  # Name the archive by path so CMake does not expand its transitive link
+  # dependencies inside --whole-archive. scann_mysql already supplies them.
+  ADD_DEPENDENCIES(scann_mysql scann_mutators)
+  TARGET_LINK_LIBRARIES(scann_mysql INTERFACE
+    "-Wl,--push-state,--whole-archive" "$<TARGET_FILE:scann_mutators>"
+    "-Wl,--pop-state")
 ENDIF()
 TARGET_COMPILE_OPTIONS(scann_proto_lib PRIVATE ${SCANN_QUIET})
 
