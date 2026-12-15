@@ -22,7 +22,8 @@ VARIABLE_NAME LIKE '%rpl%' OR
 VARIABLE_NAME LIKE '%semi_sync%' OR
 VARIABLE_NAME LIKE '%slave%' OR
 VARIABLE_NAME LIKE '%source%') AND
-(VARIABLE_NAME NOT IN ('innodb_api_enable_binlog',
+(VARIABLE_NAME NOT IN ('duckdb_max_threads_per_query_rpl',
+'duckdb_source_set_insert_only_to_binlog', 'innodb_api_enable_binlog',
 'innodb_master_thread_disabled_debug', 'innodb_replication_delay'))
 ORDER BY VARIABLE_NAME;
 CREATE TABLE non_persisted (name VARCHAR(100) PRIMARY KEY);
