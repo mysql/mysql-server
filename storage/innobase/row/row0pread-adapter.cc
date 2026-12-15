@@ -160,6 +160,7 @@ dberr_t Parallel_reader_adapter::send_batch(
 
   dberr_t err{DB_SUCCESS};
 
+#ifdef HAVE_DUCKDB
   std::shared_ptr<mem_heap_t> heap(reader_thread_ctx->m_blob_heap,
                                    [](mem_heap_t *p) {
                                      if (p) mem_heap_free(p);
@@ -171,6 +172,9 @@ dberr_t Parallel_reader_adapter::send_batch(
 
   if (m_load_fn(m_thread_ctxs[thread_id], n_recs, rec_loc, partition_id,
                 &heap)) {
+#else
+  if (m_load_fn(m_thread_ctxs[thread_id], n_recs, rec_loc, partition_id)) {
+#endif  // HAVE_DUCKDB
     err = DB_INTERRUPTED;
     m_parallel_reader.set_error_state(DB_INTERRUPTED);
   }
@@ -202,14 +206,14 @@ dberr_t Parallel_reader_adapter::process_rows(
         return (err);
       }
 
-      /*
-        By now, we use shared_ptr to control blob_heap. So we do not need to
-        Empty the heap for the next batch
-      */
+#ifdef HAVE_DUCKDB
+      // The parallel copy consumer may retain the previous batch's BLOBs.
+      blob_heap = reader_thread_ctx->m_blob_heap;
+#else
+      if (blob_heap != nullptr) mem_heap_empty(blob_heap);
+#endif
     }
   }
-  /* blob_heap refers to the newest heap. */
-  blob_heap = reader_thread_ctx->m_blob_heap;
 
   mem_heap_t *heap{};
   ulint offsets_[REC_OFFS_NORMAL_SIZE];

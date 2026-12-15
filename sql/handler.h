@@ -5208,8 +5208,13 @@ class handler {
     std::numeric_limits<uint64_t>::max()
     @returns true if there is an error, false otherwise.
   */
+#ifdef HAVE_DUCKDB
   using Load_cbk = std::function<bool(void *cookie, uint nrows, void *rowdata,
                                       uint64_t partition_id, void *other)>;
+#else
+  using Load_cbk = std::function<bool(void *cookie, uint nrows, void *rowdata,
+                                      uint64_t partition_id)>;
+#endif  // HAVE_DUCKDB
 
   /**
     This callback is called by each parallel load thread when processing
