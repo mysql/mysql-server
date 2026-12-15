@@ -1252,14 +1252,17 @@ int ha_duckdb::delete_table(const char *, const dd::Table *dd_table) {
   std::string schema_name(dd_schema->name());
   std::string table_name(dd_table->name());
 
-  std::ostringstream query;
-  query << "USE " << myduck::quote_duckdb_ident(schema_name) << ";";
-  query << "DROP TABLE IF EXISTS " << myduck::quote_duckdb_ident(table_name)
-        << ";";
-  auto query_result = myduck::duckdb_query(ha_thd(), query.str());
-
-  if (query_result == nullptr) {
-    return HA_DUCKDB_DROP_TABLE_ERROR;
+  // USE also resolves MySQL schemas named temp or system, which DuckDB
+  // otherwise interprets as catalog names in a two-part table reference.
+  const std::string query = "USE " + myduck::quote_duckdb_ident(schema_name) +
+                            "; DROP TABLE IF EXISTS " +
+                            myduck::quote_duckdb_ident(table_name);
+  auto result = myduck::duckdb_query(thd, query);
+  for (auto *part = result.get(); part != nullptr; part = part->next.get()) {
+    if (part->HasError()) {
+      my_error(ER_DUCKDB_QUERY_ERROR, MYF(0), part->GetError().c_str());
+      return HA_DUCKDB_DROP_TABLE_ERROR;
+    }
   }
 
   thd->get_duckdb_context()->delete_appender(schema_name, table_name);

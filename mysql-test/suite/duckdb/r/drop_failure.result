@@ -1,0 +1,16 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+CALL dbms_duckdb.query('ALTER TABLE test.t RENAME TO t_backing');
+CALL dbms_duckdb.query('CREATE VIEW test.t AS SELECT * FROM test.t_backing');
+DROP TABLE t;
+ERROR HY000: [DuckDB] Execute sql failed. Catalog Error: Existing object t is of type View, trying to drop type Table
+SELECT TABLE_NAME, ENGINE FROM information_schema.tables
+WHERE table_schema='test' AND table_name='t';
+TABLE_NAME	ENGINE
+t	DUCKDB
+CALL dbms_duckdb.query('DROP VIEW test.t');
+CALL dbms_duckdb.query('ALTER TABLE test.t_backing RENAME TO t');
+SELECT id FROM t;
+id
+1
+DROP TABLE t;
