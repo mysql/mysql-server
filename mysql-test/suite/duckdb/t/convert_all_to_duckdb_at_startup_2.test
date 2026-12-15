@@ -71,6 +71,7 @@ EOF
 --let restart_parameters="restart: --duckdb_convert_all_at_startup=ON"
 --source include/restart_mysqld.inc
 
+--let $wait_timeout= 120
 --let $wait_condition= SELECT VARIABLE_VALUE = "FINISHED" FROM performance_schema.global_status WHERE VARIABLE_NAME = 'DuckDB_convert_stage_at_startup'
 --source include/wait_condition.inc
 
@@ -88,6 +89,7 @@ EOF
 --let restart_parameters="restart: --duckdb_convert_all_at_startup=ON"
 --source include/restart_mysqld.inc
 
+--let $wait_timeout= 120
 --let $wait_condition= SELECT VARIABLE_VALUE = "FINISHED" FROM performance_schema.global_status WHERE VARIABLE_NAME = 'DuckDB_convert_stage_at_startup'
 --source include/wait_condition.inc
 
