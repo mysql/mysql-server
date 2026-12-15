@@ -24,14 +24,21 @@
    along with this program; if not, write to the Free Software
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 
+#include "my_config.h"
+
 #include <unicode/parseerr.h>  // UParseError
 #include <unicode/utypes.h>    // UErrorCode
 
 namespace regexp {
 
+#ifdef HAVE_DUCKDB
 bool check_icu_status(UErrorCode status,
                       const UParseError *parse_error = nullptr,
                       bool caller_is_duckdb = false);
+#else
+bool check_icu_status(UErrorCode status,
+                      const UParseError *parse_error = nullptr);
+#endif  // HAVE_DUCKDB
 
 }  // namespace regexp
 

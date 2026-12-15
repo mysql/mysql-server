@@ -87,8 +87,12 @@ std::unordered_map<UErrorCode, int, UErrorCodeHash> error_map = {
     {U_REGEX_INVALID_FLAG, ER_REGEXP_INVALID_FLAG},
     {U_REGEX_NUMBER_TOO_BIG, ER_REGEX_NUMBER_TOO_BIG}};
 
+#ifdef HAVE_DUCKDB
 bool check_icu_status(UErrorCode status, const UParseError *parse_error,
                       bool caller_is_duckdb [[maybe_unused]]) {
+#else
+bool check_icu_status(UErrorCode status, const UParseError *parse_error) {
+#endif  // HAVE_DUCKDB
   if (status == U_ZERO_ERROR) return false;
 
   int const error_code = error_map[status];

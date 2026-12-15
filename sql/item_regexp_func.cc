@@ -161,7 +161,11 @@ bool Item_func_regexp::set_pattern() {
     return true;
   }
 
+#ifdef HAVE_DUCKDB
   return m_facade->SetPattern(pattern(), icu_flags, m_mem_root);
+#else
+  return m_facade->SetPattern(pattern(), icu_flags);
+#endif  // HAVE_DUCKDB
 }
 
 bool Item_func_regexp_instr::fix_fields(THD *thd, Item **arguments) {
@@ -214,7 +218,11 @@ longlong Item_func_regexp_instr::val_int() {
 
   std::optional<int32_t> result =
       m_facade->Find(subject(), pos.value(), occ.value(), retopt.value());
+#ifdef HAVE_DUCKDB
   if (!caller_is_duckdb && current_thd->is_error()) return error_int();
+#else
+  if (current_thd->is_error()) return error_int();
+#endif  // HAVE_DUCKDB
 
   if (result.has_value()) {
     null_value = false;
@@ -238,7 +246,11 @@ longlong Item_func_regexp_like::val_int() {
   */
   std::optional<bool> result =
       m_facade->Matches(subject(), position().value(), occurrence().value());
+#ifdef HAVE_DUCKDB
   if (!caller_is_duckdb && current_thd->is_error()) return error_int();
+#else
+  if (current_thd->is_error()) return error_int();
+#endif  // HAVE_DUCKDB
 
   if (result.has_value()) {
     null_value = false;
@@ -307,7 +319,11 @@ String *Item_func_regexp_replace::val_str(String *buf) {
   buf->set_charset(collation.collation);
   String *result = m_facade->Replace(subject(), replacement(), pos.value(),
                                      occ.value(), buf);
+#ifdef HAVE_DUCKDB
   if (!caller_is_duckdb && current_thd->is_error()) return error_str();
+#else
+  if (current_thd->is_error()) return error_str();
+#endif  // HAVE_DUCKDB
 
   null_value = (result == nullptr);
   return result;
@@ -344,7 +360,11 @@ String *Item_func_regexp_substr::val_str(String *buf) {
   }
   buf->set_charset(collation.collation);
   String *result = m_facade->Substr(subject(), pos.value(), occ.value(), buf);
+#ifdef HAVE_DUCKDB
   if (!caller_is_duckdb && current_thd->is_error()) return error_str();
+#else
+  if (current_thd->is_error()) return error_str();
+#endif  // HAVE_DUCKDB
 
   null_value = (result == nullptr);
   return result;
