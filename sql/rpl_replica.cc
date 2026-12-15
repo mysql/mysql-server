@@ -5067,7 +5067,7 @@ static int exec_relay_log_event(THD *thd, Relay_log_info *rli,
         return 1;
     }
 
-    if (myduck::global_mode == myduck::enum_modes::DUCKDB_ON &&
+    if (myduck::global_mode_on() &&
         (ev->get_type_code() == mysql::binlog::event::GTID_LOG_EVENT ||
          ev->get_type_code() == mysql::binlog::event::GTID_TAGGED_LOG_EVENT) &&
         rli->get_global_duckdb_idempotent_flag()) {

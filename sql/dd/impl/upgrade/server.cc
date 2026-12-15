@@ -1730,4 +1730,6 @@ bool I_S_upgrade_required() {
 }  // namespace upgrade
 }  // namespace dd
 
+#ifdef HAVE_DUCKDB
 #include "server_ext.cc"
+#endif  // HAVE_DUCKDB

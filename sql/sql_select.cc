@@ -579,6 +579,7 @@ bool Sql_cmd_dml::prepare(THD *thd) {
   lex->set_using_hypergraph_optimizer(
       thd->optimizer_switch_flag(OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER));
 
+#ifdef HAVE_DUCKDB
   if (lex->sql_command == SQLCOM_SELECT) {
     bool exist_duckdb_table = false;
     bool exist_other_table = false;
@@ -605,6 +606,7 @@ bool Sql_cmd_dml::prepare(THD *thd) {
       }
     }
   }
+#endif  // HAVE_DUCKDB
 
   if (thd->lex->validate_use_in_old_optimizer()) {
     return true;

@@ -4938,6 +4938,7 @@ struct LEX : public Query_tables_list {
   void reset_rewrite_required() { rewrite_required = false; }
   bool is_rewrite_required() { return rewrite_required; }
 
+#ifdef HAVE_DUCKDB
   /** Check table engine type in entire statement. */
   void check_table_engine_type(bool &exist_duckdb_table,
                                bool &exist_other_table,
@@ -4977,8 +4978,13 @@ struct LEX : public Query_tables_list {
 
  public:
   bool use_duckdb_computation_engine{false};
+#endif  // HAVE_DUCKDB
   /** When this parameter is true, we will not perform any SQL rewrite. */
+#ifdef HAVE_DUCKDB
   bool optimizer_rewrite_enabled{false};
+#else
+  static constexpr bool optimizer_rewrite_enabled = true;
+#endif
 };
 
 /**

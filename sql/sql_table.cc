@@ -8317,9 +8317,11 @@ bool mysql_prepare_create_table(
   DBUG_TRACE;
 
   /* Do some modification for duckdb. */
+#ifdef HAVE_DUCKDB
   if (myduck::prepare_create_duckdb_table(thd, create_info, alter_info)) {
     return true;
   }
+#endif  // HAVE_DUCKDB
 
   /*
     Validation of table properties.
@@ -9047,12 +9049,14 @@ static Table_exists_result check_if_table_exists(
   return {false, false};
 }
 
+#ifdef HAVE_DUCKDB
 static bool has_primary_key(Alter_info *alter_info) {
   for (auto &key : alter_info->key_list) {
     if (key->type == KEYTYPE_PRIMARY) return true;
   }
   return false;
 }
+#endif
 
 bool validate_secondary_engine_temporary_table(THD *thd,
                                                HA_CREATE_INFO *create_info) {
@@ -9670,7 +9674,9 @@ static bool create_table_impl(
                        internal_tmp_table));
 
   /* Force convert InnoDB to DuckDB. */
+#ifdef HAVE_DUCKDB
   force_convert_engine(thd, db, create_info);
+#endif  // HAVE_DUCKDB
 
   if (check_engine(db, table_name, create_info)) return true;
 
@@ -9916,11 +9922,13 @@ static bool create_table_impl(
   if (thd->variables.keep_files_on_create)
     create_info->options |= HA_CREATE_KEEP_FILES;
 
+#ifdef HAVE_DUCKDB
   if (create_info->db_type->db_type == DB_TYPE_DUCKDB &&
       duckdb_require_primary_key && !has_primary_key(alter_info)) {
     my_error(ER_REQUIRES_PRIMARY_KEY, MYF(0));
     return true;
   }
+#endif  // HAVE_DUCKDB
 
   StringBuffer<STRING_BUFFER_USUAL_SIZE> engine_attr_buffer;
   if (convert_to_engine_attribute(thd, create_info, engine_attr_buffer)) {
@@ -10973,7 +10981,9 @@ bool mysql_create_table(THD *thd, Table_ref *create_table,
   DBUG_TRACE;
 
   /* Force convert InnoDB to DuckDB. */
+#ifdef HAVE_DUCKDB
   force_convert_engine(thd, create_table->db, create_info);
+#endif  // HAVE_DUCKDB
 
   handlerton *actual_hton = get_viable_handlerton_for_create(
       thd, create_table->table_name, *create_info);
@@ -17650,6 +17660,7 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
     }
   }
 
+#ifdef HAVE_DUCKDB
   /* Force convert InnoDB to DuckDB. */
   force_convert_engine(thd, table_list->table, table_list->db, new_db,
                        create_info);
@@ -17664,7 +17675,7 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
       alter_info->requested_lock = Alter_info::ALTER_TABLE_LOCK_DEFAULT;
     }
   }
-
+#endif  // HAVE_DUCKDB
   // Check tablespace name validity for the relevant engine.
   {
     // If there is no target handlerton, use the current.
@@ -18152,6 +18163,7 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
     if (create_field->change != nullptr) columns.emplace(create_field->change);
   }
 
+#ifdef HAVE_DUCKDB
   /*
     For duckdb, non-primary key is removed, if master do DDL on non-primary key,
     or constraint, slave DDL will fail. So we need to remove related DDL
@@ -18161,6 +18173,7 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
     DROP_ANY_CONSTRAINT, ENFORCE_ANY_CONSTRAINT, SUSPEND_ANY_CONSTRAINT
   */
   myduck::prepare_alter_duckdb_table(thd, create_info, alter_info);
+#endif  // HAVE_DUCKDB
 
   /*
     Type of a constraint marked for DROP with DROP CONSTRAINT clause is unknown.
@@ -18912,10 +18925,12 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
       goto err_new_table_cleanup;
     }
 
+#ifdef HAVE_DUCKDB
     if (new_db_type->db_type == DB_TYPE_DUCKDB &&
         old_db_type->db_type == DB_TYPE_INNODB) {
       thd->get_rds_context().set_copy_ddl_from_innodb_to_duckdb(true);
     }
+#endif
 
     if (ha_create_table(thd, alter_ctx.get_tmp_path(), alter_ctx.new_db,
                         alter_ctx.tmp_name, create_info, false, true,
@@ -18975,10 +18990,12 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
       goto err_new_table_cleanup;
     });
 
+#ifdef HAVE_DUCKDB
     if (new_db_type->db_type == DB_TYPE_DUCKDB &&
         old_db_type->db_type == DB_TYPE_DUCKDB) {
       thd->get_rds_context().set_copy_ddl_from_duckdb_to_duckdb(true);
     }
+#endif
 
     if (copy_data_between_tables(thd, thd->m_stage_progress_psi, table,
                                  new_table, alter_info->create_list, &copied,
@@ -19526,10 +19543,12 @@ end_temporary:
   return false;
 
 err_new_table_cleanup:
+#ifdef HAVE_DUCKDB
   /* Cleanup tmp DuckDB table. */
   if (thd->get_rds_context().is_copy_ddl_from_innodb_to_duckdb()) {
     myduck::cleanup_tmp_table(thd, alter_ctx.new_db, alter_ctx.tmp_name);
   }
+#endif  // HAVE_DUCKDB
 
   if (create_info->options & HA_LEX_CREATE_TMP_TABLE) {
     if (new_table)
@@ -19592,12 +19611,14 @@ err_new_table_cleanup:
   return true;
 
 err_with_mdl:
+#ifdef HAVE_DUCKDB
   /* Cleanup tmp DuckDB table. */
   if (thd->get_rds_context().is_copy_ddl_from_innodb_to_duckdb()) {
     myduck::cleanup_tmp_table(thd, alter_ctx.new_db, alter_ctx.tmp_name);
     /* New DuckDB table may have been renamed, so cleanup it again. */
     myduck::cleanup_tmp_table(thd, alter_ctx.new_db, alter_ctx.new_alias);
   }
+#endif  // HAVE_DUCKDB
 
   /*
     An error happened while we were holding exclusive name metadata lock
@@ -19725,6 +19746,7 @@ static int copy_data_between_tables(
     Alter_info::enum_enable_or_disable keys_onoff, Alter_table_ctx *alter_ctx) {
   DBUG_TRACE;
 
+#ifdef HAVE_DUCKDB
   if (thd->get_rds_context().is_copy_ddl_from_innodb_to_duckdb() &&
       thd->variables.duckdb_copy_ddl_threads > 1) {
     return parallel_copy_data_between_tables(thd, psi, from, to, create, copied,
@@ -19736,7 +19758,7 @@ static int copy_data_between_tables(
     return copy_data_between_duckdb_tables(thd, psi, from, to, create, copied,
                                            deleted, alter_ctx);
   }
-
+#endif  // HAVE_DUCKDB
   int error;
   Copy_field *copy, *copy_end;
   Field **ptr;

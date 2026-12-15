@@ -7,6 +7,8 @@ SELECT COUNT(*) AS duckdb_plugins
   FROM information_schema.plugins WHERE plugin_name = 'duckdb';
 SHOW GLOBAL VARIABLES WHERE Variable_name LIKE '%duckdb%' OR Variable_name = 'ignore_index_hint_error';
 
+SHOW GLOBAL STATUS LIKE '%duckdb%';
+
 --error ER_UNKNOWN_STORAGE_ENGINE
 CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE=DuckDB;
 --error ER_SP_DOES_NOT_EXIST

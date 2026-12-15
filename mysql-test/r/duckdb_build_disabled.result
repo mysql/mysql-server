@@ -4,6 +4,8 @@ duckdb_plugins
 0
 SHOW GLOBAL VARIABLES WHERE Variable_name LIKE '%duckdb%' OR Variable_name = 'ignore_index_hint_error';
 Variable_name	Value
+SHOW GLOBAL STATUS LIKE '%duckdb%';
+Variable_name	Value
 CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE=DuckDB;
 ERROR 42000: Unknown storage engine 'DuckDB'
 CALL dbms_duckdb.query('SELECT 42');

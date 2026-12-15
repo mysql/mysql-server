@@ -530,6 +530,7 @@ struct System_variables {
     @sa Sys_enable_cascade_triggers
   */
   bool enable_cascade_triggers;
+#ifdef HAVE_DUCKDB
   bool duckdb_force_no_collation;
   /**
     Used to specify the explain query type in duckdb engine.
@@ -553,6 +554,7 @@ struct System_variables {
   bool duckdb_psmt_cursor_send_extra_eof;
 
   bool duckdb_prefer_high_precision;
+#endif  // HAVE_DUCKDB
 };
 
 static_assert(std::is_trivially_copyable<System_variables>::value);
@@ -630,12 +632,14 @@ struct System_status_var {
   /* Number of statements sent from the client. */
   ulonglong questions;
 
+#ifdef HAVE_DUCKDB
   ulonglong com_duckdb_select;
   ulonglong com_duckdb_insert;
   ulonglong com_duckdb_update;
   ulonglong com_duckdb_delete;
   ulonglong com_duckdb_insert_select;
   ulonglong com_duckdb_explain;
+#endif  // HAVE_DUCKDB
 
   /// How many queries have been executed on a secondary storage engine.
   ulonglong secondary_engine_execution_count;

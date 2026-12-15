@@ -666,7 +666,6 @@ SET(SQL_SHARED_SOURCES
   reference_caching_setup.cc
   sql_event_tracking_to_audit_event_mapping.cc
   command_mapping.cc
-  sql_table_ext.cc
   common/component.cc
   package/package.cc
   package/package_cache.cc
@@ -675,15 +674,16 @@ SET(SQL_SHARED_SOURCES
   package/package_parse.cc
   package/proc_dummy.cc
   package/show_native_procedure.cc
-  duckdb/duckdb_log.cc
-  duckdb/duckdb_table.cc
-  duckdb/duckdb_timezone.cc
-  duckdb/duckdb_config.cc
   )
 
 IF(HAVE_DUCKDB)
   LIST(APPEND SQL_SHARED_SOURCES
     sys_vars_ext.cc
+    sql_table_ext.cc
+    duckdb/duckdb_log.cc
+    duckdb/duckdb_table.cc
+    duckdb/duckdb_timezone.cc
+    duckdb/duckdb_config.cc
     duckdb/duckdb_manager.cc
     duckdb/duckdb_query.cc
     duckdb/duckdb_proc.cc

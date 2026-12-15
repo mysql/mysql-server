@@ -114,7 +114,9 @@
 #include "sql/sql_error.h"
 #include "sql/sql_list.h"
 #include "sql/sql_plugin_ref.h"
+#ifdef HAVE_DUCKDB
 #include "sql/sql_rds_context.h"
+#endif
 #include "sql/sys_vars_resource_mgr.h"  // Session_sysvar_resource_manager
 #include "sql/system_variables.h"       // system_variables
 #include "sql/transaction_info.h"       // Ha_trx_info
@@ -368,7 +370,9 @@ class Query_arena {
   MEM_ROOT *mem_root;  // Pointer to current memroot
   /// To check whether a reprepare operation is active
   bool is_repreparing{false};
+#ifdef HAVE_DUCKDB
   bool is_duckdb_cursor_disabled{false};
+#endif  // HAVE_DUCKDB
   /*
     The states reflects three different life cycles for three
     different types of statements:
@@ -4901,7 +4905,9 @@ class THD : public MDL_context_owner,
   unsigned long bind_parameter_values_count;
 
  public:
+#ifdef HAVE_DUCKDB
   myduck::DuckdbThdContext *duckdb_context = nullptr;
+#endif  // HAVE_DUCKDB
 
  public:
   /**
@@ -5021,10 +5027,12 @@ class THD : public MDL_context_owner,
   void dec_fk_cascade_chain_tables() { m_fk_cascade_chain_tables--; }
   void reset_fk_cascade_chain_tables() { m_fk_cascade_chain_tables = 0; }
 
+#ifdef HAVE_DUCKDB
   THD_rds_context m_rds_context;
 
  public:
   THD_rds_context &get_rds_context() { return m_rds_context; }
+#endif
 };
 
 /**

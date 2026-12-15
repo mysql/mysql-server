@@ -2361,6 +2361,7 @@ static bool fill_dd_table_from_create_info(
   tab_obj->set_secondary_engine_attribute(
       create_info->secondary_engine_attribute);
 
+#ifdef HAVE_DUCKDB
   /*
     For DuckDB, we save auto_increment_value(from create_info) in the
     table se_private_data.
@@ -2369,7 +2370,7 @@ static bool fill_dd_table_from_create_info(
       create_info->auto_increment_value != 0)
     tab_obj->se_private_data().set(myduck::DUCKDB_AUTO_INC,
                                    create_info->auto_increment_value);
-
+#endif  // HAVE_DUCKDB
   // TODO-MYSQL_VERSION: We decided not to store MYSQL_VERSION_ID ?
   //
   //       If we are to introduce this version we need to explain when

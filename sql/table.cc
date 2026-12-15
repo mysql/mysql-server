@@ -6548,6 +6548,7 @@ bool Table_ref::process_index_hints(const THD *thd, TABLE *tbl) {
           the index/key part and print an warning message when the index
           does not exist.
         */
+#ifdef HAVE_DUCKDB
         if (ignore_index_hint_error || !thd->lex->optimizer_rewrite_enabled) {
           push_warning_printf(const_cast<THD *>(thd), Sql_condition::SL_WARNING,
                               ER_KEY_DOES_NOT_EXITS,
@@ -6555,6 +6556,7 @@ bool Table_ref::process_index_hints(const THD *thd, TABLE *tbl) {
                               hint->key_name.str, alias);
           continue;
         }
+#endif  // HAVE_DUCKDB
 
         my_error(ER_KEY_DOES_NOT_EXITS, MYF(0), hint->key_name.str, alias);
         return true;

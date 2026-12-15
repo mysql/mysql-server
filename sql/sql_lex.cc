@@ -512,8 +512,10 @@ void LEX::reset() {
       SUPPORTED_IN_BOTH_OPTIMIZERS);
 
   sp_chistics.reset();
+#ifdef HAVE_DUCKDB
   use_duckdb_computation_engine = false;
   optimizer_rewrite_enabled = true;
+#endif  // HAVE_DUCKDB
 }
 
 /**

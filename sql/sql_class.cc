@@ -903,8 +903,6 @@ THD::THD(bool enable_plugins)
   debug_binlog_xid_last.reset();
 #endif
 
-  duckdb_context = nullptr;
-
   set_system_user(false);
   set_connection_admin(false);
   m_mem_cnt.set_thd(this);

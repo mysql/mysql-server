@@ -147,6 +147,7 @@ static void find_and_set_explicit_duration_for_schema_mdl(
   }
 }
 
+#ifdef HAVE_DUCKDB
 /**
   Redirect a single-pair cross-schema RENAME TABLE on a DuckDB table to
   mysql_alter_table(), so that the existing copy-DDL path used by
@@ -188,7 +189,7 @@ static bool redirect_duckdb_cross_schema_rename_to_alter(
   return mysql_alter_table(thd, new_t->db, new_t->table_name, &create_info,
                            alter_t, &alter_info);
 }
-
+#endif  // HAVE_DUCKDB
 /**
   Rename tables from the list.
 
@@ -213,6 +214,7 @@ bool mysql_rename_tables(THD *thd, Table_ref *table_list) {
     redirect to mysql_alter_table (single-pair) or fail the whole statement
     (multi-pair).
   */
+#ifdef HAVE_DUCKDB
   if (myduck::global_mode == myduck::DUCKDB_ON) {
     bool any_duckdb_cross_schema = false;
     Table_ref *cross_old = nullptr;
@@ -273,6 +275,7 @@ bool mysql_rename_tables(THD *thd, Table_ref *table_list) {
           "multi-pair RENAME TABLE");
     }
   }
+#endif  // HAVE_DUCKDB
 
   /*
     The below Auto_releaser allows to keep uncommitted versions of data-

@@ -423,6 +423,7 @@ bool Sql_cmd_create_table::execute(THD *thd) {
     }
     if (validate_use_secondary_engine(lex)) return true;
 
+#ifdef HAVE_DUCKDB
     bool exist_duckdb_table = false;
     bool exist_other_table = false;
     /**
@@ -442,7 +443,7 @@ bool Sql_cmd_create_table::execute(THD *thd) {
                "satement");
       return true;
     }
-
+#endif  // HAVE_DUCKDB
     result->set_two_fields(&create_info, &alter_info);
 
     // For objects acquired during table creation.

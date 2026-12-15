@@ -3045,9 +3045,11 @@ int Log_event::apply_event(Relay_log_info *rli) {
       }
     }
 
+#ifdef HAVE_DUCKDB
     if (myduck::duckdb_log_options & LOG_DUCKDB_MULTI_TRX_BATCH_DETAIL) {
       myduck::log_duckdb_apply_event_type(get_type_str());
     }
+#endif  // HAVE_DUCKDB
 #ifdef HAVE_DUCKDB
     if (rli->info_thd->get_duckdb_context(false) != nullptr &&
         rli->info_thd->get_duckdb_context()->need_implicit_commit_batch(this)) {
@@ -13945,10 +13947,12 @@ int Gtid_log_event::do_apply_event(Relay_log_info const *rli) {
         rli->m_assign_gtids_to_anonymous_transactions_info.get_sidno();
   }
 
+#ifdef HAVE_DUCKDB
   if (myduck::duckdb_log_options & LOG_DUCKDB_MULTI_TRX_BATCH_DETAIL) {
     myduck::log_duckdb_gtid("set gtid_next when apply Gtid_log_event",
                             spec.type, spec.gtid.sidno, spec.gtid.gno);
   }
+#endif  // HAVE_DUCKDB
 
   // set_gtid_next releases global_tsid_lock
   if (set_gtid_next(thd, spec))

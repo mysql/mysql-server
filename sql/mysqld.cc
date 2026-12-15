@@ -1304,7 +1304,9 @@ handlerton *heap_hton;
 handlerton *temptable_hton;
 handlerton *myisam_hton;
 handlerton *innodb_hton;
+#ifdef HAVE_DUCKDB
 handlerton *myduck_hton;
+#endif  // HAVE_DUCKDB
 
 char *opt_disabled_storage_engines;
 uint opt_server_id_bits = 0;
@@ -1431,6 +1433,7 @@ bool host_cache_size_specified = false;
 bool table_definition_cache_specified = false;
 ulong locked_account_connection_count = 0;
 
+#ifdef HAVE_DUCKDB
 bool duckdb_convert_all_at_startup = false;
 bool duckdb_convert_all_at_startup_ignore_error = false;
 uint duckdb_convert_all_at_startup_threads = 0;
@@ -1438,6 +1441,7 @@ bool duckdb_convert_all_skip_mtr_db = false;
 std::atomic<bool> on_duckdb_convert_progress = false;
 bool duckdb_convert_tables_with_generated_columns = true;
 bool duckdb_support_auto_increment = false;
+#endif  // HAVE_DUCKDB
 
 ulonglong global_conn_mem_limit = 0;
 ulonglong global_conn_memory_status_limit = 0;
@@ -2810,9 +2814,11 @@ static void clean_up(bool print_message) {
 
   authentication_policy::deinit();
   denit_command_maps();
+#ifdef HAVE_DUCKDB
   if (!opt_initialize && duckdb_convert_all_at_startup) {
     dd::upgrade::myduck::stop_duckdb_convertor_thread();
   }
+#endif  // HAVE_DUCKDB
 
   ha_pre_dd_shutdown();
   dd::shutdown();
@@ -4775,6 +4781,7 @@ SHOW_VAR com_status_vars[] = {
     {"native_trans_proc",
      (char *)offsetof(System_status_var, com_stat[(uint)SQLCOM_TRANS_PROC]),
      SHOW_LONG_STATUS, SHOW_SCOPE_ALL},
+#ifdef HAVE_DUCKDB
     {"duckdb_select", (char *)offsetof(System_status_var, com_duckdb_select),
      SHOW_LONG_STATUS, SHOW_SCOPE_ALL},
     {"duckdb_insert", (char *)offsetof(System_status_var, com_duckdb_insert),
@@ -4788,6 +4795,7 @@ SHOW_VAR com_status_vars[] = {
      SHOW_LONG_STATUS, SHOW_SCOPE_ALL},
     {"duckdb_explain", (char *)offsetof(System_status_var, com_duckdb_explain),
      SHOW_LONG_STATUS, SHOW_SCOPE_ALL},
+#endif  // HAVE_DUCKDB
     {NullS, NullS, SHOW_LONG, SHOW_SCOPE_ALL}};
 
 LEX_CSTRING sql_statement_names[(uint)SQLCOM_END + 1];
@@ -6822,30 +6830,34 @@ int init_common_variables() {
   if (add_status_vars(status_vars)) return 1;  // an error was already reported
 
 #ifndef NDEBUG
-  /*
-    We have few debug-only commands in com_status_vars, only visible in debug
-    builds. for simplicity we enable the assert only in debug builds
+    /*
+      We have few debug-only commands in com_status_vars, only visible in debug
+      builds. for simplicity we enable the assert only in debug builds
 
-    There are 8 Com_ variables which don't have corresponding SQLCOM_ values:
-    (TODO strictly speaking they shouldn't be here, should not have Com_ prefix
-    that is. Perhaps Stmt_ ? Comstmt_ ? Prepstmt_ ?)
+      There are 8 Com_ variables which don't have corresponding SQLCOM_ values:
+      (TODO strictly speaking they shouldn't be here, should not have Com_
+      prefix that is. Perhaps Stmt_ ? Comstmt_ ? Prepstmt_ ?)
 
-      Com_admin_commands       => com_other
-      Com_stmt_close           => com_stmt_close
-      Com_stmt_execute         => com_stmt_execute
-      Com_stmt_fetch           => com_stmt_fetch
-      Com_stmt_prepare         => com_stmt_prepare
-      Com_stmt_reprepare       => com_stmt_reprepare
-      Com_stmt_reset           => com_stmt_reset
-      Com_stmt_send_long_data  => com_stmt_send_long_data
+        Com_admin_commands       => com_other
+        Com_stmt_close           => com_stmt_close
+        Com_stmt_execute         => com_stmt_execute
+        Com_stmt_fetch           => com_stmt_fetch
+        Com_stmt_prepare         => com_stmt_prepare
+        Com_stmt_reprepare       => com_stmt_reprepare
+        Com_stmt_reset           => com_stmt_reset
+        Com_stmt_send_long_data  => com_stmt_send_long_data
 
-    With this correction the number of Com_ variables (number of elements in
-    the array, excluding the last element - terminator) must match the number
-    of SQLCOM_ constants.
-  */
-  static_assert(sizeof(com_status_vars) / sizeof(com_status_vars[0]) - 1 ==
-                    SQLCOM_END + 13,
-                "");
+      With this correction the number of Com_ variables (number of elements in
+      the array, excluding the last element - terminator) must match the number
+      of SQLCOM_ constants.
+    */
+#ifdef HAVE_DUCKDB
+  constexpr size_t duckdb_counters = 6;
+#else
+  constexpr size_t duckdb_counters = 0;
+#endif
+  static_assert(std::size(com_status_vars) - 1 ==
+                SQLCOM_END + 7 + duckdb_counters);
 #endif
 
   if (get_options(&remaining_argc, &remaining_argv)) return 1;
@@ -10303,9 +10315,11 @@ int mysqld_main(int argc, char **argv)
 
   register_server_telemetry_loggers();
   /** Alter all tables to duckdb. */
+#ifdef HAVE_DUCKDB
   if (!opt_initialize && myduck::global_mode_on()) {
     dd::upgrade::myduck::create_duckdb_convertor_thread();
   }
+#endif  // HAVE_DUCKDB
 
   DBUG_PRINT("info", ("Block, listening for incoming connections"));
 
@@ -12223,9 +12237,11 @@ SHOW_VAR status_vars[] = {
     {"option_tracker_usage:JSON Duality View",
      reinterpret_cast<char *>(&option_tracker_json_duality_view_usage_count),
      SHOW_LONGLONG, SHOW_SCOPE_GLOBAL},
+#ifdef HAVE_DUCKDB
     {"DuckDB_convert_stage_at_startup",
      (char *)&dd::upgrade::myduck::show_convert_stage, SHOW_FUNC,
      SHOW_SCOPE_GLOBAL},
+#endif  // HAVE_DUCKDB
     {NullS, NullS, SHOW_FUNC, SHOW_SCOPE_ALL}};
 
 void add_terminator(vector<my_option> *options) {

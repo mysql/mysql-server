@@ -1900,6 +1900,7 @@ void mysqld_stmt_execute(THD *thd, Prepared_statement *stmt, bool has_new_types,
   if (!stmt->set_parameters(thd, &expanded_query, has_new_types, parameters)) {
     bool open_cursor = execute_flags & (ulong)CURSOR_TYPE_READ_ONLY;
 
+#ifdef HAVE_DUCKDB
     if (open_cursor && stmt->m_lex &&
         stmt->m_lex->use_duckdb_computation_engine) {
       open_cursor = false;
@@ -1907,7 +1908,7 @@ void mysqld_stmt_execute(THD *thd, Prepared_statement *stmt, bool has_new_types,
     } else {
       stmt->m_arena.is_duckdb_cursor_disabled = false;
     }
-
+#endif  // HAVE_DUCKDB
     stmt->execute_loop(thd, &expanded_query, open_cursor);
   }
 
@@ -3123,6 +3124,7 @@ bool Prepared_statement::execute_loop(THD *thd, String *expanded_query,
     need_reprepare = true;
   }
 
+#ifdef HAVE_DUCKDB
   // If dudkcdb_sql_normalization changes between the prepare and execute, we
   // need to reprepare.
   if (m_lex->use_duckdb_computation_engine &&
@@ -3132,7 +3134,7 @@ bool Prepared_statement::execute_loop(THD *thd, String *expanded_query,
         !m_lex->optimizer_rewrite_enabled))) {
     if (reprepare(thd)) return true;
   }
-
+#endif  // HAVE_DUCKDB
   while (true) {
     if (need_reprepare) {
       error = reprepare(thd);

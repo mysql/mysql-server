@@ -521,6 +521,7 @@ bool Sql_cmd_insert_values::execute_inner(THD *thd) {
 
   TABLE *const insert_table = lex->insert_table_leaf->table;
 
+#ifdef HAVE_DUCKDB
   /** REPLACE statement is not supported yet. */
   if (thd->lex->sql_command == SQLCOM_REPLACE) {
     bool exist_duckdb_table = false;
@@ -543,6 +544,7 @@ bool Sql_cmd_insert_values::execute_inner(THD *thd) {
   if (unlikely(myduck::is_duckdb_table(insert_table))) {
     thd->status_var.com_duckdb_insert++;
   }
+#endif  // HAVE_DUCKDB
   if (duplicates == DUP_UPDATE || duplicates == DUP_REPLACE)
     prepare_for_positional_update(insert_table, table_list);
 

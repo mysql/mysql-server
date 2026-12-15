@@ -520,8 +520,10 @@ static bool is_storage_engine_name_externally_disabled(const char *name) {
 bool ha_is_externally_disabled(const handlerton &htnr) {
   const char *se_name = ha_resolve_storage_engine_name(&htnr);
   assert(se_name != nullptr);
-  return (myduck::is_disabled(htnr) ||
-          is_storage_engine_name_externally_disabled(se_name));
+#ifdef HAVE_DUCKDB
+  if (myduck::is_disabled(htnr)) return true;
+#endif
+  return is_storage_engine_name_externally_disabled(se_name);
 }
 
 // Check if storage engine is disabled for table/tablespace creation.
@@ -887,9 +889,11 @@ int ha_initialize_handlerton(st_plugin_int *plugin) {
     case DB_TYPE_INNODB:
       innodb_hton = hton;
       break;
+#ifdef HAVE_DUCKDB
     case DB_TYPE_DUCKDB:
       myduck_hton = hton;
       break;
+#endif  // HAVE_DUCKDB
     default:
       break;
   };

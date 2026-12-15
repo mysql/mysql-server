@@ -412,6 +412,7 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
       table->triggers->has_triggers(TRG_EVENT_UPDATE, TRG_ACTION_AFTER);
 
   /** There may be subqueries in the update statement. */
+#ifdef HAVE_DUCKDB
   bool exist_duckdb_table = false;
   bool exist_other_table = false;
   Table_ref *non_duckdb_table;
@@ -429,7 +430,6 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
     return true;
   }
 
-#ifdef HAVE_DUCKDB
   if (myduck::is_duckdb_table(table)) {
     ha_rows duckdb_update_rows = 0;
     std::string query(thd->query().str);

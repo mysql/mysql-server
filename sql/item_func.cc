@@ -7635,8 +7635,10 @@ bool Item_func_get_system_var::resolve_type(THD *) {
   return false;
 }
 
-void Item_func_get_system_var::print(const THD *, String *str,
-                                     enum_query_type query_type) const {
+void Item_func_get_system_var::print(
+    const THD *, String *str,
+    [[maybe_unused]] enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     // For DuckDB rewrite, replace system variable references (e.g.,
     // @@session.time_zone) with their actual values, since DuckDB does not
@@ -7685,6 +7687,7 @@ void Item_func_get_system_var::print(const THD *, String *str,
     }
     return;
   }
+#endif  // HAVE_DUCKDB
   str->append(item_name);
 }
 uint64_t Item_func_get_system_var::hash() {

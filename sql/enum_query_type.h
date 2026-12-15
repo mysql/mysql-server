@@ -24,6 +24,8 @@
 #ifndef ENUM_QUERY_TYPE_INCLUDED
 #define ENUM_QUERY_TYPE_INCLUDED
 
+#include "my_config.h"
+
 /**
    Query type constants (usable as bitmap flags).
 */
@@ -99,7 +101,11 @@ enum enum_query_type {
    */
   QT_HIDE_ROLLUP_FUNCTIONS = (1 << 14),
 
+#ifdef HAVE_DUCKDB
   QT_DUCKDB_REWRITE = (1 << 15)
+#else
+  QT_DUCKDB_REWRITE = 0
+#endif
 
 };
 

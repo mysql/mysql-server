@@ -5498,10 +5498,12 @@ void dispatch_sql_command(THD *thd, Parser_state *parser_state, bool is_retry) {
   thd->end_statement();
   thd->cleanup_after_query();
 
+#ifdef HAVE_DUCKDB
   /** rpl sql_thread directly calls dispatch_sql_command, this flag needs to be
   reset for it. */
   thd->get_rds_context().set_copy_ddl_from_innodb_to_duckdb(false);
   thd->get_rds_context().set_copy_ddl_from_duckdb_to_duckdb(false);
+#endif
 
   assert(thd->change_list.is_empty());
 
