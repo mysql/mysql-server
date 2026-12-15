@@ -1,0 +1,34 @@
+--- a/src/function/scalar/strftime_format.cpp
++++ b/src/function/scalar/strftime_format.cpp
+@@ -402,16 +402,25 @@
+ 		break;
+ 	}
+ 	case StrTimeSpecifier::DAY_OF_MONTH_WITH_SUFFIX: {
+-		int32_t v = data[2] % 100;
+-		target = Write2(target, UnsafeNumericCast<uint8_t>(data[2] % 100));
+-		if (v == 1) {
++		const auto day = UnsafeNumericCast<uint8_t>(data[2]);
++		target = Write2(target, day);
++		switch (day) {
++		case 1:
++		case 21:
++		case 31:
+ 			target = WriteString(target, "st");
+-		} else if (v == 2) {
++			break;
++		case 2:
++		case 22:
+ 			target = WriteString(target, "nd");
+-		} else if (v == 3) {
++			break;
++		case 3:
++		case 23:
+ 			target = WriteString(target, "rd");
+-		} else {
++			break;
++		default:
+ 			target = WriteString(target, "th");
++			break;
+ 		}
+ 		break;
+ 	}

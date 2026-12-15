@@ -46,7 +46,8 @@ FUNCTION(MYSQL_UNPACK_DUCKDB package build_root source_out key_out)
     "${package}/patches/02-parse-cgroup-memory-limits.patch"
     "${package}/patches/03-detect-native-platform.patch"
     "${package}/patches/04-disable-external-extension-loading.patch"
-    "${package}/patches/05-export-static-bundle-inputs.patch")
+    "${package}/patches/05-export-static-bundle-inputs.patch"
+    "${package}/patches/06-format-day-ordinal.patch")
   SET_PROPERTY(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}" ${patches})
   SET(fingerprint "${actual}")
   FOREACH(patch IN LISTS patches)
