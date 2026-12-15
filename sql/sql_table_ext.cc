@@ -32,9 +32,8 @@ this program; if not, write to the Free Software Foundation, Inc.,
 #include "scope_guard.h"
 #include "sql/create_field.h"
 #include "sql/derror.h"
-#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_query.h"
-#endif
+#include "sql/duckdb/duckdb_sql_quote.h"
 #include "sql/handler.h"
 #include "sql/histograms/table_histograms.h"
 #include "sql/item.h"
@@ -913,84 +912,38 @@ bool is_not_nullable_uk(Key_spec *key, Alter_info *alter_info) {
 
   @return 0 if success, otherwise error code.
 */
-int copy_data_use_select_insert(THD *thd, PSI_stage_progress *psi, TABLE *from,
-                                TABLE *to, Copy_field *copy,
-                                Copy_field *copy_end, ulong &found_count) {
-#ifdef HAVE_DUCKDB
-  std::string query;
-  std::string from_table =
-      "`" + std::string(from->s->db.str, from->s->db.length) + "`.`" +
-      std::string(from->s->table_name.str, from->s->table_name.length) + "`";
-  std::string to_table =
-      "`" + std::string(to->s->db.str, to->s->db.length) + "`.`" +
-      std::string(to->s->table_name.str, to->s->table_name.length) + "`";
-
+static int copy_data_use_select_insert(THD *thd, PSI_stage_progress *psi,
+                                       TABLE *from, TABLE *to, Copy_field *copy,
+                                       Copy_field *copy_end,
+                                       ha_rows &found_count) {
+  const auto qualified_name = [](const TABLE *table) {
+    const auto &db = table->s->db;
+    const auto &name = table->s->table_name;
+    return myduck::quote_duckdb_ident(db.str, db.length) + "." +
+           myduck::quote_duckdb_ident(name.str, name.length);
+  };
   std::string from_fields_str;
   std::string to_fields_str;
 
-  Field *from_field = nullptr;
-  Field *to_field = nullptr;
-
-  /**
-    TODO: gen_field is not support now. And some default
-    value/expression may be lost.
-  */
-  for (Copy_field *copy_ptr = copy; copy_ptr != copy_end; copy_ptr++) {
-    from_field = copy_ptr->from_field();
-    to_field = copy_ptr->to_field();
-
-    from_fields_str += "`";
-    from_fields_str += from_field->field_name;
-    from_fields_str += "`";
-
-    to_fields_str += "`";
-    to_fields_str += to_field->field_name;
-    to_fields_str += "`";
-
-    if (copy_ptr + 1 != copy_end) {
+  for (Copy_field *field = copy; field != copy_end; ++field) {
+    if (field != copy) {
       from_fields_str += ", ";
       to_fields_str += ", ";
     }
+    from_fields_str +=
+        myduck::quote_duckdb_ident(field->from_field()->field_name);
+    to_fields_str += myduck::quote_duckdb_ident(field->to_field()->field_name);
   }
-
-  query += "INSERT INTO " + to_table + " (" + to_fields_str + ") ";
-  query += "SELECT " + from_fields_str + " FROM " + from_table;
-
-  auto query_result = myduck::duckdb_query(thd, query, true);
-
-  if (query_result->HasError()) {
-    my_error(ER_DUCKDB_QUERY_ERROR, MYF(0), query_result->GetError().c_str());
+  const std::string query = "INSERT INTO " + qualified_name(to) + " (" +
+                            to_fields_str + ") SELECT " + from_fields_str +
+                            " FROM " + qualified_name(from);
+  if (myduck::execute_duckdb_dml(thd, query, &found_count,
+                                 ER_DUCKDB_QUERY_ERROR))
     return 1;
-  }
-
-  if (query_result->type == duckdb::QueryResultType::STREAM_RESULT) {
-    auto &stream_result = query_result->Cast<duckdb::StreamQueryResult>();
-    query_result = stream_result.Materialize();
-  }
-  assert(query_result->type == duckdb::QueryResultType::MATERIALIZED_RESULT);
-  auto &materialize_query_result =
-      query_result->Cast<duckdb::MaterializedQueryResult>();
-  auto &coll = materialize_query_result.Collection();
-  for (auto &row : coll.Rows()) {
-    assert(coll.ColumnCount() == 1);
-    auto value = row.GetValue(0);
-    found_count += value.GetValue<uint64_t>();
-  }
   mysql_stage_set_work_completed(psi, found_count);
   thd->get_stmt_da()->set_current_row_for_condition(found_count);
 
   return 0;
-#else
-  (void)thd;
-  (void)psi;
-  (void)from;
-  (void)to;
-  (void)copy;
-  (void)copy_end;
-  (void)found_count;
-  my_error(ER_UNKNOWN_STORAGE_ENGINE, MYF(0), "DuckDB");
-  return 1;
-#endif
 }
 
 int copy_data_between_duckdb_tables(THD *thd, PSI_stage_progress *psi,
@@ -1105,7 +1058,7 @@ int copy_data_between_duckdb_tables(THD *thd, PSI_stage_progress *psi,
     }
   }
 
-  ulong found_count = 0;
+  ha_rows found_count = 0;
   ulong delete_count = 0;
 
   /* DuckDB do case order. */

@@ -432,7 +432,7 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
 
   if (myduck::is_duckdb_table(table)) {
     ha_rows duckdb_update_rows = 0;
-    std::string query(thd->query().str);
+    std::string query(thd->query().str, thd->query().length);
 
     if (lex->is_explain() && !lex->is_explain_analyze) {
       return myduck::duckdb_query_and_send(thd, query, true, true);
@@ -451,23 +451,11 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
       return true;
     }
 
-    std::string error_msg;
-    if (thd->get_duckdb_context()->flush_appenders(error_msg)) {
-      error = 1;
-      my_error(ER_DUCKDB_CLIENT, MYF(0), error_msg.c_str());
-      return true;
-    }
-
     thd->status_var.com_duckdb_update++;
-    auto res = myduck::duckdb_query(thd, query);
-    if (res->HasError()) {
-      error = 1;
-      my_error(ER_DUCKDB_CLIENT, MYF(0), res->GetError().c_str());
-    } else {
-      auto chunk = res->Fetch();
-      duckdb_update_rows = chunk->GetValue(0, 0).GetValue<int64_t>();
-      error = -1;
-    }
+    error = myduck::execute_duckdb_dml(thd, query, &duckdb_update_rows,
+                                       ER_DUCKDB_CLIENT)
+                ? 1
+                : -1;
 
     /*
       Update auto_increment value only when the auto-increment column is
@@ -516,11 +504,7 @@ bool Sql_cmd_update::update_single_table(THD *thd) {
       snprintf(buff, sizeof(buff), ER_THD(thd, ER_UPDATE_INFO),
                (long)duckdb_update_rows, (long)duckdb_update_rows,
                (long)thd->get_stmt_da()->current_statement_cond_count());
-      my_ok(thd,
-            thd->get_protocol()->has_client_capability(CLIENT_FOUND_ROWS)
-                ? duckdb_update_rows
-                : duckdb_update_rows,
-            0, buff);
+      my_ok(thd, duckdb_update_rows, 0, buff);
       DBUG_PRINT("info", ("%ld records updated", (long)duckdb_update_rows));
     }
     return error > 0 || thd->is_error();

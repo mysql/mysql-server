@@ -1211,10 +1211,9 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
       std::string query(str.ptr(), str.length());
       return myduck::duckdb_query_and_send(thd, query, true, true);
     } else {
-      std::string query(thd->query().str);
+      std::string query(thd->query().str, thd->query().length);
       return myduck::duckdb_query_and_send(thd, query, true, true);
     }
-
   } else if (lex->sql_command == SQLCOM_INSERT_SELECT) {
     bool insert_duckdb_table = false;
     bool exist_duckdb_table = false;
@@ -1240,7 +1239,7 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
     }
     if (insert_duckdb_table) {
       if (exist_duckdb_table) {
-        std::string query(thd->query().str);
+        std::string query(thd->query().str, thd->query().length);
 
         if (lex->is_explain() && !lex->is_explain_analyze) {
           return myduck::duckdb_query_and_send(thd, query, true, true);
@@ -1256,29 +1255,15 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
           return true;
         }
         thd->status_var.com_duckdb_insert_select++;
-        auto res = myduck::duckdb_query(thd, query);
-        if (thd->is_error()) return true;
-        if (res->HasError()) {
-          my_error(ER_DUCKDB_CLIENT, MYF(0), res->GetError().c_str());
+        ha_rows affected_rows;
+        if (myduck::execute_duckdb_dml(thd, query, &affected_rows,
+                                       ER_DUCKDB_CLIENT))
           return true;
-        } else {
-          auto affected_rows = res->Fetch()->GetValue(0, 0).GetValue<int64_t>();
-          my_ok(thd, affected_rows);
-        }
-        if (mysql_bin_log.is_open()) {
-          int errcode = 0;
-          errcode = query_error_code(thd, true);
-          /**
-           For insert duckdb select duckdb statements of duckdb tables, we
-           always record binlog in STATEMENT format
-          */
-          int log_result = thd->binlog_query(
-              THD::ROW_QUERY_TYPE, thd->query().str, thd->query().length, true,
-              false, false, errcode);
-          if (log_result) {
-            return true;
-          }
-        }
+        if (mysql_bin_log.is_open() &&
+            thd->binlog_query(THD::ROW_QUERY_TYPE, thd->query().str,
+                              thd->query().length, true, false, false, 0))
+          return true;
+        my_ok(thd, affected_rows);
         return false;
       }
     } else if (exist_duckdb_table) {
@@ -1312,159 +1297,68 @@ bool Sql_cmd_dml::execute_inner(THD *thd) {
                  duckdb_table->table_name);
       }
       my_error(ER_DUCKDB_CLIENT, MYF(0), ebuff);
-    }
-  } else if (lex->sql_command == SQLCOM_DELETE) {
-    bool exist_duckdb_table = false;
-    bool exist_other_table = false;
-
-    Table_ref *non_duckdb_table;
-    Table_ref *duckdb_table;
-    lex->check_table_engine_type(exist_duckdb_table, exist_other_table,
-                                 &non_duckdb_table, &duckdb_table);
-    if (exist_duckdb_table && exist_other_table) {
-      char ebuff[MYSQL_ERRMSG_SIZE];
-      snprintf(ebuff, sizeof(ebuff),
-               "Does not support mixed queries of duckdb engine and other "
-               "engines in DELETE Statement. The table `%s` is a duckdb table. "
-               "The table `%s` is not a duckdb table",
-               duckdb_table->table_name, non_duckdb_table->table_name);
-      my_error(ER_DUCKDB_CLIENT, MYF(0), ebuff);
       return true;
-    } else if (exist_duckdb_table) {
-      std::string query(thd->query().str);
-
-      if (lex->is_explain() && !lex->is_explain_analyze) {
-        return myduck::duckdb_query_and_send(thd, query, true, true);
-      } else if (lex->is_explain() && lex->is_explain_analyze) {
-        /**
-         In MySQL, explain analyze UPDATE/DELETE statements do not modify data
-         or record binlogs. So, we disable EXPLAIN ANALYZE UPDATE/DELETE here.
-         */
+    }
+  } else if (lex->sql_command == SQLCOM_DELETE ||
+             lex->sql_command == SQLCOM_UPDATE) {
+    // A subquery may route a single-table write through the join executor.
+    bool has_duckdb = false;
+    bool has_other = false;
+    Table_ref *other_table;
+    Table_ref *duckdb_table;
+    lex->check_table_engine_type(has_duckdb, has_other, &other_table,
+                                 &duckdb_table);
+    const bool is_update = lex->sql_command == SQLCOM_UPDATE;
+    if (has_duckdb && has_other) {
+      char message[MYSQL_ERRMSG_SIZE];
+      snprintf(message, sizeof(message),
+               "Does not support mixed queries of duckdb engine and other "
+               "engines in %s Statement. The table `%s` is a duckdb table. "
+               "The table `%s` is not a duckdb table",
+               is_update ? "UPDATE" : "DELETE", duckdb_table->table_name,
+               other_table->table_name);
+      my_error(ER_DUCKDB_CLIENT, MYF(0), message);
+      return true;
+    }
+    if (has_duckdb) {
+      const std::string query(thd->query().str, thd->query().length);
+      if (lex->is_explain_analyze) {
         my_error(ER_DUCKDB_CLIENT, MYF(0),
                  "Does not support EXPLAIN ANALYZE UPDATE/DELETE statement");
         return true;
       }
-      thd->status_var.com_duckdb_delete++;
-      ha_rows deleted_rows = 0;
-      int error = 0;
-      std::string error_msg;
-      if (thd->get_duckdb_context()->flush_appenders(error_msg)) {
-        error = 1;
-        my_error(ER_DUCKDB_CLIENT, MYF(0), error_msg.c_str());
-        return true;
-      }
-
-      auto res = myduck::duckdb_query(thd, query);
-      if (res->HasError()) {
-        error = 1;
-        my_error(ER_DUCKDB_CLIENT, MYF(0), res->GetError().c_str());
-      } else {
-        auto chunk = res->Fetch();
-        deleted_rows = chunk->GetValue(0, 0).GetValue<int64_t>();
-        error = -1;
-      }
-
-      if (error < 0 && mysql_bin_log.is_open()) {
-        int errcode = 0;
-        errcode = query_error_code(thd, true);
-        /**
-         For insert duckdb select duckdb statements of duckdb tables, we
-         always record binlog in STATEMENT format
-        */
-        int log_result =
-            thd->binlog_query(THD::ROW_QUERY_TYPE, thd->query().str,
-                              thd->query().length, true, false, false, errcode);
-        if (log_result) {
-          return true;
-        }
-      }
-
-      if (error < 0) {
-        my_ok(thd, deleted_rows);
-        DBUG_PRINT("info", ("%ld records deleted", (long)deleted_rows));
-      }
-      return error > 0 || thd->is_error();
-    }
-  } else if (lex->sql_command == SQLCOM_UPDATE) {
-    bool exist_duckdb_table = false;
-    bool exist_other_table = false;
-
-    Table_ref *non_duckdb_table;
-    Table_ref *duckdb_table;
-    lex->check_table_engine_type(exist_duckdb_table, exist_other_table,
-                                 &non_duckdb_table, &duckdb_table);
-    if (exist_duckdb_table && exist_other_table) {
-      char ebuff[MYSQL_ERRMSG_SIZE];
-      snprintf(ebuff, sizeof(ebuff),
-               "Does not support mixed queries of duckdb engine and other "
-               "engines in UPDATE Statement. The table `%s` is a duckdb table. "
-               "The table `%s` is not a duckdb table",
-               duckdb_table->table_name, non_duckdb_table->table_name);
-      my_error(ER_DUCKDB_CLIENT, MYF(0), ebuff);
-      return true;
-    } else if (exist_duckdb_table) {
-      std::string query(thd->query().str);
-
-      if (lex->is_explain() && !lex->is_explain_analyze) {
+      if (lex->is_explain())
         return myduck::duckdb_query_and_send(thd, query, true, true);
-      } else if (lex->is_explain() && lex->is_explain_analyze) {
-        /**
-         In MySQL, explain analyze UPDATE/DELETE statements do not modify data
-         or record binlogs. So, we disable EXPLAIN ANALYZE UPDATE/DELETE here.
-         */
-        my_error(ER_DUCKDB_CLIENT, MYF(0),
-                 "Does not support EXPLAIN ANALYZE UPDATE/DELETE statement");
+
+      if (thd->variables.duckdb_data_import_mode) {
+        my_error(ER_DUCKDB_DATA_IMPORT_MODE, MYF(0),
+                 is_update ? "update is not allowed"
+                           : "delete with a subquery is not allowed");
         return true;
       }
+      if (is_update)
+        ++thd->status_var.com_duckdb_update;
+      else
+        ++thd->status_var.com_duckdb_delete;
 
-      ha_rows duckdb_update_rows = 0;
-      int error = 0;
-      std::string error_msg;
-      if (thd->get_duckdb_context()->flush_appenders(error_msg)) {
-        error = 1;
-        my_error(ER_DUCKDB_CLIENT, MYF(0), error_msg.c_str());
+      ha_rows affected_rows;
+      if (myduck::execute_duckdb_dml(thd, query, &affected_rows,
+                                     ER_DUCKDB_CLIENT))
         return true;
-      }
-
-      thd->status_var.com_duckdb_update++;
-      auto res = myduck::duckdb_query(thd, query);
-      if (res->HasError()) {
-        error = 1;
-        my_error(ER_DUCKDB_CLIENT, MYF(0), res->GetError().c_str());
-      } else {
-        auto chunk = res->Fetch();
-        duckdb_update_rows = chunk->GetValue(0, 0).GetValue<int64_t>();
-        error = -1;
-      }
-
-      if (error < 0 && mysql_bin_log.is_open()) {
-        int errcode = 0;
-        errcode = query_error_code(thd, true);
-        /**
-         For insert duckdb select duckdb statements of duckdb tables, we
-         always record binlog in STATEMENT format
-        */
-        int log_result =
-            thd->binlog_query(THD::ROW_QUERY_TYPE, thd->query().str,
-                              thd->query().length, true, false, false, errcode);
-        if (log_result) {
-          return true;
-        }
-      }
-
-      if (error < 0) {
-        char buff[MYSQL_ERRMSG_SIZE];
-        snprintf(buff, sizeof(buff), ER_THD(thd, ER_UPDATE_INFO),
-                 (long)duckdb_update_rows, (long)duckdb_update_rows,
+      if (mysql_bin_log.is_open() &&
+          thd->binlog_query(THD::ROW_QUERY_TYPE, thd->query().str,
+                            thd->query().length, true, false, false, 0))
+        return true;
+      if (is_update) {
+        char message[MYSQL_ERRMSG_SIZE];
+        snprintf(message, sizeof(message), ER_THD(thd, ER_UPDATE_INFO),
+                 (long)affected_rows, (long)affected_rows,
                  (long)thd->get_stmt_da()->current_statement_cond_count());
-        my_ok(thd,
-              thd->get_protocol()->has_client_capability(CLIENT_FOUND_ROWS)
-                  ? duckdb_update_rows
-                  : duckdb_update_rows,
-              0, buff);
-        DBUG_PRINT("info", ("%ld records updated", (long)duckdb_update_rows));
+        my_ok(thd, affected_rows, 0, message);
+      } else {
+        my_ok(thd, affected_rows);
       }
-      return error > 0 || thd->is_error();
+      return false;
     }
   }
 

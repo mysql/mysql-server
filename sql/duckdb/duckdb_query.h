@@ -67,6 +67,11 @@ std::unique_ptr<duckdb::MaterializedQueryResult> duckdb_query(
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
                            bool push_error);
 
+/** Execute a single write and validate its affected-row count before logging.
+ */
+bool execute_duckdb_dml(THD *thd, const std::string &query,
+                        ha_rows *affected_rows, unsigned int error_code);
+
 /** Return false when the backend date is outside the MySQL DATE range. */
 bool convert_duckdb_date(duckdb::date_t value, MYSQL_TIME *out);
 

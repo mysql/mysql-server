@@ -276,6 +276,7 @@ bool convert_duckdb_date(duckdb::date_t value, MYSQL_TIME *out) {
 // A streaming failure may return an empty chunk and set the result error.
 std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
     duckdb::QueryResult &result) {
+  if (result.HasError()) result.ThrowError();
   auto chunk = result.Fetch();
   DBUG_EXECUTE_IF("duckdb_fail_final_fetch", {
     if (!chunk || chunk->size() == 0)
@@ -283,6 +284,48 @@ std::unique_ptr<duckdb::DataChunk> fetch_duckdb_chunk(
   });
   if (result.HasError()) result.ThrowError();
   return chunk;
+}
+
+bool execute_duckdb_dml(THD *thd, const std::string &query,
+                        ha_rows *affected_rows, unsigned int error_code) {
+  try {
+    std::string error;
+    if (thd->get_duckdb_context()->flush_appenders(error)) {
+      my_error(error_code, MYF(0), error.c_str());
+      return true;
+    }
+    auto result = duckdb_query(thd, query);
+    if (thd->is_error()) return true;
+    if (result->HasError()) {
+      my_error(error_code, MYF(0), result->GetError().c_str());
+      return true;
+    }
+    auto chunk = fetch_duckdb_chunk(*result);
+    if (!chunk || chunk->size() != 1 || chunk->ColumnCount() != 1) {
+      my_error(error_code, MYF(0), "Missing DuckDB affected-row count");
+      return true;
+    }
+    const auto value = chunk->GetValue(0, 0);
+    if (value.IsNull()) {
+      my_error(error_code, MYF(0), "NULL DuckDB affected-row count");
+      return true;
+    }
+    const auto count = value.GetValue<int64_t>();
+    // Even after returning the count, a stream can fail on its final fetch.
+    auto last = fetch_duckdb_chunk(*result);
+    if (count < 0 || (last && last->size() != 0)) {
+      my_error(error_code, MYF(0), "Invalid DuckDB affected-row count");
+      return true;
+    }
+    *affected_rows = static_cast<ha_rows>(count);
+    return false;
+  } catch (const std::exception &ex) {
+    if (!thd->is_error()) {
+      const duckdb::ErrorData detail(ex);
+      my_error(error_code, MYF(0), detail.RawMessage().c_str());
+    }
+    return true;
+  }
 }
 
 static bool duckdb_send_explain_result(THD *thd, duckdb::QueryResult &result) {

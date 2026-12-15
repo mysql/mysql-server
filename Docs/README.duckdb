@@ -94,3 +94,7 @@ ER_CHECK_NOT_IMPLEMENTED. Both SQL normalization settings apply this check.
 With sql_safe_updates enabled, MySQL rejects direct DuckDB UPDATE and DELETE
 without a LIMIT because there is no MySQL access plan to verify key use.
 A LIMIT remains subject to the backend's supported DML syntax.
+
+Direct writes and the INSERT ... SELECT
+path for ALTER TABLE validate the affected-row count and check for a final
+fetch error before reporting success.

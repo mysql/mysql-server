@@ -1,0 +1,32 @@
+--source include/have_debug.inc
+CREATE TABLE src (id INT PRIMARY KEY, v INT) ENGINE=DuckDB;
+CREATE TABLE dst LIKE src;
+INSERT INTO src VALUES (1,10),(2,20);
+
+# A failure after receiving the row count must still roll back the write.
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+--error ER_DUCKDB_CLIENT
+UPDATE src SET v=30 WHERE id=1;
+--error ER_DUCKDB_CLIENT
+DELETE FROM src WHERE id=2;
+--error ER_DUCKDB_CLIENT
+INSERT INTO dst SELECT * FROM src;
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SELECT * FROM src ORDER BY id;
+SELECT COUNT(*) FROM dst;
+
+SET SESSION duckdb_copy_data_between_tables_use_ins_sel=ON;
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+--error ER_DUCKDB_QUERY_ERROR
+ALTER TABLE src ADD COLUMN marker INT DEFAULT 3, ALGORITHM=COPY;
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SELECT * FROM src ORDER BY id;
+
+# INSERT ... SELECT must see pending writes from the same transaction.
+BEGIN;
+INSERT INTO src VALUES (3,30);
+INSERT INTO dst SELECT * FROM src;
+SELECT ROW_COUNT() AS copied;
+COMMIT;
+SELECT * FROM dst ORDER BY id;
+DROP TABLE dst, src;

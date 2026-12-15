@@ -280,7 +280,7 @@ bool Sql_cmd_delete::delete_from_single_table(THD *thd) {
   }
 
   if (myduck::is_duckdb_table(table)) {
-    std::string query(thd->query().str);
+    std::string query(thd->query().str, thd->query().length);
 
     if (lex->is_explain() && !lex->is_explain_analyze) {
       return myduck::duckdb_query_and_send(thd, query, true, true);
@@ -304,22 +304,10 @@ bool Sql_cmd_delete::delete_from_single_table(THD *thd) {
         error = -1;
       }
     } else {
-      std::string error_msg;
-      if (thd->get_duckdb_context()->flush_appenders(error_msg)) {
-        error = 1;
-        my_error(ER_DUCKDB_CLIENT, MYF(0), error_msg.c_str());
-        return true;
-      }
-
-      auto res = myduck::duckdb_query(thd, query);
-      if (res->HasError()) {
-        error = 1;
-        my_error(ER_DUCKDB_CLIENT, MYF(0), res->GetError().c_str());
-      } else {
-        auto chunk = res->Fetch();
-        deleted_rows = chunk->GetValue(0, 0).GetValue<int64_t>();
-        error = -1;
-      }
+      error = myduck::execute_duckdb_dml(thd, query, &deleted_rows,
+                                         ER_DUCKDB_CLIENT)
+                  ? 1
+                  : -1;
     }
 
     /**
