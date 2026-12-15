@@ -31,8 +31,9 @@ jobs:
           - shard: storage
             suites: encryption,innodb,innodb_fts,innodb_gis,innodb_undo,innodb_zip,parts
             run_unit_tests: false
+          # The native build must skip the DuckDB suites before server startup.
           - shard: core
-            suites: auth_sec,collations,component_connection_control,component_keyring_file,connection_control,funcs_2,gcol,gis,information_schema,interactive_utilities,jdv,json,main,opt_trace,query_rewrite_plugins,x
+            suites: auth_sec,collations,component_connection_control,component_keyring_file,connection_control,duckdb,duckdb_rpl,funcs_2,gcol,gis,information_schema,interactive_utilities,jdv,json,main,opt_trace,query_rewrite_plugins,x
             run_unit_tests: false
           - shard: services
             suites: perfschema,router,secondary_engine,service_status_var_registration,service_sys_var_registration,service_udf_registration,sys_vars,sysschema,test_service_sql_api,test_services
@@ -121,14 +122,40 @@ jobs:
             --max-test-fail=50
             "--suite=${MTR_SUITES}"
           )
+          if [[ ",$MTR_SUITES," == *,duckdb,* ]]; then
+            args+=("--xml-report=$RUNNER_TEMP/mtr.xml")
+          fi
           ../trusted/scripts/ci/mtr.sh "${args[@]}"
+      - name: Verify DuckDB test selection
+        if: matrix.shard == 'core' || matrix.shard == 'duckdb'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 - "$RUNNER_TEMP/mtr.xml" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1])
+          for suite in ("duckdb", "duckdb_rpl"):
+              cases = report.findall(f"./testsuite[@name='{suite}']/testcase")
+              if not cases:
+                  sys.exit(f"No tests collected for {suite}")
+              if os.environ["SHARD"] == "core":
+                  if any(case.get("status") != "skipped" for case in cases):
+                      sys.exit(f"Native build did not skip all {suite} tests")
+              elif not any(case.get("status") == "pass" for case in cases):
+                  sys.exit(f"DuckDB build did not run any {suite} tests")
+          PY
       - name: Check native integration with DuckDB compiled in
         if: matrix.shard == 'duckdb'
         working-directory: source
         run: |
           ../trusted/scripts/ci/mtr.sh --parallel=auto group_replication.gr_applier_metrics \
             binlog_nogtid.binlog_persist_variables binlog_nogtid.binlog_persist_only_variables \
-            innodb.innodb-autoinc rpl.rpl_rewrite_wild_table sys_vars.log_error_suppression_list_basic
+            innodb.innodb-autoinc rpl.rpl_rewrite_wild_table sys_vars.log_error_suppression_list_basic \
+            sys_vars.duckdb_background_checkpoint_full_interval_basic \
+            sys_vars.duckdb_enable_background_checkpoint_basic sys_vars.duckdb_support_auto_increment_basic
       - name: Verify mixed-format DuckDB DML and cgroup detection
         if: matrix.shard == 'duckdb'
         working-directory: source
