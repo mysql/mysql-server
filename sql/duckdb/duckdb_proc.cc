@@ -53,50 +53,47 @@ Sql_cmd *Duckdb_proc_query::evoke_cmd(THD *thd,
   return new (thd->mem_root) Sql_cmd_type(thd, list, this);
 }
 
-/**
-  Execute sql by duckdb
+bool Sql_cmd_duckdb_query::pc_execute(THD *thd) {
+  // Evaluate once. A string expression can be NULL at execution time.
+  char buffer[1024];
+  String scratch(buffer, sizeof(buffer), system_charset_info);
+  String *input = (*m_list)[0]->val_str(&scratch);
+  if (input == nullptr) {
+    if (!thd->is_error())
+      my_error(ER_NATIVE_PROC_PARAMETER_MISMATCH, MYF(0),
+               m_proc->qname().c_str(), 1);
+    return true;
+  }
 
-  @param[in]    THD           Thread context
-
-  @retval       true          Failure
-  @retval       false         Success
-*/
-bool Sql_cmd_duckdb_query::pc_execute(THD *) {
-  DBUG_ENTER("Sql_cmd_duckdb_query::pc_execute");
-  DBUG_RETURN(false);
+  try {
+    auto res =
+        duckdb_query(thd, std::string(input->ptr(), input->length()), false);
+    if (res->type == duckdb::QueryResultType::STREAM_RESULT)
+      res = res->Cast<duckdb::StreamQueryResult>().Materialize();
+    // Preserve the administrative interface: backend SQL errors are returned
+    // in the same text column as successful DuckDB results.
+    const std::string result = res->ToString();
+    if (m_proc->send_result_metadata(thd)) return true;
+    Protocol *protocol = thd->get_protocol();
+    protocol->start_row();
+    if (protocol->store_string(result.data(), result.size(),
+                               system_charset_info)) {
+      protocol->abort_row();
+      return true;
+    }
+    thd->inc_sent_row_count(1);
+    return protocol->end_row();
+  } catch (const std::exception &ex) {
+    if (!thd->is_error()) {
+      const duckdb::ErrorData detail(ex);
+      my_error(ER_DUCKDB_CLIENT, MYF(0), detail.RawMessage().c_str());
+    }
+    return true;
+  }
 }
 
 void Sql_cmd_duckdb_query::send_result(THD *thd, bool error) {
-  DBUG_ENTER("Sql_cmd_duckdb_query::send_result");
-  Protocol *protocol = thd->get_protocol();
-
-  if (error) {
-    assert(thd->is_error());
-    DBUG_VOID_RETURN;
-  }
-
-  /* Parse the input parameters */
-  String *input;
-  char buff[1024];
-  String str(buff, sizeof(buff), system_charset_info);
-  input = (*m_list)[0]->val_str(&str);
-
-  std::string sql(input->ptr(), input->length());
-
-  auto res = duckdb_query(thd, sql, false);
-  if (res->type == duckdb::QueryResultType::STREAM_RESULT) {
-    auto &stream_result = res->Cast<duckdb::StreamQueryResult>();
-    res = stream_result.Materialize();
-  }
-  std::string result = res->ToString();
-
-  if (m_proc->send_result_metadata(thd)) DBUG_VOID_RETURN;
-  protocol->start_row();
-  protocol->store_string(result.c_str(), result.length(), system_charset_info);
-  if (protocol->end_row()) DBUG_VOID_RETURN;
-  my_eof(thd);
-
-  DBUG_VOID_RETURN;
+  if (!error) my_eof(thd);
 }
 
 }  // namespace myduck

@@ -49,8 +49,6 @@ class DuckdbManager {
 
   static void Cleanup();
 
-  static inline DuckdbManager &Get();
-
   static std::shared_ptr<duckdb::Connection> CreateConnection();
 
   /**
@@ -71,7 +69,9 @@ class DuckdbManager {
 
   ~DuckdbManager();
 
-  bool Initialize();
+  // Throws on failure. The caller reports the error at the startup or SQL
+  // boundary.
+  void Initialize();
 
   /**
    * Check if DuckDB data files exist in the data directory.

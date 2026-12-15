@@ -10,3 +10,5 @@ INTEGER
 DEALLOCATE PREPARE duckdb_proc;
 CALL dbms_duckdb.query(1);
 ERROR HY000: Native procedure dbms_duckdb.query the 1th parameter mismatch
+CALL dbms_duckdb.query(NULL);
+ERROR HY000: Native procedure dbms_duckdb.query the 1th parameter mismatch

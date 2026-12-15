@@ -28,6 +28,7 @@ this program; if not, write to the Free Software Foundation, Inc.,
  */
 
 #include "duckdb_manager.h"
+#include <new>
 #include <utility>
 #include "mysql/components/services/log_builtins.h"
 #include "mysqld_error.h"
@@ -46,7 +47,7 @@ DuckdbManager *DuckdbManager::m_instance = nullptr;
 
 DuckdbManager::DuckdbManager() = default;
 
-bool DuckdbManager::Initialize() {
+void DuckdbManager::Initialize() {
   if (current_thd != nullptr) {
     DEBUG_SYNC(current_thd, "duckdb_before_initialize_lock");
   }
@@ -56,9 +57,7 @@ bool DuckdbManager::Initialize() {
   /** TODO: reinitialize m_database when it is invalidated. There is a problem:
   reinitialization need to close all connections, in order to destroy the duckdb
   instance saved in thd. */
-  if (m_database != nullptr) {
-    return false;
-  }
+  if (m_database != nullptr) return;
 
   duckdb::DBConfig config;
 
@@ -124,16 +123,19 @@ bool DuckdbManager::Initialize() {
   duckdb::Connection con(*database);
   register_mysql_udf(&con);
 
+  DBUG_EXECUTE_IF("duckdb_fail_initialization", {
+    throw duckdb::InvalidInputException(
+        "injected DuckDB initialization failure");
+  });
+
   m_database = std::move(database);
 
   LogErr(INFORMATION_LEVEL, ER_DUCKDB, "DuckdbManager::Initialize succeed.");
-
-  return false;
 }
 
 bool DuckdbManager::CreateInstance() {
   assert(m_instance == nullptr);
-  m_instance = new DuckdbManager();
+  m_instance = new (std::nothrow) DuckdbManager();
   if (m_instance == nullptr) {
     LogErr(ERROR_LEVEL, ER_DUCKDB, "DuckdbManager::CreateInstance failed.");
     return true;
@@ -150,19 +152,11 @@ void DuckdbManager::Cleanup() {
   m_instance = nullptr;
 }
 
-DuckdbManager &DuckdbManager::Get() {
-  assert(m_instance != nullptr);
-
-  const bool ret [[maybe_unused]] = m_instance->Initialize();
-  assert(!ret);
-
-  return *m_instance;
-}
-
 std::shared_ptr<duckdb::Connection> DuckdbManager::CreateConnection() {
-  auto &instance = Get();
-  auto connection = std::make_shared<duckdb::Connection>(*instance.m_database);
-  return connection;
+  if (m_instance == nullptr)
+    throw duckdb::InternalException("DuckDB manager is unavailable");
+  m_instance->Initialize();
+  return std::make_shared<duckdb::Connection>(*m_instance->m_database);
 }
 
 bool DuckdbManager::DataFilesExist() {
@@ -192,21 +186,20 @@ bool DuckdbManager::InitializeIfNeeded() {
   // Check if we need to initialize DuckDB at startup:
   // 1. DuckDB mode is ON, or
   // 2. DuckDB data files exist (need crash recovery)
-  bool need_init = global_mode_on() || DataFilesExist();
+  const bool recover = DataFilesExist();
+  if (!global_mode_on() && !recover) return false;
 
-  if (!need_init) {
-    return false;
-  }
-
-  if (DataFilesExist()) {
+  if (recover) {
     LogErr(INFORMATION_LEVEL, ER_DUCKDB,
            "DuckDB data files detected, initializing for crash recovery.");
   }
 
   // Trigger initialization (which includes crash recovery via WAL replay)
-  bool ret = m_instance->Initialize();
-  if (ret) {
-    LogErr(ERROR_LEVEL, ER_DUCKDB, "DuckdbManager::InitializeIfNeeded failed.");
+  try {
+    m_instance->Initialize();
+  } catch (const std::exception &ex) {
+    const duckdb::ErrorData error(ex);
+    LogErr(ERROR_LEVEL, ER_DUCKDB, error.RawMessage().c_str());
     return true;
   }
 

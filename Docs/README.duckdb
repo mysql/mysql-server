@@ -70,8 +70,8 @@ A failed initialization destroys its local database object before another
 connection can retry initialization.
 
   duckdb.concurrent_initialization
-    Coordinates two first-use connections with Debug Sync. Both must observe
-    the registered MySQL JSON UDF after initialization completes.
+    Injects a failure before publication, then retries on the same connection
+    while a second connection waits. Both must see the registered JSON UDF.
 
   main.duckdb_build_disabled
     Runs in OFF builds. Checks the absent engine, variables and native

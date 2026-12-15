@@ -12,6 +12,12 @@
 --connect (waiter,localhost,root,,test)
 
 --connection initializer
+# A failed first use must leave both the connection and the manager reusable.
+SET SESSION debug='+d,duckdb_fail_initialization';
+--error ER_DUCKDB_CLIENT
+CALL dbms_duckdb.query('SELECT 42');
+SET SESSION debug='-d,duckdb_fail_initialization';
+
 SET DEBUG_SYNC='duckdb_before_initialize_publish SIGNAL initializing WAIT_FOR publish';
 --send CALL dbms_duckdb.query('SELECT json_depth(''{"a":1}'') AS depth')
 

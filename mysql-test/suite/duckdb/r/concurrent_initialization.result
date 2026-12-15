@@ -1,4 +1,8 @@
 # restart
+SET SESSION debug='+d,duckdb_fail_initialization';
+CALL dbms_duckdb.query('SELECT 42');
+ERROR HY000: [DuckDB] injected DuckDB initialization failure.
+SET SESSION debug='-d,duckdb_fail_initialization';
 SET DEBUG_SYNC='duckdb_before_initialize_publish SIGNAL initializing WAIT_FOR publish';
 CALL dbms_duckdb.query('SELECT json_depth(''{"a":1}'') AS depth');
 SET DEBUG_SYNC='now WAIT_FOR initializing';
