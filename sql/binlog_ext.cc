@@ -203,12 +203,15 @@ bool Binlog_ext::duckdb_binlog_init() {
       "WHERE table_schema = 'mysql' AND table_name = 'duckdb_binlog_position'";
   auto res = duckdb_query(query);
   if (res->HasError()) {
-    LogErr(ERROR_LEVEL, ER_DUCKDB,
-           "Failed to SELECT information_schema.tables");
+    LogErr(ERROR_LEVEL, ER_DUCKDB, res->GetError().c_str());
     return true;
   }
 
   auto mres = res->Cast<duckdb::StreamQueryResult>().Materialize();
+  if (mres->HasError()) {
+    LogErr(ERROR_LEVEL, ER_DUCKDB, mres->GetError().c_str());
+    return true;
+  }
   if (mres->RowCount() > 0) return false;
 
   LogErr(INFORMATION_LEVEL, ER_DUCKDB, "Create duckdb_binlog_position table");
@@ -226,7 +229,7 @@ bool Binlog_ext::duckdb_binlog_init() {
 
   return false;
 err:
-  LogErr(ERROR_LEVEL, ER_DUCKDB, "Failed to initialize duckdb_binlog_position");
+  LogErr(ERROR_LEVEL, ER_DUCKDB, res->GetError().c_str());
   return true;
 }
 
