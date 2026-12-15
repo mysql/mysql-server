@@ -995,6 +995,7 @@ bool ha_log_ddl_create_schema(const char *schema_name) {
                         const_cast<char *>(schema_name));
 }
 
+#ifdef HAVE_DUCKDB
 static bool createdb_handlerton(THD *, plugin_ref plugin, void *db) {
   handlerton *hton = plugin_data<handlerton *>(plugin);
   if (hton->state == SHOW_OPTION_YES && hton->create_database)
@@ -1005,6 +1006,7 @@ static bool createdb_handlerton(THD *, plugin_ref plugin, void *db) {
 void ha_create_database(char *db) {
   plugin_foreach(nullptr, createdb_handlerton, MYSQL_STORAGE_ENGINE_PLUGIN, db);
 }
+#endif  // HAVE_DUCKDB
 
 static bool closecon_handlerton(THD *thd, plugin_ref plugin, void *) {
   handlerton *hton = plugin_data<handlerton *>(plugin);

@@ -1521,7 +1521,9 @@ typedef bool (*log_ddl_drop_schema_t)(handlerton *hton,
 typedef bool (*log_ddl_create_schema_t)(handlerton *hton,
                                         const char *schema_name);
 
+#ifdef HAVE_DUCKDB
 typedef void (*create_database_t)(handlerton *hton, char *db);
+#endif  // HAVE_DUCKDB
 
 typedef int (*panic_t)(handlerton *hton, enum ha_panic_function flag);
 
@@ -2907,7 +2909,9 @@ struct handlerton {
   drop_database_t drop_database;
   log_ddl_drop_schema_t log_ddl_drop_schema;
   log_ddl_create_schema_t log_ddl_create_schema;
+#ifdef HAVE_DUCKDB
   create_database_t create_database;
+#endif  // HAVE_DUCKDB
   panic_t panic;
   start_consistent_snapshot_t start_consistent_snapshot;
   flush_logs_t flush_logs;
@@ -7781,7 +7785,9 @@ bool ha_log_ddl_drop_schema(const char *schema_name);
 */
 bool ha_log_ddl_create_schema(const char *schema_name);
 
+#ifdef HAVE_DUCKDB
 void ha_create_database(char *db);
+#endif  // HAVE_DUCKDB
 int ha_create_table(THD *thd, const char *path, const char *db,
                     const char *table_name, HA_CREATE_INFO *create_info,
                     bool update_create_info, bool is_temp_table,

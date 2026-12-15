@@ -112,7 +112,9 @@
 #include "template_utils.h"
 #include "thr_lock.h"
 
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_table.h"  // is_duckdb_table
+#endif                                // HAVE_DUCKDB
 
 namespace dd {
 class Table;

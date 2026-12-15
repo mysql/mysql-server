@@ -700,6 +700,7 @@ bool secondary_engine_unload_table_inner(THD *thd, const char *db_name,
 bool validate_secondary_engine_temporary_table(THD *thd,
                                                HA_CREATE_INFO *create_info);
 
+#ifdef HAVE_DUCKDB
 /**
   Parallel copy data from InnoDB to DuckDB. It is similar to
   @copy_data_between_tables.
@@ -745,4 +746,5 @@ int copy_data_between_duckdb_tables(THD *thd, PSI_stage_progress *psi,
                                     List<Create_field> &create,
                                     ulonglong *copied, ulonglong *deleted,
                                     Alter_table_ctx *alter_ctx);
-#endif /* SQL_TABLE_INCLUDED */
+#endif  // HAVE_DUCKDB
+#endif  /* SQL_TABLE_INCLUDED */

@@ -137,8 +137,8 @@
 
 #ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_query.h"  // duckdb_query
-#endif
 #include "sql/duckdb/duckdb_table.h"  // is_duckdb_table
+#endif
 
 using std::max;
 using std::min;

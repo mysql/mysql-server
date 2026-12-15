@@ -53,11 +53,7 @@ extern bool use_double_for_decimal;
 
 extern ulonglong duckdb_max_threads_per_query_rpl;
 
-#ifdef HAVE_DUCKDB
 inline bool global_mode_on() { return global_mode == DUCKDB_ON; }
-#else
-inline constexpr bool global_mode_on() { return false; }
-#endif
 
 /** Whether to enable duckdb storage engine */
 bool is_disabled(const handlerton &ht);

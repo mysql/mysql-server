@@ -119,11 +119,13 @@ enum class Explain_format_type : ulong {
   JSON = 3
 };
 
+#ifdef HAVE_DUCKDB
 enum class Duckdb_explain_output_type : ulong {
   ALL_ = 0,
   OPTIMIZED_ONLY_ = 1,
   PHYSICAL_ONLY_ = 2
 };
+#endif  // HAVE_DUCKDB
 
 /* Bits for different SQL modes modes (including ANSI mode) */
 inline constexpr sql_mode_t MODE_REAL_AS_FLOAT = 1;

@@ -46,7 +46,6 @@
 #include "prealloced_array.h"  // Prealloced_array
 #include "sql/current_thd.h"
 #include "sql/derror.h"
-#include "sql/duckdb/duckdb_table.h"
 #include "sql/item_func.h"
 #include "sql/item_subselect.h"
 #include "sql/lex_symbol.h"

@@ -99,7 +99,9 @@
 #include "thr_lock.h"  // thr_lock_type
 #include "violite.h"   // SSL_type
 
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_table.h"
+#endif  // HAVE_DUCKDB
 
 class Alter_info;
 class Event_parse_data;

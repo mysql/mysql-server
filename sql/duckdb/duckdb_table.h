@@ -94,11 +94,7 @@ void prepare_alter_duckdb_table(THD *thd, HA_CREATE_INFO *create_info,
   @param table pointer to TABLE object
   @return true if the table is a DuckDB table, false otherwise
 */
-#ifdef HAVE_DUCKDB
 bool is_duckdb_table(const TABLE *table);
-#else
-inline constexpr bool is_duckdb_table(const TABLE *) { return false; }
-#endif
 
 /** Checks whether the given ALTER TABLE operation is supported by DuckDB.
   @param alter_info  pointer to Alter_info object containing the ALTER TABLE

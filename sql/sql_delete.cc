@@ -93,11 +93,9 @@
 
 #ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_context.h"
-#endif
-#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_query.h"  // duckdb_query
-#endif
 #include "sql/duckdb/duckdb_table.h"  // is_duckdb_table
+#endif
 
 struct COND_EQUAL;
 class Item_exists_subselect;

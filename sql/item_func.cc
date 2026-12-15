@@ -156,7 +156,9 @@
 #include "thr_mutex.h"
 #include "vector-common/vector_constants.h"  // get_dimensions
 
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_timezone.h"
+#endif  // HAVE_DUCKDB
 #include "sql/parse_tree_items.h"
 
 using std::max;

@@ -45,8 +45,10 @@
 #include "sql/dd/types/table.h"              // dd::Table
 #include "sql/dd_sql_view.h"                 // View_metadata_updater
 #include "sql/derror.h"                      // ER_THD
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_config.h"
 #include "sql/duckdb/duckdb_table.h"  // myduck::report_duckdb_table_struct_error
+#endif                                // HAVE_DUCKDB
 #include "sql/handler.h"
 #include "sql/log.h"          // query_logger
 #include "sql/mysqld.h"       // lower_case_table_names, table_alias_charset

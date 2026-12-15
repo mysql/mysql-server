@@ -73,9 +73,11 @@
 #include "nulls.h"
 #include "sql/create_field.h"
 #include "sql/current_thd.h"
-#include "sql/debug_sync.h"               // DEBUG_SYNC
-#include "sql/derror.h"                   // ER_THD
+#include "sql/debug_sync.h"  // DEBUG_SYNC
+#include "sql/derror.h"      // ER_THD
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_sql_quote.h"  // myduck::quote_duckdb_ident
+#endif                                    // HAVE_DUCKDB
 #include "sql/enum_query_type.h"
 #include "sql/field.h"
 #include "sql/handler.h"
@@ -6133,6 +6135,7 @@ uint get_partition_field_store_length(Field *field) {
   return store_length;
 }
 
+#ifdef HAVE_DUCKDB
 /**
   Find the previous partition element in the list.
   @param[in]  part_info  Partition information
@@ -6343,3 +6346,4 @@ close_file:
   mysql_file_close(fptr, MYF(0));
   return buf;
 }
+#endif  // HAVE_DUCKDB

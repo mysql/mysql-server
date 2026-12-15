@@ -208,8 +208,10 @@
 #include "thr_lock.h"
 #include "typelib.h"
 
+#ifdef HAVE_DUCKDB
 #include "sql/duckdb/duckdb_table.h"
 #include "sql/sql_table_ext.h"
+#endif  // HAVE_DUCKDB
 
 namespace dd {
 class View;
@@ -8316,8 +8318,8 @@ bool mysql_prepare_create_table(
     int select_field_count, bool find_parent_keys) {
   DBUG_TRACE;
 
-  /* Do some modification for duckdb. */
 #ifdef HAVE_DUCKDB
+  /* Do some modification for duckdb. */
   if (myduck::prepare_create_duckdb_table(thd, create_info, alter_info)) {
     return true;
   }
@@ -9673,8 +9675,8 @@ static bool create_table_impl(
   DBUG_PRINT("enter", ("db: '%s'  table: '%s'  tmp: %d", db, table_name,
                        internal_tmp_table));
 
-  /* Force convert InnoDB to DuckDB. */
 #ifdef HAVE_DUCKDB
+  /* Force convert InnoDB to DuckDB. */
   force_convert_engine(thd, db, create_info);
 #endif  // HAVE_DUCKDB
 
@@ -9981,10 +9983,12 @@ static bool create_table_impl(
   @returns true on failure, false on success.
 */
 static bool validate_table_encryption(THD *thd, HA_CREATE_INFO *create_info) {
+#ifdef HAVE_DUCKDB
   /* Currently we just allow encryption for DuckDB and do nothing */
   if (create_info->db_type->db_type == DB_TYPE_DUCKDB) {
     return false;
   }
+#endif  // HAVE_DUCKDB
   // Study if this table uses general tablespaces and if any one is encrypted.
   bool uses_general_tablespace = false;
   bool uses_encrypted_tablespace = false;
@@ -10980,8 +10984,8 @@ bool mysql_create_table(THD *thd, Table_ref *create_table,
   Foreign_key_parents_invalidator fk_invalidator;
   DBUG_TRACE;
 
-  /* Force convert InnoDB to DuckDB. */
 #ifdef HAVE_DUCKDB
+  /* Force convert InnoDB to DuckDB. */
   force_convert_engine(thd, create_table->db, create_info);
 #endif  // HAVE_DUCKDB
 
@@ -18095,8 +18099,14 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
 
   THD_STAGE_INFO(thd, stage_setup);
 
-  if (is_simple_rename_or_index_change(alter_info) && !table->s->tmp_table &&
-      (!myduck::is_duckdb_table(table) || !alter_ctx.is_database_changed())) {
+  bool simple_change =
+      is_simple_rename_or_index_change(alter_info) && !table->s->tmp_table;
+#ifdef HAVE_DUCKDB
+  if (simple_change && myduck::is_duckdb_table(table) &&
+      alter_ctx.is_database_changed())
+    simple_change = false;
+#endif
+  if (simple_change) {
     // This requires X-lock, no other lock levels supported.
     if (alter_info->requested_lock != Alter_info::ALTER_TABLE_LOCK_DEFAULT &&
         alter_info->requested_lock != Alter_info::ALTER_TABLE_LOCK_EXCLUSIVE) {
@@ -18918,6 +18928,7 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
   }
 
   {
+#ifdef HAVE_DUCKDB
     if (table->s->tmp_table && new_db_type &&
         new_db_type->db_type == DB_TYPE_DUCKDB) {
       my_error(ER_ILLEGAL_HA_CREATE_OPTION, MYF(0),
@@ -18925,7 +18936,6 @@ bool mysql_alter_table(THD *thd, const char *new_db, const char *new_name,
       goto err_new_table_cleanup;
     }
 
-#ifdef HAVE_DUCKDB
     if (new_db_type->db_type == DB_TYPE_DUCKDB &&
         old_db_type->db_type == DB_TYPE_INNODB) {
       thd->get_rds_context().set_copy_ddl_from_innodb_to_duckdb(true);
