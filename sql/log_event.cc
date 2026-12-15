@@ -4311,11 +4311,14 @@ void Query_log_event::print_query_header(
     print_event_info->enable_cascade_triggers = enable_cascade_triggers;
   }
 
-  if (duckdb_data_import_mode != print_event_info->duckdb_data_import_mode) {
+  // The status byte is absent (0xff) for ordinary queries. Only emit an
+  // OFF assignment when a previous event enabled import mode.
+  const bool import_mode = duckdb_data_import_mode == 1;
+  if (import_mode != (print_event_info->duckdb_data_import_mode == 1)) {
     my_b_printf(file, "SET @@session.duckdb_data_import_mode=%d%s\n",
-                duckdb_data_import_mode, print_event_info->delimiter);
-    print_event_info->duckdb_data_import_mode = duckdb_data_import_mode;
+                static_cast<int>(import_mode), print_event_info->delimiter);
   }
+  print_event_info->duckdb_data_import_mode = import_mode;
 }
 
 void Query_log_event::print(FILE *, PRINT_EVENT_INFO *print_event_info) const {

@@ -1,0 +1,9 @@
+FLUSH BINARY LOGS;
+CREATE TABLE t1 (id INT) ENGINE=InnoDB;
+SET SESSION duckdb_data_import_mode=ON;
+CREATE TABLE t2 (id INT) ENGINE=InnoDB;
+SET SESSION duckdb_data_import_mode=OFF;
+DROP TABLE t1,t2;
+FLUSH BINARY LOGS;
+include/assert_grep.inc [mysqlbinlog emits one assignment for each import mode transition]
+include/assert_grep.inc [The assignments enable and then disable import mode]
