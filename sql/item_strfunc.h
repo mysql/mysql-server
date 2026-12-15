@@ -925,8 +925,10 @@ class Item_func_conv final : public Item_str_func {
   const char *func_name() const override { return "conv"; }
   String *val_str(String *) override;
   bool resolve_type(THD *) override;
+#ifdef HAVE_DUCKDB
   void print(const THD *thd, String *str,
              enum_query_type query_type) const override;
+#endif  // HAVE_DUCKDB
 };
 
 class Item_func_hex : public Item_str_ascii_func {

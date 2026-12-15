@@ -346,6 +346,7 @@ bool Item_func::set_arguments(mem_root_deque<Item *> *list, bool context_free) {
   return false;
 }
 
+#ifdef HAVE_DUCKDB
 bool Item_func::set_arguments(mem_root_deque<Item *> *list, bool context_free,
                               MEM_ROOT *mem_root) {
   allowed_arg_cols = 1;
@@ -359,6 +360,7 @@ bool Item_func::set_arguments(mem_root_deque<Item *> *list, bool context_free,
   list->clear();  // Fields are used
   return false;
 }
+#endif  // HAVE_DUCKDB
 
 Item_func::Item_func(const POS &pos, PT_item_list *opt_list)
     : Item_result_field(pos), allowed_arg_cols(1) {
@@ -369,6 +371,7 @@ Item_func::Item_func(const POS &pos, PT_item_list *opt_list)
     set_arguments(&opt_list->value, true);
 }
 
+#ifdef HAVE_DUCKDB
 Item_func::Item_func(const POS &pos, PT_item_list *opt_list, MEM_ROOT *mem_root)
     : Item_result_field(pos), allowed_arg_cols(1) {
   if (opt_list == nullptr) {
@@ -377,6 +380,7 @@ Item_func::Item_func(const POS &pos, PT_item_list *opt_list, MEM_ROOT *mem_root)
   } else
     set_arguments(&opt_list->value, true, mem_root);
 }
+#endif  // HAVE_DUCKDB
 
 Item_func::Item_func(THD *thd, const Item_func *item)
     : Item_result_field(thd, item),
@@ -792,6 +796,7 @@ void Item_func::raise_temporal_overflow(const char *type_name) {
 
 void Item_func::print(const THD *thd, String *str,
                       enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     if (arg_count > 0 && args[0]->is_duckdb_string_type()) {
       if (functype() == HOUR_FUNC || functype() == MINUTE_FUNC ||
@@ -826,6 +831,7 @@ void Item_func::print(const THD *thd, String *str,
       }
     }
   }
+#endif  // HAVE_DUCKDB
   str->append(func_name());
   str->append('(');
   print_args(thd, str, 0, query_type);
@@ -2028,6 +2034,7 @@ bool Item_func_numhybrid::val_time(Time_val *time) {
 
 void Item_typecast_signed::print(const THD *thd, String *str,
                                  enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     if (args[0]->is_duckdb_string_type()) {
       str->append(STRING_WITH_LEN("cast(split("));
@@ -2038,11 +2045,12 @@ void Item_typecast_signed::print(const THD *thd, String *str,
       args[0]->print(thd, str, query_type);
       str->append(STRING_WITH_LEN(" as bigint)"));
     }
-  } else {
-    str->append(STRING_WITH_LEN("cast("));
-    args[0]->print(thd, str, query_type);
-    str->append(STRING_WITH_LEN(" as signed)"));
+    return;
   }
+#endif
+  str->append(STRING_WITH_LEN("cast("));
+  args[0]->print(thd, str, query_type);
+  str->append(STRING_WITH_LEN(" as signed)"));
 }
 
 bool Item_typecast_signed::resolve_type(THD *thd) {
@@ -3173,6 +3181,7 @@ double Item_func_atan::val_real() {
   return atan(value);
 }
 
+#ifdef HAVE_DUCKDB
 void Item_func_atan::print(const THD *thd, String *str,
                            enum_query_type query_type) const {
   if (query_type & QT_DUCKDB_REWRITE) {
@@ -3191,6 +3200,7 @@ void Item_func_atan::print(const THD *thd, String *str,
     Item_dec_func::print(thd, str, query_type);
   }
 }
+#endif  // HAVE_DUCKDB
 
 double Item_func_cos::val_real() {
   assert(fixed);
@@ -4745,6 +4755,7 @@ bool Item_func_field::resolve_type(THD *thd) {
   return false;
 }
 
+#ifdef HAVE_DUCKDB
 void Item_func_field::print(const THD *thd, String *str,
                             enum_query_type query_type) const {
   if (query_type & QT_DUCKDB_REWRITE) {
@@ -4781,6 +4792,7 @@ void Item_func_field::print(const THD *thd, String *str,
     Item_int_func::print(thd, str, query_type);
   }
 }
+#endif  // HAVE_DUCKDB
 
 longlong Item_func_ascii::val_int() {
   assert(fixed);
@@ -7485,17 +7497,17 @@ enum Item_result Item_func_get_user_var::result_type() const {
 }
 
 void Item_func_get_user_var::print(const THD *thd, String *str,
-                                   enum_query_type query_type) const {
+                                   enum_query_type query_type
+                                   [[maybe_unused]]) const {
   str->append(STRING_WITH_LEN("(@"));
-  /* TODO: val_str is not a const function, so it cannot be evaluated and
-   rewrited here directly. It is recommended to replace it with the actual
-   value in the future.
-  */
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     str->append(name.ptr(), name.length());
-  } else {
-    append_identifier(thd, str, name.ptr(), name.length());
+    str->append(')');
+    return;
   }
+#endif  // HAVE_DUCKDB
+  append_identifier(thd, str, name.ptr(), name.length());
   str->append(')');
 }
 

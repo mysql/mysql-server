@@ -103,8 +103,6 @@ enum enum_query_type {
 
 #ifdef HAVE_DUCKDB
   QT_DUCKDB_REWRITE = (1 << 15)
-#else
-  QT_DUCKDB_REWRITE = 0
 #endif
 
 };

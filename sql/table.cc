@@ -2600,16 +2600,22 @@ void Value_generator::dup_expr_str(MEM_ROOT *root, const char *src,
   expr_str.length = len;
 }
 
+#ifdef HAVE_DUCKDB
 void Value_generator::print_expr(THD *thd, String *out, bool duckdb_rewrite) {
+#else
+void Value_generator::print_expr(THD *thd, String *out) {
+#endif  // HAVE_DUCKDB
   out->length(0);
   const Sql_mode_parse_guard parse_guard(thd);
   // Printing db and table name is useless
   auto flags = enum_query_type(QT_NO_DB | QT_NO_TABLE | QT_FORCE_INTRODUCERS);
+#ifdef HAVE_DUCKDB
   if (duckdb_rewrite) {
     flags = static_cast<enum_query_type>(flags | QT_DUCKDB_REWRITE);
     flags = static_cast<enum_query_type>(flags & ~QT_FORCE_INTRODUCERS);
     flags = static_cast<enum_query_type>(flags | QT_WITHOUT_INTRODUCERS);
   }
+#endif  // HAVE_DUCKDB
   if (expr_item != nullptr) {
     expr_item->print(thd, out, flags);
   } else if (expr_str.str != nullptr && expr_str.length > 0) {

@@ -3118,6 +3118,7 @@ bool Item_func_conv_charset::eq_specific(const Item *item) const {
   return collation.collation == item_func_cc->collation.collation;
 }
 
+#ifdef HAVE_DUCKDB
 void Item_func_conv::print(const THD *thd, String *str,
                            enum_query_type query_type) const {
   if ((query_type & QT_DUCKDB_REWRITE) && args[1]->type() == INT_ITEM &&
@@ -3138,13 +3139,16 @@ void Item_func_conv::print(const THD *thd, String *str,
   }
   Item_func::print(thd, str, query_type);
 }
+#endif  // HAVE_DUCKDB
 
 void Item_func_conv_charset::print(const THD *thd, String *str,
                                    enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     args[0]->print(thd, str, query_type);
     return;
   }
+#endif  // HAVE_DUCKDB
   str->append(STRING_WITH_LEN("convert("));
   args[0]->print(thd, str, query_type);
   str->append(STRING_WITH_LEN(" using "));
@@ -3533,6 +3537,7 @@ void Item_typecast_char::print(const THD *thd, String *str,
                                enum_query_type query_type) const {
   str->append(STRING_WITH_LEN("cast("));
   args[0]->print(thd, str, query_type);
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     if (m_cast_cs == &my_charset_bin) {
       str->append(STRING_WITH_LEN(" as binary"));
@@ -3543,6 +3548,7 @@ void Item_typecast_char::print(const THD *thd, String *str,
     str->append(')');
     return;
   }
+#endif  // HAVE_DUCKDB
   str->append(STRING_WITH_LEN(" as char"));
   if (m_cast_length >= 0) str->append_parenthesized(m_cast_length);
   if (m_cast_cs) {

@@ -946,7 +946,11 @@ size_t well_formed_copy_nchars(const CHARSET_INFO *to_cs, char *to,
   return res;
 }
 
+#ifdef HAVE_DUCKDB
 void String::print(String *str, bool duckdb_rewrite) const {
+#else
+void String::print(String *str) const {
+#endif  // HAVE_DUCKDB
   char *st = m_ptr;
   char *end = st + m_length;
 
@@ -962,11 +966,15 @@ void String::print(String *str, bool duckdb_rewrite) const {
         str->append(STRING_WITH_LEN("\\0"));
         break;
       case '\'':
+#ifdef HAVE_DUCKDB
         if (duckdb_rewrite) {
           str->append(STRING_WITH_LEN("''"));
         } else {
           str->append(STRING_WITH_LEN("\\'"));
         }
+#else
+        str->append(STRING_WITH_LEN("\\'"));
+#endif  // HAVE_DUCKDB
         break;
       case '\n':
         str->append(STRING_WITH_LEN("\\n"));

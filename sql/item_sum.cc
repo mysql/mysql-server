@@ -2328,6 +2328,7 @@ void Item_sum_count::cleanup() {
   Item_sum_int::cleanup();
 }
 
+#ifdef HAVE_DUCKDB
 void Item_sum_count::print(const THD *thd, String *str,
                            enum_query_type query_type) const {
   if (query_type & QT_DUCKDB_REWRITE) {
@@ -2352,6 +2353,7 @@ void Item_sum_count::print(const THD *thd, String *str,
     Item_sum::print(thd, str, query_type);
   }
 }
+#endif  // HAVE_DUCKDB
 
 bool Item_sum_avg::resolve_type(THD *thd) {
   if (Item_sum_sum::resolve_type(thd)) return true;
@@ -4917,6 +4919,7 @@ String *Item_func_group_concat::val_str(String *) {
 
 void Item_func_group_concat::print(const THD *thd, String *str,
                                    enum_query_type query_type) const {
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     if (m_field_arg_count > 1) {
       str->append("multi_group_concat(");
@@ -4984,6 +4987,7 @@ void Item_func_group_concat::print(const THD *thd, String *str,
     str->append(')');
     return;
   }
+#endif  // HAVE_DUCKDB
   str->append(STRING_WITH_LEN("group_concat("));
   if (distinct) str->append(STRING_WITH_LEN("distinct "));
   for (uint i = 0; i < m_field_arg_count; i++) {

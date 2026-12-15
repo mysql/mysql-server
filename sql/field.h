@@ -554,9 +554,12 @@ class Value_generator {
      Writes the generation expression into a String with proper syntax.
      @param thd  THD
      @param out  output String
-     @param duckdb_rewrite  true if we are printing the expression for DuckDB
   */
+#ifdef HAVE_DUCKDB
   void print_expr(THD *thd, String *out, bool duckdb_rewrite = false);
+#else
+  void print_expr(THD *thd, String *out);
+#endif  // HAVE_DUCKDB
 
   /*
    The following data is only updated by the parser and read

@@ -77,7 +77,9 @@
 #include "template_utils.h"
 #include "typelib.h"
 
+#ifdef HAVE_DUCKDB
 #include "sql/parse_tree_items.h"
+#endif  // HAVE_DUCKDB
 
 using std::max;
 using std::min;
@@ -1111,11 +1113,14 @@ bool Item_date_literal::eq_specific(const Item *item) const {
 }
 
 void Item_date_literal::print(const THD *, String *str,
-                              enum_query_type query_type) const {
+                              enum_query_type query_type
+                              [[maybe_unused]]) const {
+#ifdef HAVE_DUCKDB
   if ((query_type & QT_DUCKDB_REWRITE) && m_date.is_zero_date()) {
     str->append('0');
     return;
   }
+#endif  // HAVE_DUCKDB
   StringBuffer<STRING_BUFFER_USUAL_SIZE> buffer;
   str->append("DATE'");
   String *const s = const_cast<Item_date_literal *>(this)->val_str(&buffer);
@@ -2746,6 +2751,7 @@ String *Item_func_date_format::val_str(String *str) {
   return str;
 }
 
+#ifdef HAVE_DUCKDB
 void Item_func_date_format::print(const THD *thd, String *str,
                                   enum_query_type query_type) const {
   if ((query_type & QT_DUCKDB_REWRITE) && args[0]->is_duckdb_string_type()) {
@@ -2786,6 +2792,7 @@ void Item_func_date_format::print(const THD *thd, String *str,
     Item_func::print(thd, str, query_type);
   }
 }
+#endif  // HAVE_DUCKDB
 
 bool Item_func_from_unixtime::resolve_type(THD *thd) {
   if (param_type_is_default(thd, 0, 1, MYSQL_TYPE_NEWDECIMAL)) return true;
@@ -2907,6 +2914,7 @@ void Item_func_convert_tz::cleanup() {
   Item_datetime_func::cleanup();
 }
 
+#ifdef HAVE_DUCKDB
 void Item_func_convert_tz::print(const THD *thd, String *str,
                                  enum_query_type query_type) const {
   if (query_type & QT_DUCKDB_REWRITE) {
@@ -2915,6 +2923,7 @@ void Item_func_convert_tz::print(const THD *thd, String *str,
     Item_datetime_func::print(thd, str, query_type);
   }
 }
+#endif  // HAVE_DUCKDB
 
 bool Item_func_add_interval::resolve_type(THD *thd) {
   if (reject_geometry_args()) return true;
@@ -3122,6 +3131,7 @@ const char *interval_names[] = {"year",
 void Item_func_add_interval::print(const THD *thd, String *str,
                                    enum_query_type query_type) const {
   str->append('(');
+#ifdef HAVE_DUCKDB
   bool cast_result_to_date = false;
   if (query_type & QT_DUCKDB_REWRITE) {
     if (dynamic_cast<PTI_text_literal_text_string *>(args[0])) {
@@ -3217,6 +3227,14 @@ void Item_func_add_interval::print(const THD *thd, String *str,
   str->append(interval_names[m_interval_type]);
   str->append(')');
   if (cast_result_to_date) str->append(STRING_WITH_LEN(" AS DATE))"));
+#else
+  args[0]->print(thd, str, query_type);
+  str->append(m_subtract ? " - interval " : " + interval ");
+  args[1]->print(thd, str, query_type);
+  str->append(' ');
+  str->append(interval_names[m_interval_type]);
+  str->append(')');
+#endif  // HAVE_DUCKDB
 }
 
 void Item_func_add_interval::add_json_info(Json_object *obj) {
@@ -3231,6 +3249,7 @@ void Item_extract::print(const THD *thd, String *str,
   str->append(STRING_WITH_LEN("extract("));
   str->append(interval_names[int_type]);
   str->append(STRING_WITH_LEN(" from "));
+#ifdef HAVE_DUCKDB
   if ((query_type & QT_DUCKDB_REWRITE) && args[0]->is_duckdb_string_type()) {
     str->append(STRING_WITH_LEN("(CAST("));
     args[0]->print(thd, str, query_type);
@@ -3242,6 +3261,7 @@ void Item_extract::print(const THD *thd, String *str,
     str->append(')');
     return;
   }
+#endif  // HAVE_DUCKDB
   args[0]->print(thd, str, query_type);
   str->append(')');
 }
@@ -3459,8 +3479,12 @@ void Item_typecast_datetime::print(const THD *thd, String *str,
   args[0]->print(thd, str, query_type);
   str->append(STRING_WITH_LEN(" as "));
   str->append(cast_type());
+#ifdef HAVE_DUCKDB
   if (decimals && !(query_type & QT_DUCKDB_REWRITE))
     str->append_parenthesized(decimals);
+#else
+  if (decimals) str->append_parenthesized(decimals);
+#endif  // HAVE_DUCKDB
   str->append(')');
 }
 
@@ -3504,8 +3528,12 @@ void Item_typecast_time::print(const THD *thd, String *str,
   args[0]->print(thd, str, query_type);
   str->append(STRING_WITH_LEN(" as "));
   str->append(cast_type());
+#ifdef HAVE_DUCKDB
   if (decimals && !(query_type & QT_DUCKDB_REWRITE))
     str->append_parenthesized(decimals);
+#else
+  if (decimals) str->append_parenthesized(decimals);
+#endif  // HAVE_DUCKDB
   str->append(')');
 }
 
@@ -3769,11 +3797,15 @@ void Item_func_add_time::print(const THD *thd, String *str,
                                enum_query_type query_type) const {
   if (m_datetime) {
     assert(!m_subtract);
+#ifdef HAVE_DUCKDB
     if (query_type & QT_DUCKDB_REWRITE) {
       str->append(STRING_WITH_LEN("addtime("));
     } else {
       str->append(STRING_WITH_LEN("timestamp("));
     }
+#else
+    str->append(STRING_WITH_LEN("timestamp("));
+#endif  // HAVE_DUCKDB
   } else {
     if (!m_subtract) {
       str->append(STRING_WITH_LEN("addtime("));
@@ -3781,6 +3813,7 @@ void Item_func_add_time::print(const THD *thd, String *str,
       str->append(STRING_WITH_LEN("subtime("));
     }
   }
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     if (dynamic_cast<PTI_text_literal_text_string *>(args[0])) {
       String buffer;
@@ -3796,6 +3829,7 @@ void Item_func_add_time::print(const THD *thd, String *str,
       }
     }
   }
+#endif  // HAVE_DUCKDB
   args[0]->print(thd, str, query_type);
   str->append(',');
   args[1]->print(thd, str, query_type);
@@ -4171,6 +4205,7 @@ void Item_func_timestamp_diff::print(const THD *thd, String *str,
       break;
   }
 
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     for (uint i = 0; i < 2; i++) {
       str->append(',');
@@ -4188,7 +4223,12 @@ void Item_func_timestamp_diff::print(const THD *thd, String *str,
       args[i]->print(thd, str, query_type);
     }
   }
-
+#else
+  for (uint i = 0; i < 2; i++) {
+    str->append(',');
+    args[i]->print(thd, str, query_type);
+  }
+#endif  // HAVE_DUCKDB
   str->append(')');
 }
 

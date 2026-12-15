@@ -887,11 +887,13 @@ void Item::print_item_w_name(const THD *thd, String *str,
 
   if (item_name.is_set() && query_type != QT_NORMALIZED_FORMAT) {
     str->append(STRING_WITH_LEN(" AS "));
+#ifdef HAVE_DUCKDB
     if ((query_type & QT_DUCKDB_REWRITE) && item_name.length() == 0) {
       str->append(STRING_WITH_LEN("\'\'"));
-    } else {
-      append_identifier(thd, str, item_name.ptr(), item_name.length());
+      return;
     }
+#endif  // HAVE_DUCKDB
+    append_identifier(thd, str, item_name.ptr(), item_name.length());
   }
 }
 
@@ -930,11 +932,13 @@ void Item::print_for_order(const THD *thd, String *str,
     */
     str->append("''");
   } else {
+#ifdef HAVE_DUCKDB
     if ((query_type & QT_DUCKDB_REWRITE) && const_item()) {
       str->append("''");
-    } else {
-      print(thd, str, query_type);
+      return;
     }
+#endif  // HAVE_DUCKDB
+    print(thd, str, query_type);
   }
 }
 
@@ -3363,13 +3367,14 @@ void Item_ident::print(const THD *thd, String *str, enum_query_type query_type,
   if (!(query_type & QT_NO_DB) && db_name_arg && db_name_arg[0] &&
       !alias_name_used()) {
     const size_t d_name_len = strlen(d_name);
-    if (!(((query_type & QT_NO_DEFAULT_DB) &&
-           db_is_default_db(d_name, d_name_len, thd)) &&
-          !(query_type & QT_DUCKDB_REWRITE)) &&
-        !((query_type & QT_DUCKDB_REWRITE) && m_table_ref &&
-          m_table_ref->is_view_or_derived()) &&
-        !((query_type & QT_DUCKDB_REWRITE) && m_table_ref &&
-          m_table_ref->is_alias)) {
+    bool print_db = !((query_type & QT_NO_DEFAULT_DB) &&
+                      db_is_default_db(d_name, d_name_len, thd));
+#ifdef HAVE_DUCKDB
+    if (query_type & QT_DUCKDB_REWRITE)
+      print_db = !m_table_ref ||
+                 (!m_table_ref->is_view_or_derived() && !m_table_ref->is_alias);
+#endif
+    if (print_db) {
       append_identifier(thd, str, d_name, d_name_len);
       str->append('.');
     }
@@ -3894,41 +3899,41 @@ void Item_string::print(const THD *, String *str,
 
   str->append('\'');
 
-  bool duckdb_rewrite = (query_type & QT_DUCKDB_REWRITE);
-
-  if (query_type & QT_TO_SYSTEM_CHARSET) {
-    if (print_introducer) {
-      /*
-        Because we wrote an introducer, we must print str_value in its
-        charset, and the resulting bytes must not be changed until they
-        reach the end client.
-        But the caller is asking for system_charset_info, and may later
-        convert into character_set_results. That means two conversions: we
-        must ensure that they don't change our printed bytes.
-        So we print str_value in the least common denominator of the three
-        charsets involved: ASCII. Non-ASCII characters are printed as \xFF
-        sequences (which is ASCII too). This way, our bytes will not be
-        changed.
-      */
-      const ErrConvString tmp(str_value.ptr(), str_value.length(),
-                              &my_charset_bin);
-      str->append(tmp.ptr());
-    } else {
-      // Convert to system charset.
-      convert_and_print(&str_value, str, system_charset_info, duckdb_rewrite);
-    }
-  } else if (query_type & QT_TO_ARGUMENT_CHARSET) {
-    if (print_introducer)
-      convert_and_print(&str_value, str, collation.collation, duckdb_rewrite);
-    else
-      /*
-        Convert the string literals to str->charset(),
-        which is typically equal to charset_set_client.
-      */
-      convert_and_print(&str_value, str, str->charset(), duckdb_rewrite);
+  if ((query_type & QT_TO_SYSTEM_CHARSET) && print_introducer) {
+    /*
+      Because we wrote an introducer, we must print str_value in its
+      charset, and the resulting bytes must not be changed until they
+      reach the end client.
+      But the caller is asking for system_charset_info, and may later
+      convert into character_set_results. That means two conversions: we
+      must ensure that they don't change our printed bytes.
+      So we print str_value in the least common denominator of the three
+      charsets involved: ASCII. Non-ASCII characters are printed as \xFF
+      sequences (which is ASCII too). This way, our bytes will not be
+      changed.
+    */
+    const ErrConvString tmp(str_value.ptr(), str_value.length(),
+                            &my_charset_bin);
+    str->append(tmp.ptr());
   } else {
-    // Caller wants a result in the charset of str_value.
-    str_value.print(str, duckdb_rewrite);
+    const CHARSET_INFO *to_cs = nullptr;
+    if (query_type & QT_TO_SYSTEM_CHARSET)
+      to_cs = system_charset_info;
+    else if (query_type & QT_TO_ARGUMENT_CHARSET)
+      to_cs = print_introducer ? collation.collation : str->charset();
+
+#ifdef HAVE_DUCKDB
+    const bool rewrite = (query_type & QT_DUCKDB_REWRITE) != 0;
+    if (to_cs)
+      convert_and_print(&str_value, str, to_cs, rewrite);
+    else
+      str_value.print(str, rewrite);
+#else
+    if (to_cs)
+      convert_and_print(&str_value, str, to_cs);
+    else
+      str_value.print(str);
+#endif
   }
 
   str->append('\'');
@@ -7532,7 +7537,9 @@ Item *Item_datetime_with_ref::clone_item() const {
 }
 
 void Item_temporal_with_ref::print(const THD *, String *str,
-                                   enum_query_type query_type) const {
+                                   enum_query_type query_type
+                                   [[maybe_unused]]) const {
+#ifdef HAVE_DUCKDB
   if ((query_type & QT_DUCKDB_REWRITE) && value == 0) {
     // DuckDB does not support '0000-00-00' (date) or '0000-00-00 00:00:00'
     // (datetime/timestamp) as valid temporal values. Print 0 instead, since
@@ -7542,6 +7549,7 @@ void Item_temporal_with_ref::print(const THD *, String *str,
     str->append('0');
     return;
   }
+#endif  // HAVE_DUCKDB
   char buff[MAX_DATE_STRING_REP_LENGTH];
   MYSQL_TIME ltime;
   TIME_from_longlong_packed(&ltime, data_type(), value);
@@ -7836,6 +7844,7 @@ void Item_hex_string::print(const THD *, String *str,
     str->append("X''");
     return;
   }
+#ifdef HAVE_DUCKDB
   if (query_type & QT_DUCKDB_REWRITE) {
     str->append("X'");
     for (; ptr != end; ptr++) {
@@ -7845,6 +7854,7 @@ void Item_hex_string::print(const THD *, String *str,
     str->append("'");
     return;
   }
+#endif  // HAVE_DUCKDB
   str->append("0x");
   for (; ptr != end; ptr++) {
     str->append(dig_vec_lower[*ptr >> 4]);
@@ -11741,6 +11751,7 @@ void Item_result_field::raise_numeric_overflow(const char *type_name) {
   @param to_str       Query string.
   @param to_cs        Character set to which the string is to be converted.
 */
+#ifdef HAVE_DUCKDB
 void convert_and_print(const String *from_str, String *to_str,
                        const CHARSET_INFO *to_cs, bool duckdb_rewrite) {
   if (my_charset_same(from_str->charset(), to_cs)) {
@@ -11770,6 +11781,22 @@ void convert_and_print(const String *from_str, String *to_str,
     tmp.print(to_str, duckdb_rewrite);
   }
 }
+#else
+void convert_and_print(const String *from_str, String *to_str,
+                       const CHARSET_INFO *to_cs) {
+  if (my_charset_same(from_str->charset(), to_cs)) {
+    from_str->print(to_str);  // already in to_cs, no need to convert
+  } else                      // need to convert
+  {
+    THD *thd = current_thd;
+    LEX_STRING lex_str;
+    thd->convert_string(&lex_str, to_cs, from_str->ptr(), from_str->length(),
+                        from_str->charset());
+    const String tmp(lex_str.str, lex_str.length, to_cs);
+    tmp.print(to_str);
+  }
+}
+#endif  // HAVE_DUCKDB
 
 /**
    Tells if this is a column of a table whose qualifying query block is 'sl'.
