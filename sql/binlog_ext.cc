@@ -31,9 +31,15 @@ this program; if not, write to the Free Software Foundation, Inc.,
 */
 
 #include "sql/binlog_ext.h"
+
+#include <cerrno>
+
+#include "my_dir.h"
+#include "mysql/psi/mysql_file.h"
 #include "sql/duckdb/duckdb_config.h"
 #include "sql/duckdb/duckdb_context.h"
 #include "sql/duckdb/duckdb_query.h"
+#include "sql/duckdb/duckdb_sql_quote.h"
 
 Binlog_ext mysql_bin_log_ext;
 
@@ -49,6 +55,12 @@ bool Binlog_ext::open_binlog_file() {
   m_log_name =
       mysql_bin_log.log_file_name + dirname_length(mysql_bin_log.log_file_name);
   return false;
+}
+
+static std::string binlog_position_insert(const char *name, my_off_t position) {
+  return "INSERT INTO mysql.duckdb_binlog_position VALUES(" +
+         myduck::quote_duckdb_string(name) + ", " + std::to_string(position) +
+         ")";
 }
 
 bool Binlog_ext::duckdb_commit(THD *thd) {
@@ -115,11 +127,11 @@ bool Binlog_ext::duckdb_commit(THD *thd) {
       trans_register_ha(thd, false, myduck_hton, nullptr);
     }
 
-    std::ostringstream stmt;
-    stmt << "INSERT INTO mysql.duckdb_binlog_position VALUES('" << m_log_name
-         << "', " << mysql_bin_log.m_binlog_file->get_real_file_size() << ")";
-
-    auto query_res = myduck::duckdb_query(thd, stmt.str(), false);
+    auto query_res = myduck::duckdb_query(
+        thd,
+        binlog_position_insert(
+            m_log_name, mysql_bin_log.m_binlog_file->get_real_file_size()),
+        false);
 
     // For the case SQL does nothing, commit DuckDB Engine here.
     if (!query_res->HasError() &&
@@ -180,17 +192,19 @@ bool Binlog_ext::duckdb_commit(THD *thd) {
 bool Binlog_ext::duckdb_binlog_rotate() {
   if (!myduck::global_mode_on()) return false;
 
-  // Ignore truncate error here. It should not crash the server.
+  // Old positions are keyed by file. Failure to prune them need not stop
+  // rotation.
   auto query_res =
       myduck::duckdb_query("TRUNCATE TABLE mysql.duckdb_binlog_position");
+  if (query_res->HasError())
+    LogErr(WARNING_LEVEL, ER_DUCKDB, query_res->GetError().c_str());
 
   DBUG_EXECUTE_IF("crash_during_duckdb_binlog_rotate", DBUG_SUICIDE(););
 
-  std::ostringstream stmt;
-  stmt << "INSERT INTO mysql.duckdb_binlog_position VALUES('" << m_log_name
-       << "', " << mysql_bin_log.m_binlog_file->get_real_file_size() << ")";
-  fprintf(stderr, "query:%s\n", stmt.str().c_str());
-  query_res = myduck::duckdb_query(stmt.str());
+  query_res = myduck::duckdb_query(binlog_position_insert(
+      m_log_name, mysql_bin_log.m_binlog_file->get_real_file_size()));
+  if (query_res->HasError())
+    LogErr(ERROR_LEVEL, ER_DUCKDB, query_res->GetError().c_str());
 
   return DBUG_EVALUATE_IF("simulate_duckdb_binlog_roate_error", true,
                           query_res->HasError());
@@ -207,12 +221,7 @@ bool Binlog_ext::duckdb_binlog_init() {
     return true;
   }
 
-  auto mres = res->Cast<duckdb::StreamQueryResult>().Materialize();
-  if (mres->HasError()) {
-    LogErr(ERROR_LEVEL, ER_DUCKDB, mres->GetError().c_str());
-    return true;
-  }
-  if (mres->RowCount() > 0) return false;
+  if (res->RowCount() > 0) return false;
 
   LogErr(INFORMATION_LEVEL, ER_DUCKDB, "Create duckdb_binlog_position table");
 
@@ -243,29 +252,39 @@ bool Binlog_ext::duckdb_recover(const char *log_name) {
 
   if (!mysql_bin_log.read_binlog_in_use_flag(binlog_file_reader)) return false;
 
-  std::string stmt;
-  stmt =
-      "SELECT max(position) FROM mysql.duckdb_binlog_position WHERE file = '";
-  stmt += log_name + dirname_length(log_name);
-  stmt += "'";
+  const std::string stmt =
+      "SELECT max(position) FROM mysql.duckdb_binlog_position WHERE file = " +
+      myduck::quote_duckdb_string(log_name + dirname_length(log_name));
   auto res = myduck::duckdb_query(stmt);
-
   if (res->HasError()) {
-    LogErr(ERROR_LEVEL, ER_DUCKDB,
-           "Failed to read positon from mysql.duckdb_binlog_position");
+    LogErr(ERROR_LEVEL, ER_DUCKDB, res->GetError().c_str());
     return true;
   }
-
-  auto mres = res->Cast<duckdb::StreamQueryResult>().Materialize();
-  LogErr(INFORMATION_LEVEL, ER_DUCKDB, mres->ToString().c_str());
-
-  if (mres->RowCount() == 0) return false;
-  if (mres->GetValue(0, 0).IsNull()) return false;
-
-  auto pos = mres->GetValue<int64_t>(0, 0);
+  if (res->RowCount() == 0 || res->GetValue(0, 0).IsNull()) return false;
+  const auto pos = res->GetValue<int64_t>(0, 0);
   if (pos == 0) return false;
 
-  truncate(log_name, pos);
+  // Positions include the encryption header. Compare against the physical
+  // file size, since truncate() would otherwise also extend a shorter log.
+  MY_STAT info;
+  if (!mysql_file_stat(mysql_bin_log.m_key_file_log, log_name, &info,
+                       MYF(MY_WME)))
+    return true;
+  if (pos < BIN_LOG_HEADER_SIZE || pos > info.st_size) {
+    LogErr(ERROR_LEVEL, ER_DUCKDB,
+           "Stored DuckDB recovery position is outside the binary log");
+    return true;
+  }
+  if (pos == info.st_size) return false;
+  if (truncate(log_name, pos) != 0) {
+    const int error = errno;
+    const std::string message = "Could not truncate binary log " +
+                                std::string(log_name) + " at position " +
+                                std::to_string(pos) + " (errno " +
+                                std::to_string(error) + ")";
+    LogErr(ERROR_LEVEL, ER_DUCKDB, message.c_str());
+    return true;
+  }
   std::ostringstream errmsg;
   errmsg << "Truncate last binlog file to position " << pos;
   LogErr(INFORMATION_LEVEL, ER_DUCKDB, errmsg.str().c_str());

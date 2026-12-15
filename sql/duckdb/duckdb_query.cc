@@ -202,10 +202,20 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(
   return run_query(*connection.context, query, keep_schema);
 }
 
-std::unique_ptr<duckdb::QueryResult> duckdb_query(const std::string &query,
-                                                  bool keep_schema) {
-  auto connection = DuckdbManager::CreateConnection();
-  return duckdb_query(*connection, query, keep_schema);
+std::unique_ptr<duckdb::MaterializedQueryResult> duckdb_query(
+    const std::string &query) {
+  try {
+    auto connection = DuckdbManager::CreateConnection();
+    if (duckdb_log_options & LOG_DUCKDB_QUERY)
+      LogErr(INFORMATION_LEVEL, ER_DUCKDB, query.c_str());
+    auto result = connection->Query(query);
+    if (duckdb_log_options & LOG_DUCKDB_QUERY_RESULT)
+      LogErr(INFORMATION_LEVEL, ER_DUCKDB, result->ToString().c_str());
+    return result;
+  } catch (const std::exception &ex) {
+    return std::make_unique<duckdb::MaterializedQueryResult>(
+        duckdb::ErrorData(ex));
+  }
 }
 
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,

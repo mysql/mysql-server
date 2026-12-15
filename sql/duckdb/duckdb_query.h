@@ -60,8 +60,9 @@ std::unique_ptr<duckdb::QueryResult> duckdb_query(
     duckdb::Connection &connection, const std::string &query,
     bool keep_schema = true);
 
-std::unique_ptr<duckdb::QueryResult> duckdb_query(const std::string &query,
-                                                  bool keep_schema = true);
+/** Finish queries owned by a temporary connection before releasing it. */
+std::unique_ptr<duckdb::MaterializedQueryResult> duckdb_query(
+    const std::string &query);
 
 bool duckdb_query_and_send(THD *thd, const std::string &query, bool send_result,
                            bool push_error);
