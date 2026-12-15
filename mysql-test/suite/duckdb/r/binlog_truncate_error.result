@@ -1,0 +1,25 @@
+CALL mtr.add_suppression("Could not truncate the binary log after a DuckDB commit failure");
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+SET GLOBAL binlog_error_action=IGNORE_ERROR;
+BEGIN;
+INSERT INTO t VALUES (2);
+SET SESSION debug='+d,simulate_duckdb_commit_failed,duckdb_fail_binlog_truncate';
+COMMIT;
+ERROR HY000: [DuckDB] DuckDB commit transaction error. DuckDB COMMIT failed.
+SET SESSION debug='-d,simulate_duckdb_commit_failed,duckdb_fail_binlog_truncate';
+SELECT id FROM t;
+id
+1
+SHOW BINARY LOGS;
+ERROR HY000: You are not using binary logging
+# restart
+SELECT id FROM t;
+id
+1
+INSERT INTO t VALUES (3);
+SELECT id FROM t ORDER BY id;
+id
+1
+3
+DROP TABLE t;

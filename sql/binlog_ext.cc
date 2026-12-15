@@ -154,8 +154,15 @@ bool Binlog_ext::duckdb_commit(THD *thd) {
 
   // finish_transaction_in_engines may return CE_COMMIT_ERROR
   if (thd->commit_error == THD::CE_COMMIT_ERROR) {
-    mysql_bin_log.m_binlog_file->truncate(before_pos);
+    bool truncate_failed = mysql_bin_log.m_binlog_file->truncate(before_pos);
+    DBUG_EXECUTE_IF("duckdb_fail_binlog_truncate", { truncate_failed = true; });
     (void)mysql_bin_log.finish_commit(thd);
+    if (truncate_failed) {
+      // A subsequent group must never append to an untrusted binlog tail.
+      mysql_bin_log.handle_binlog_flush_or_sync_error(
+          thd, false /* LOCK_log is held */,
+          "Could not truncate the binary log after a DuckDB commit failure.");
+    }
     mysql_mutex_unlock(&mysql_bin_log.LOCK_log);
 
     return true;
