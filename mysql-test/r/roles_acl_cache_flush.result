@@ -1,0 +1,55 @@
+#
+# Bug#122166: GRANT blocks all logins for seconds to minutes when it
+#             frees many cached privilege maps
+#
+CREATE DATABASE acl_flush_db;
+CREATE TABLE acl_flush_db.t (a INT);
+INSERT INTO acl_flush_db.t VALUES (1);
+CREATE TABLE acl_flush_db.bits (b INT);
+INSERT INTO acl_flush_db.bits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11);
+CREATE USER acl_flush_user;
+GRANT acl_flush_r0, acl_flush_r1, acl_flush_r2, acl_flush_r3, acl_flush_r4,
+acl_flush_r5, acl_flush_r6, acl_flush_r7, acl_flush_r8, acl_flush_r9,
+acl_flush_r10, acl_flush_r11 TO acl_flush_user;
+CREATE USER acl_flush_dummy;
+# Each distinct set of active roles adds one map to the cache.
+SET ROLE ALL;
+# A second session keeps one more map in use.
+SET ROLE acl_flush_r11;
+include/assert.inc [SET ROLE over 2000 role sets added at least 2000 maps]
+# The first privilege statement frees none of them.
+GRANT SELECT ON acl_flush_db.t TO acl_flush_dummy;
+include/assert.inc [The first privilege statement keeps the maps added here]
+# The second one frees every map except the two still in use.
+REVOKE SELECT ON acl_flush_db.t FROM acl_flush_dummy;
+include/assert.inc [The second privilege statement frees every unused map]
+include/assert.inc [The second privilege statement keeps the maps in use]
+# Both sessions still work and see later privilege changes.
+SELECT CURRENT_ROLE();
+CURRENT_ROLE()
+`acl_flush_r10`@`%`,`acl_flush_r4`@`%`,`acl_flush_r6`@`%`,`acl_flush_r7`@`%`,`acl_flush_r8`@`%`,`acl_flush_r9`@`%`
+SELECT * FROM acl_flush_db.t;
+a
+1
+SELECT * FROM acl_flush_db.t;
+a
+1
+REVOKE SELECT ON acl_flush_db.* FROM acl_flush_r0, acl_flush_r1, acl_flush_r2,
+acl_flush_r3, acl_flush_r4, acl_flush_r5, acl_flush_r6, acl_flush_r7,
+acl_flush_r8, acl_flush_r9, acl_flush_r10;
+# 2000 = 0b11111010000: none of the active roles grants SELECT now.
+SELECT * FROM acl_flush_db.t;
+ERROR 42000: SELECT command denied to user 'acl_flush_user'@'localhost' for table 't'
+SELECT * FROM acl_flush_db.t;
+a
+1
+# Once the sessions are gone, the next two privilege statements free
+# their maps too.
+GRANT SELECT ON acl_flush_db.t TO acl_flush_dummy;
+REVOKE SELECT ON acl_flush_db.t FROM acl_flush_dummy;
+include/assert.inc [No map is left that no session uses]
+DROP USER acl_flush_user, acl_flush_dummy;
+DROP ROLE acl_flush_r0, acl_flush_r1, acl_flush_r2, acl_flush_r3, acl_flush_r4,
+acl_flush_r5, acl_flush_r6, acl_flush_r7, acl_flush_r8, acl_flush_r9,
+acl_flush_r10, acl_flush_r11;
+DROP DATABASE acl_flush_db;

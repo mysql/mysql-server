@@ -3580,10 +3580,21 @@ void Acl_cache::flush_cache() {
   if (m_cache.size == 0) return;
   Acl_hash_entry *entry = nullptr;
   l_cache_flusher_global_version = version();
+  /*
+    Start each search at the hash value of the entry removed last.
+    lf_hash_random_match() searches from that position to the end of the
+    list and then from the head back to it, so every entry is still seen,
+    but the hash is walked about once in total. Starting every search at
+    the head made the flush quadratic in the number of freed entries.
+  */
+  uint start = 0;
   do {
     LF_PINS *pins = lf_hash_get_pins(&m_cache);
     entry = static_cast<Acl_hash_entry *>(
-        lf_hash_random_match(&m_cache, pins, &cache_flusher, 0, nullptr));
+        lf_hash_random_match(&m_cache, pins, &cache_flusher, start, nullptr));
+    if (entry == MY_LF_ERRPTR) entry = nullptr;
+    if (entry != nullptr)
+      start = m_cache.hash_function(&m_cache, entry->key, entry->key_length);
     if (entry &&
         !lf_hash_delete(&m_cache, pins, entry->key, entry->key_length)) {
       /*
