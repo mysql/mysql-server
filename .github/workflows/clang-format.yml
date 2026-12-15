@@ -83,15 +83,13 @@ jobs:
         working-directory: source
         run: |
           python3 - <<'PY'
+          import hashlib
           import json
-          import subprocess
           from pathlib import Path
 
-          audit = Path("Docs/duckdb-port-audit.json")
-          expected = json.loads(audit.read_text())["embedded_duckdb"]["source_tree"]
-          actual = subprocess.check_output(
-              ["git", "rev-parse", "HEAD:extra/duckdb"], text=True
-          ).strip()
-          if actual != expected:
-              raise SystemExit("Embedded DuckDB differs from its pinned source tree")
+          snapshot = json.loads(Path("Docs/duckdb-port-audit.json").read_text())["embedded_duckdb"]
+          with Path(snapshot["archive"]).open("rb") as archive:
+              checksum = hashlib.file_digest(archive, "sha256").hexdigest()
+          if checksum != snapshot["archive_sha256"]:
+              raise SystemExit("Embedded DuckDB archive differs from its recorded source snapshot")
           PY

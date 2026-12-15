@@ -31,46 +31,110 @@ IF(WITH_DUCKDB_STORAGE_ENGINE AND NOT WITHOUT_SERVER AND NOT LINUX)
     "Use -DWITH_DUCKDB_STORAGE_ENGINE=OFF on this platform.")
 ENDIF()
 
-MACRO(MYSQL_CHECK_DUCKDB)
-  INCLUDE(ExternalProject)
-  SET(HAVE_DUCKDB ON)
-  SET(DUCKDB_SOURCE_DIR "${CMAKE_SOURCE_DIR}/extra/duckdb")
-  SET(DUCKDB_GIT_DESCRIBE "v1.5.1-736-g8a66223119")
-  SET(DUCKDB_BINARY_DIR "${CMAKE_BINARY_DIR}/extra/duckdb/${DUCKDB_GIT_DESCRIBE}")
-  SET(DUCKDB_INCLUDE_DIR "${DUCKDB_SOURCE_DIR}/src/include")
-  SET(MY_DUCKDB_LIB "${DUCKDB_BINARY_DIR}/libduckdb_bundle.a")
+# Extract once per verified combination of archive and integration patches. The
+# include directory must exist when CMake generates imported target properties.
+FUNCTION(MYSQL_UNPACK_DUCKDB package build_root source_out key_out)
+  SET(archive "${package}/duckdb-8a66223119.tar.xz")
+  SET(expected "aa2bb61bc31296217d3ec2e80d15647e0308d51d9db94087ef35397225ad73eb")
+  FILE(SHA256 "${archive}" actual)
+  IF(NOT actual STREQUAL expected)
+    MESSAGE(FATAL_ERROR "DuckDB source archive checksum mismatch: ${archive}")
+  ENDIF()
 
+  SET(patches)
+  SET_PROPERTY(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}" ${patches})
+  SET(fingerprint "${actual}")
+  FOREACH(patch IN LISTS patches)
+    FILE(SHA256 "${patch}" digest)
+    STRING(APPEND fingerprint ":${digest}")
+  ENDFOREACH()
+  STRING(SHA256 key "${fingerprint}")
+  STRING(SUBSTRING "${key}" 0 16 key)
+  SET(root "${build_root}/source-${key}")
+  SET(source "${root}/duckdb-8a66223119")
+  FILE(MAKE_DIRECTORY "${build_root}")
+  FILE(LOCK "${build_root}/extract.lock" GUARD FUNCTION TIMEOUT 180)
+  IF(NOT EXISTS "${root}/.ready")
+    SET(tmp "${root}.tmp")
+    FILE(REMOVE_RECURSE "${tmp}")
+    FILE(MAKE_DIRECTORY "${tmp}")
+    EXECUTE_PROCESS(COMMAND "${CMAKE_COMMAND}" -E env LC_ALL=C.UTF-8
+      "${CMAKE_COMMAND}" -E tar xf "${archive}"
+      WORKING_DIRECTORY "${tmp}" RESULT_VARIABLE err)
+    IF(err OR NOT EXISTS "${tmp}/duckdb-8a66223119/CMakeLists.txt")
+      MESSAGE(FATAL_ERROR "Could not unpack ${archive}")
+    ENDIF()
+    FIND_PROGRAM(DUCKDB_PATCH_EXECUTABLE patch)
+    IF(patches AND NOT DUCKDB_PATCH_EXECUTABLE)
+      MESSAGE(FATAL_ERROR "Building the embedded DuckDB requires the patch utility")
+    ENDIF()
+    FOREACH(patch IN LISTS patches)
+      EXECUTE_PROCESS(COMMAND "${DUCKDB_PATCH_EXECUTABLE}" -p1 --batch --forward
+          --fuzz=0 -i "${patch}"
+        WORKING_DIRECTORY "${tmp}/duckdb-8a66223119" RESULT_VARIABLE err)
+      IF(err)
+        MESSAGE(FATAL_ERROR "Could not apply DuckDB patch ${patch}")
+      ENDIF()
+    ENDFOREACH()
+    FILE(WRITE "${tmp}/.ready" "${fingerprint}\n")
+    FILE(RENAME "${tmp}" "${root}")
+  ENDIF()
+  SET(${source_out} "${source}" PARENT_SCOPE)
+  SET(${key_out} "${key}" PARENT_SCOPE)
+ENDFUNCTION()
+
+FUNCTION(MYSQL_CHECK_DUCKDB)
+  INCLUDE(ExternalProject)
+  SET(root "${CMAKE_BINARY_DIR}/extra/duckdb")
+  MYSQL_UNPACK_DUCKDB("${CMAKE_SOURCE_DIR}/extra/duckdb" "${root}" source key)
+  SET(binary "${root}/build-${key}")
+  IF(CMAKE_CONFIGURATION_TYPES)
+    SET(output "${binary}/$<CONFIG>/libduckdb_bundle.a")
+  ELSE()
+    SET(output "${binary}/libduckdb_bundle.a")
+  ENDIF()
   ExternalProject_Add(duckdb_proj
-    SOURCE_DIR "${DUCKDB_SOURCE_DIR}"
-    BINARY_DIR "${DUCKDB_BINARY_DIR}"
+    PREFIX "${root}/project-${key}"
+    SOURCE_DIR "${source}"
+    BINARY_DIR "${binary}"
+    DOWNLOAD_COMMAND ""
+    UPDATE_COMMAND ""
     CMAKE_ARGS
       "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
       "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
       "-DCMAKE_AR=${CMAKE_AR}"
       "-DCMAKE_RANLIB=${CMAKE_RANLIB}"
       "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
-      "-DOVERRIDE_GIT_DESCRIBE=${DUCKDB_GIT_DESCRIBE}"
+      -DOVERRIDE_GIT_DESCRIBE=v1.5.1-736-g8a66223119
       -DBUILD_SHELL=OFF -DBUILD_UNITTESTS=OFF -DBUILD_PYTHON=OFF
       -DBUILD_JEMALLOC=OFF -DEXTENSION_STATIC_BUILD=ON
       "-DENABLE_SANITIZER=${WITH_ASAN}" "-DENABLE_UBSAN=${WITH_UBSAN}"
       "-DENABLE_THREAD_SANITIZER=${WITH_TSAN}"
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR>
-      COMMAND ${CMAKE_COMMAND}
-        "-DDUCKDB_BINARY_DIR=${DUCKDB_BINARY_DIR}"
-        "-DDUCKDB_BUNDLE=${MY_DUCKDB_LIB}"
-        "-DDUCKDB_AR=${CMAKE_AR}"
+    BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG>
+      COMMAND "${CMAKE_COMMAND}"
+        "-DDUCKDB_BINARY_DIR=${binary}"
+        "-DDUCKDB_BUNDLE=${output}" "-DDUCKDB_AR=${CMAKE_AR}"
         -P "${CMAKE_SOURCE_DIR}/cmake/duckdb_bundle.cmake"
-    BUILD_BYPRODUCTS "${MY_DUCKDB_LIB}"
+    BUILD_BYPRODUCTS "${output}"
     INSTALL_COMMAND ""
     BUILD_ALWAYS ON
-    LOG_CONFIGURE ON LOG_BUILD ON
-    LOG_OUTPUT_ON_FAILURE ON)
+    LOG_CONFIGURE ON LOG_BUILD ON LOG_OUTPUT_ON_FAILURE ON)
 
   ADD_LIBRARY(libduckdb STATIC IMPORTED GLOBAL)
+  IF(CMAKE_CONFIGURATION_TYPES)
+    FOREACH(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+      STRING(TOUPPER "${config}" upper)
+      SET_PROPERTY(TARGET libduckdb APPEND PROPERTY IMPORTED_CONFIGURATIONS "${config}")
+      SET_PROPERTY(TARGET libduckdb PROPERTY IMPORTED_LOCATION_${upper}
+        "${binary}/${config}/libduckdb_bundle.a")
+    ENDFOREACH()
+  ELSE()
+    SET_PROPERTY(TARGET libduckdb PROPERTY IMPORTED_LOCATION "${output}")
+  ENDIF()
   SET_TARGET_PROPERTIES(libduckdb PROPERTIES
-    IMPORTED_LOCATION "${MY_DUCKDB_LIB}"
-    INTERFACE_INCLUDE_DIRECTORIES "${DUCKDB_INCLUDE_DIR}"
-    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${DUCKDB_INCLUDE_DIR}")
+    INTERFACE_INCLUDE_DIRECTORIES "${source}/src/include"
+    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${source}/src/include")
   ADD_DEPENDENCIES(libduckdb duckdb_proj)
-  SET(DUCKDB_LIBRARY libduckdb)
-ENDMACRO()
+  SET(HAVE_DUCKDB ON PARENT_SCOPE)
+  SET(DUCKDB_LIBRARY libduckdb PARENT_SCOPE)
+ENDFUNCTION()

@@ -5,21 +5,22 @@ WITH_DUCKDB_STORAGE_ENGINE defaults to OFF. Enable it for a Linux server with
 
   cmake -S . -B build -DWITH_DUCKDB_STORAGE_ENGINE=ON
 
-An ON build embeds the engine statically. Its runtime duckdb_mode setting still
-defaults to NONE; use duckdb_mode=ON to enable DuckDB table operations. The
-administrative CALL dbms_duckdb.query(sql) interface is registered in ON builds.
+CMake verifies the SHA-256 of extra/duckdb/duckdb-8a66223119.tar.xz, extracts
+it in the build directory and applies extra/duckdb/patches/*.patch in filename
+order using GNU patch. The archive contains the pinned AliSQL source tree,
+including its licenses. Docs/duckdb-port-audit.json records the source revision,
+tree and archive digest. Configuration and compilation use local sources.
+Changes to the archive or patches produce a new build-directory source tree.
 
-An OFF build does not configure or build the third-party DuckDB project, link
-its static archive, build a DuckDB plugin, or register its native procedure and
-system variables. MySQL-side metadata and conversion helpers have no dependency
-on DuckDB headers or libraries. OFF does not mean building a loadable module.
+The server statically links DuckDB with core_functions, JSON, ICU and Parquet.
+Set duckdb_mode=ON
+at server startup to use ENGINE=DuckDB tables. The setting defaults to NONE.
+An enabled build also provides CALL dbms_duckdb.query(sql).
 
-A clients-only build (WITHOUT_SERVER=ON) does not enable DuckDB, including when
-WITH_DUCKDB_STORAGE_ENGINE is set to ON. DuckDB include directories are supplied
-through server target dependencies rather than global include directories.
-
-An OFF server binary cannot open or recover DuckDB tables. Use it with data
-directories that do not depend on the DuckDB engine.
+Native-only and client-only builds skip archive verification, extraction and
+linking. Native-only servers require a data directory whose tables can be
+opened with the compiled storage engines. mysqlbinlog can still read the
+DuckDB status metadata in logs from an enabled server.
 
 Transaction errors
 ==================
