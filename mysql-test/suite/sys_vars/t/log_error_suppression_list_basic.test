@@ -98,7 +98,7 @@ SET @@global.log_error_suppression_list='MY-999';
 SET @save_log_services=@@global.log_error_services;
 SET GLOBAL log_error_services="log_sink_internal";
 --error ER_WRONG_VALUE_FOR_VAR
-SET @@global.log_error_suppression_list='25000';
+SET @@global.log_error_suppression_list='29999';
 SET GLOBAL log_error_services=@save_log_services;
 
 # scope check
