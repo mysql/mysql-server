@@ -41,7 +41,8 @@ FUNCTION(MYSQL_UNPACK_DUCKDB package build_root source_out key_out)
     MESSAGE(FATAL_ERROR "DuckDB source archive checksum mismatch: ${archive}")
   ENDIF()
 
-  SET(patches)
+  SET(patches
+    "${package}/patches/01-complete-profiling-timer.patch")
   SET_PROPERTY(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${archive}" ${patches})
   SET(fingerprint "${actual}")
   FOREACH(patch IN LISTS patches)

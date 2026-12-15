@@ -1,0 +1,92 @@
+--- a/src/include/duckdb/main/profiling_utils.hpp
++++ b/src/include/duckdb/main/profiling_utils.hpp
+@@ -27,9 +27,7 @@
+ // Top level query metrics
+ struct QueryMetrics {
+ public:
+-    QueryMetrics() {
+-        Reset();
+-    }
++	QueryMetrics();
+ 
+ 	ProfilingInfo query_global_info;
+ 
+@@ -49,14 +47,7 @@
+         return static_cast<double>(active_metrics[GetMetricsIndex(metric)]) / 1e9;
+     }
+ 
+-    void Reset() {
+-        for(idx_t i = 0; i < ACTIVELY_TRACKED_METRICS; i++) {
+-            active_metrics[i] = 0;
+-        }
+-
+-        latency_timer.reset();
+-        query_name = "";
+-    }
++	void Reset();
+ 
+     void Merge(const QueryMetrics &other) {
+         for(idx_t i = 0; i < ACTIVELY_TRACKED_METRICS; i++) {
+@@ -156,4 +147,16 @@
+ 	bool is_active;
+ };
+ 
++inline QueryMetrics::QueryMetrics() {
++	Reset();
+ }
++
++inline void QueryMetrics::Reset() {
++	for (idx_t i = 0; i < ACTIVELY_TRACKED_METRICS; i++) {
++		active_metrics[i] = 0;
++	}
++	latency_timer.reset();
++	query_name.clear();
++}
++
++}
+--- a/src/include/duckdb/main/profiling_utils.hpp.template
++++ b/src/include/duckdb/main/profiling_utils.hpp.template
+@@ -24,9 +24,7 @@
+ // Top level query metrics
+ struct QueryMetrics {
+ public:
+-    QueryMetrics() {
+-        Reset();
+-    }
++	QueryMetrics();
+ 
+ 	ProfilingInfo query_global_info;
+ 
+@@ -46,14 +44,7 @@
+         return static_cast<double>(active_metrics[GetMetricsIndex(metric)]) / 1e9;
+     }
+ 
+-    void Reset() {
+-        for(idx_t i = 0; i < ACTIVELY_TRACKED_METRICS; i++) {
+-            active_metrics[i] = 0;
+-        }
+-
+-        latency_timer.reset();
+-        query_name = "";
+-    }
++	void Reset();
+ 
+     void Merge(const QueryMetrics &other) {
+         for(idx_t i = 0; i < ACTIVELY_TRACKED_METRICS; i++) {
+@@ -133,4 +124,16 @@
+ 	bool is_active;
+ };
+ 
++inline QueryMetrics::QueryMetrics() {
++	Reset();
+ }
++
++inline void QueryMetrics::Reset() {
++	for (idx_t i = 0; i < ACTIVELY_TRACKED_METRICS; i++) {
++		active_metrics[i] = 0;
++	}
++	latency_timer.reset();
++	query_name.clear();
++}
++
++}
