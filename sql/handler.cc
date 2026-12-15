@@ -134,8 +134,8 @@
 #include "template_utils.h"
 #include "uniques.h"  // Unique_on_insert
 
-#include "sql/duckdb/duckdb_config.h"
 #ifdef HAVE_DUCKDB
+#include "sql/duckdb/duckdb_config.h"
 #include "sql/duckdb/duckdb_context.h"
 #endif
 
@@ -2001,9 +2001,11 @@ int ha_commit_low(THD *thd, bool all, bool run_after_commit) {
   const Transaction_ctx::enum_trx_scope trx_scope =
       all ? Transaction_ctx::SESSION : Transaction_ctx::STMT;
 
+#ifdef HAVE_DUCKDB
   if (myduck::global_mode_on() &&
       (all || !trn_ctx->is_active(Transaction_ctx::SESSION)))
     trn_ctx->move_duckdb_to_first(trx_scope);
+#endif  // HAVE_DUCKDB
   auto ha_list = trn_ctx->ha_trx_info(trx_scope);
 
   /*
@@ -2054,8 +2056,10 @@ int ha_commit_low(THD *thd, bool all, bool run_after_commit) {
         my_error(ER_ERROR_DURING_COMMIT, MYF(0), err,
                  my_strerror(errbuf, MYSQL_ERRMSG_SIZE, err));
         error = 1;
+#ifdef HAVE_DUCKDB
         /* Skip committing other engines if duckdb engine failed to commit */
         if (ht->db_type == DB_TYPE_DUCKDB) return 1;
+#endif  // HAVE_DUCKDB
       }
       assert(!thd->status_var_aggregated);
       thd->status_var.ha_commit_count++;

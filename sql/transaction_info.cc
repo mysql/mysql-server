@@ -26,8 +26,11 @@
 
 #include <string.h>
 
-#include "mysqld_error.h"          // ER_*
-#include "sql/derror.h"            // ER_THD
+#include "mysqld_error.h"  // ER_*
+#include "sql/derror.h"    // ER_THD
+#ifdef HAVE_DUCKDB
+#include "sql/handler.h"
+#endif
 #include "sql/mysqld.h"            // global_system_variables
 #include "sql/psi_memory_key.h"    // key_memory_thd_transactions
 #include "sql/sql_error.h"         // Sql_condition
@@ -84,8 +87,7 @@ void Transaction_ctx::register_ha(enum_trx_scope scope, Ha_trx_info *ha_info,
   ha_info->register_ha(&m_scope_info[scope], ht);
 }
 
-#include "sql/handler.h"
-
+#ifdef HAVE_DUCKDB
 void Transaction_ctx::move_duckdb_to_first(enum_trx_scope scope) {
   auto ha_list = ha_trx_info(scope);
   Ha_trx_info *prev_ha_info = nullptr;
@@ -97,6 +99,7 @@ void Transaction_ctx::move_duckdb_to_first(enum_trx_scope scope) {
     prev_ha_info = &ha_info;
   }
 }
+#endif  // HAVE_DUCKDB
 
 Ha_trx_info_list Transaction_ctx::ha_trx_info(enum_trx_scope scope) {
   return {m_scope_info[scope].m_ha_list};

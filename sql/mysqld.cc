@@ -700,8 +700,8 @@ MySQL clients support the protocol:
 
 #include "my_config.h"
 
-#include "sql/duckdb/duckdb_config.h"
 #ifdef HAVE_DUCKDB
+#include "sql/duckdb/duckdb_config.h"
 #include "sql/duckdb/duckdb_manager.h"
 #endif
 
@@ -1023,10 +1023,9 @@ MySQL clients support the protocol:
 #include "sql/server_component/persistent_dynamic_loader_imp.h"
 #include "sql/srv_session.h"
 
+#ifdef HAVE_DUCKDB
 #include "sql/binlog_ext.h"
 #include "sql/dd/impl/upgrade/server_ext.h"
-#ifdef HAVE_DUCKDB
-#include "sql/duckdb/duckdb_manager.h"
 #endif
 
 using mysql::binlog::event::enum_binlog_checksum_alg;

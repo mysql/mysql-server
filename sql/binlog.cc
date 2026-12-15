@@ -151,10 +151,12 @@
 #include "string_with_len.h"
 #include "thr_lock.h"
 
+#ifdef HAVE_DUCKDB
 #include "sql/binlog_ext.h"
 #include "sql/duckdb/duckdb_config.h"
 #include "sql/duckdb/duckdb_table.h"
 bool duckdb_source_set_insert_only_to_binlog = false;
+#endif  // HAVE_DUCKDB
 
 class Item;
 
@@ -436,8 +438,10 @@ class binlog_cache_data {
       state.with_start = flags.with_start;
       state.with_end = flags.with_end;
       state.with_content = flags.with_content;
+#ifdef HAVE_DUCKDB
       state.with_update_delete = flags.with_update_delete;
       state.with_insert = flags.with_insert;
+#endif  // HAVE_DUCKDB
       state.event_counter = m_event_counter;
       cache_state_map[pos_to_checkpoint] = state;
     }
@@ -453,8 +457,10 @@ class binlog_cache_data {
         flags.with_start = it->second.with_start;
         flags.with_end = it->second.with_end;
         flags.with_content = it->second.with_content;
+#ifdef HAVE_DUCKDB
         flags.with_update_delete = it->second.with_update_delete;
         flags.with_insert = it->second.with_insert;
+#endif  // HAVE_DUCKDB
         m_event_counter = it->second.event_counter;
       } else
         assert(it == cache_state_map.end());
@@ -466,8 +472,10 @@ class binlog_cache_data {
       flags.with_start = false;
       flags.with_end = false;
       flags.with_content = false;
+#ifdef HAVE_DUCKDB
       flags.with_update_delete = false;
       flags.with_insert = false;
+#endif  // HAVE_DUCKDB
       m_event_counter = 0;
     }
   }
@@ -492,8 +500,10 @@ class binlog_cache_data {
     flags.with_start = false;
     flags.with_end = false;
     flags.with_content = false;
+#ifdef HAVE_DUCKDB
     flags.with_update_delete = false;
     flags.with_insert = false;
+#endif  // HAVE_DUCKDB
 
     /*
       The truncate function calls reinit_io_cache that calls my_b_flush_io_cache
@@ -532,9 +542,11 @@ class binlog_cache_data {
    */
   bool may_have_sbr_stmts() { return flags.with_sbr || !flags.with_rbr; }
 
+#ifdef HAVE_DUCKDB
   bool has_insert_only() {
     return flags.with_insert && !flags.with_update_delete;
   }
+#endif  // HAVE_DUCKDB
 
   /**
     Check if the binlog cache contains an empty transaction, which has
@@ -585,8 +597,10 @@ class binlog_cache_data {
     bool with_start;
     bool with_end;
     bool with_content;
+#ifdef HAVE_DUCKDB
     bool with_update_delete;
     bool with_insert;
+#endif  // HAVE_DUCKDB
     size_t event_counter;
   };
   /*
@@ -694,6 +708,7 @@ class binlog_cache_data {
     */
     bool with_content : 1;
 
+#ifdef HAVE_DUCKDB
     /*
       This indicates that the cache contain UPDATE or DELETE ROWS_EVENT.
     */
@@ -703,6 +718,7 @@ class binlog_cache_data {
       This indicates that the cache contain INSERT ROWS_EVENT.
     */
     bool with_insert : 1;
+#endif  // HAVE_DUCKDB
   } flags;
 
   /// Compress the current transaction "in-place", if possible
@@ -1281,6 +1297,7 @@ int binlog_cache_data::write_event(Log_event *ev) {
       case mysql::binlog::event::XA_PREPARE_LOG_EVENT:
         flags.with_xid = true;
         break;
+#ifdef HAVE_DUCKDB
       case mysql::binlog::event::UPDATE_ROWS_EVENT:
       case mysql::binlog::event::PARTIAL_UPDATE_ROWS_EVENT:
       case mysql::binlog::event::DELETE_ROWS_EVENT:
@@ -1289,6 +1306,7 @@ int binlog_cache_data::write_event(Log_event *ev) {
       case mysql::binlog::event::WRITE_ROWS_EVENT:
         flags.with_insert = true;
         break;
+#endif  // HAVE_DUCKDB
       default:
         break;
     }
@@ -1501,12 +1519,14 @@ bool MYSQL_BIN_LOG::write_transaction(THD *thd, binlog_cache_data *cache_data,
       immediate_commit_timestamp, trx_original_server_version,
       trx_immediate_server_version);
 
+#ifdef HAVE_DUCKDB
   if (duckdb_source_set_insert_only_to_binlog) {
     gtid_event.set_has_insert_only(cache_data->has_insert_only());
     DBUG_PRINT("check_insert_only_flag",
                ("Set insert_only_flag = %u in GTID Event.",
                 cache_data->has_insert_only()));
   }
+#endif  // HAVE_DUCKDB
 
   // Set the transaction length, based on cache info
   gtid_event.set_trx_length_by_cache_size(cache_data->get_byte_position(),
@@ -4813,12 +4833,12 @@ bool MYSQL_BIN_LOG::open_binlog(
 
   update_binlog_end_pos();
 
+#ifdef HAVE_DUCKDB
   /*
-    For startup, writting Previous_gtid_log_event is skipped, so
+    At startup Previous_gtid_log_event is written later, so
     duckdb_binlog_rotate is skipped too. It will be called just after
     Previous_gtid_log_event is written into binlog file in mysqld.cc
   */
-#ifdef HAVE_DUCKDB
   if (!is_relay_log && current_thd && mysql_bin_log_ext.duckdb_binlog_rotate())
     goto err;
 #endif  // HAVE_DUCKDB
@@ -5519,8 +5539,12 @@ int MYSQL_BIN_LOG::new_file_impl(
     goto end;
   }
 
-  /* We have saved gtid for DuckDB in `commit_owned_gtids`, skip for DuckDB */
+#ifdef HAVE_DUCKDB
+  // In DuckDB mode commit_owned_gtids has already persisted these GTIDs.
   if (!is_relay_log && !myduck::global_mode_on()) {
+#else
+  if (!is_relay_log) {
+#endif
     /* Save set of GTIDs of the last binlog into table on binlog rotation */
     if ((error = gtid_state->save_gtids_of_last_binlog_into_table())) {
       if (error == ER_RPL_GTID_TABLE_CANNOT_OPEN) {
@@ -7233,7 +7257,9 @@ void MYSQL_BIN_LOG::init_thd_variables(THD *thd, bool all, bool skip_commit) {
   thd->tx_commit_pending = true;
   thd->commit_error = THD::CE_NONE;
   thd->next_to_commit = nullptr;
+#ifdef HAVE_DUCKDB
   if (!myduck::global_mode_on())
+#endif
     thd->durability_property = HA_IGNORE_DURABILITY;
   thd->get_transaction()->m_flags.real_commit = all;
   thd->get_transaction()->m_flags.xid_written = false;
@@ -7482,9 +7508,14 @@ int MYSQL_BIN_LOG::finish_commit(THD *thd) {
   auto all = thd->get_transaction()->m_flags.real_commit;
   auto committed_low = thd->get_transaction()->m_flags.commit_low;
 
+#ifdef HAVE_DUCKDB
   assert(thd->commit_error != THD::CE_COMMIT_ERROR || myduck::global_mode_on());
   if (thd->commit_error != THD::CE_COMMIT_ERROR)
     finish_transaction_in_engines(thd, all, false);
+#else
+  assert(thd->commit_error != THD::CE_COMMIT_ERROR);
+  finish_transaction_in_engines(thd, all, false);
+#endif
 
   // If the ordered commit didn't update the GTIDs for this thd yet
   // at process_commit_stage_queue (i.e. --binlog-order-commits=0)
@@ -8581,6 +8612,7 @@ static bool has_write_table_auto_increment_not_first_in_pk(Table_ref *tables) {
   return false;
 }
 
+#ifdef HAVE_DUCKDB
 static bool has_write_table_is_duckdb(Table_ref *tables) {
   for (Table_ref *table = tables; table; table = table->next_global) {
     /* we must do preliminary checks as table->table may be NULL */
@@ -8592,6 +8624,7 @@ static bool has_write_table_is_duckdb(Table_ref *tables) {
 
   return false;
 }
+#endif  // HAVE_DUCKDB
 
 /**
   Checks if a table has a column with a non-deterministic DEFAULT expression.
@@ -9327,10 +9360,12 @@ int THD::decide_logging_format(Table_ref *tables) {
                               lex->is_stmt_unsafe_with_mixed_mode()));
 #endif
           /* log in row format! */
+#ifdef HAVE_DUCKDB
           /* duckdb UPDATE/DELETE cannot generate row events. */
           if (!myduck::global_mode_on() || lex->is_stmt_row_injection() ||
               lex->sql_command == SQLCOM_INSERT ||
               !has_write_table_is_duckdb(tables))
+#endif  // HAVE_DUCKDB
             set_current_stmt_binlog_format_row_if_mixed();
         }
       }

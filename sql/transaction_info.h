@@ -72,7 +72,9 @@ class Transaction_ctx {
 
   void register_ha(enum_trx_scope scope, Ha_trx_info *ha_info, handlerton *ht);
 
+#ifdef HAVE_DUCKDB
   void move_duckdb_to_first(enum_trx_scope scope);
+#endif  // HAVE_DUCKDB
 
  public:
   struct THD_TRANS {
@@ -453,6 +455,7 @@ class Ha_trx_info {
     return;
   }
 
+#ifdef HAVE_DUCKDB
   void move_next_to_first(Transaction_ctx::THD_TRANS *trans) {
     assert(m_next != nullptr);
 
@@ -461,6 +464,7 @@ class Ha_trx_info {
     m_next = m_next->m_next;
     trans->m_ha_list->m_next = cur_head;
   }
+#endif  // HAVE_DUCKDB
 
   /**
     Clear, prepare for reuse.
