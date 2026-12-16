@@ -3758,16 +3758,19 @@ int handler::ha_index_next_pushed(uchar *buf) {
 */
 inline ulonglong compute_next_insert_id(ulonglong nr,
                                         struct System_variables *variables) {
+  const ulong offset =
+      variables->auto_increment_offset > variables->auto_increment_increment
+          ? 1
+          : variables->auto_increment_offset;
+
   const ulonglong save_nr = nr;
 
   if (variables->auto_increment_increment == 1)
     nr = nr + 1;  // optimization of the formula below
   else {
-    nr = (((nr + variables->auto_increment_increment -
-            variables->auto_increment_offset)) /
+    nr = (((nr + variables->auto_increment_increment - offset)) /
           (ulonglong)variables->auto_increment_increment);
-    nr = (nr * (ulonglong)variables->auto_increment_increment +
-          variables->auto_increment_offset);
+    nr = (nr * (ulonglong)variables->auto_increment_increment + offset);
   }
 
   if (unlikely(nr <= save_nr)) return ULLONG_MAX;
@@ -3802,7 +3805,12 @@ void handler::adjust_next_insert_id_after_explicit_value(ulonglong nr) {
 */
 inline ulonglong prev_insert_id(ulonglong nr,
                                 struct System_variables *variables) {
-  if (unlikely(nr < variables->auto_increment_offset)) {
+  const ulong offset =
+      variables->auto_increment_offset > variables->auto_increment_increment
+          ? 1
+          : variables->auto_increment_offset;
+
+  if (unlikely(nr < offset)) {
     /*
       There's nothing good we can do here. That is a pathological case, where
       the offset is larger than the column's max possible value, i.e. not even
@@ -3810,15 +3818,13 @@ inline ulonglong prev_insert_id(ulonglong nr,
     */
     DBUG_PRINT("info", ("auto_increment: nr: %lu cannot honour "
                         "auto_increment_offset: %lu",
-                        (ulong)nr, variables->auto_increment_offset));
+                        (ulong)nr, offset));
     return nr;
   }
   if (variables->auto_increment_increment == 1)
     return nr;  // optimization of the formula below
-  nr = (((nr - variables->auto_increment_offset)) /
-        (ulonglong)variables->auto_increment_increment);
-  return (nr * (ulonglong)variables->auto_increment_increment +
-          variables->auto_increment_offset);
+  nr = (((nr - offset)) / (ulonglong)variables->auto_increment_increment);
+  return (nr * (ulonglong)variables->auto_increment_increment + offset);
 }
 
 /**

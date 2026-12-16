@@ -1,0 +1,22 @@
+--echo # Bug#120598: Ignore auto_increment_offset greater than the increment.
+SET @saved_increment = @@session.auto_increment_increment;
+SET @saved_offset = @@session.auto_increment_offset;
+SET SESSION auto_increment_increment = 2, auto_increment_offset = 3;
+
+CREATE TEMPORARY TABLE t1 (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  val VARCHAR(10)
+) ENGINE=InnoDB;
+INSERT INTO t1 (val) VALUES ('A'), ('B');
+INSERT INTO t1 (val) VALUES ('A'), ('B');
+INSERT INTO t1 (val) VALUES ('A'), ('B');
+SELECT id FROM t1 ORDER BY id;
+
+--echo # Verify automatic IDs after advancing the counter explicitly.
+INSERT INTO t1 (id, val) VALUES (100, 'explicit');
+INSERT INTO t1 (val) VALUES ('A'), ('B');
+SELECT id FROM t1 WHERE id > 100 ORDER BY id;
+DROP TEMPORARY TABLE t1;
+
+SET SESSION auto_increment_increment = @saved_increment;
+SET SESSION auto_increment_offset = @saved_offset;
