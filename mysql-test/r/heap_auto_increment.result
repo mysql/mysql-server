@@ -39,3 +39,9 @@ _rowid	_rowid	skey	sval
 1	1	1	hello
 2	2	2	hey
 drop table t1;
+CREATE TABLE t1 (id INT AUTO_INCREMENT PRIMARY KEY, tag CHAR(1)) ENGINE=MEMORY;
+INSERT INTO t1 VALUES (1000, 'x');
+SET INSERT_ID=1;
+INSERT INTO t1 VALUES (NULL, 'a'), (100, 'b'), (NULL, 'c');
+include/assert.inc [MEMORY must honor INSERT_ID first and then resume at the table counter]
+DROP TABLE t1;

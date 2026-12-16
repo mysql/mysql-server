@@ -9009,21 +9009,39 @@ dberr_t ha_innobase::innobase_lock_autoinc(void) {
   return error;
 }
 
-/** Store the autoinc value in the table. The autoinc value is only set if
- it's greater than the existing autoinc value in the table.
- @return DB_SUCCESS if all went well else error code */
+/** Advance the table's autoinc counter after writing a row.
+@param[in] value         row's autoinc value
+@param[in] col_max_value maximum value of the column type
+@return DB_SUCCESS if all went well else error code */
+dberr_t ha_innobase::innobase_set_max_autoinc(ulonglong value,
+                                              ulonglong col_max_value) {
+  const ulonglong offset = m_prebuilt->autoinc_offset;
+  const ulonglong increment = m_prebuilt->autoinc_increment;
+  ulonglong auto_inc =
+      innobase_next_autoinc(value, 1, increment, offset, col_max_value);
 
-dberr_t ha_innobase::innobase_set_max_autoinc(
-    ulonglong auto_inc) /*!< in: value to store */
-{
-  dberr_t error;
-
-  error = innobase_lock_autoinc();
+  dberr_t error = innobase_lock_autoinc();
 
   if (error == DB_SUCCESS) {
     dict_table_autoinc_update_if_greater(m_prebuilt->table, auto_inc);
 
     dict_table_autoinc_unlock(m_prebuilt->table);
+
+    if (has_forced_auto_increment() && table->part_info == nullptr &&
+        innobase_autoinc_lock_mode == AUTOINC_OLD_STYLE_LOCKING &&
+        !m_prebuilt->no_autoinc_locking) {
+      // Traditional locking rereads the counter on refill. Remember only the
+      // advance due to this row. A forced interval bypasses get_auto_increment,
+      // so m_prebuilt may still hold an earlier statement's settings.
+      const auto &vars = table->in_use->variables;
+      if (increment != vars.auto_increment_increment ||
+          offset != vars.auto_increment_offset) {
+        auto_inc =
+            innobase_next_autoinc(value, 1, vars.auto_increment_increment,
+                                  vars.auto_increment_offset, col_max_value);
+      }
+      raise_forced_auto_increment_min(auto_inc);
+    }
   }
 
   return (error);
@@ -9431,17 +9449,7 @@ int ha_innobase::write_row(uchar *record) /*!< in: a row in MySQL format */
           if (auto_inc <= col_max_value) {
             ut_a(m_prebuilt->autoinc_increment > 0);
 
-            ulonglong offset;
-            ulonglong increment;
-            dberr_t err;
-
-            offset = m_prebuilt->autoinc_offset;
-            increment = m_prebuilt->autoinc_increment;
-
-            auto_inc = innobase_next_autoinc(auto_inc, 1, increment, offset,
-                                             col_max_value);
-
-            err = innobase_set_max_autoinc(auto_inc);
+            dberr_t err = innobase_set_max_autoinc(auto_inc, col_max_value);
 
             if (err != DB_SUCCESS) {
               error = err;
@@ -10162,16 +10170,7 @@ int ha_innobase::update_row(const uchar *old_row, uchar *new_row) {
     col_max_value = table->found_next_number_field->get_max_int_value();
 
     if (auto_inc <= col_max_value && auto_inc != 0) {
-      ulonglong offset;
-      ulonglong increment;
-
-      offset = m_prebuilt->autoinc_offset;
-      increment = m_prebuilt->autoinc_increment;
-
-      auto_inc =
-          innobase_next_autoinc(auto_inc, 1, increment, offset, col_max_value);
-
-      error = innobase_set_max_autoinc(auto_inc);
+      error = innobase_set_max_autoinc(auto_inc, col_max_value);
     }
   }
 

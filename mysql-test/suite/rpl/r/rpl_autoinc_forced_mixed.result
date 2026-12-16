@@ -1,0 +1,25 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+include/rpl/sync_to_replica.inc
+include/rpl/sync_to_replica.inc
+include/assert.inc [The mixed insert must generate 101 even when 102 is replayed first]
+include/diff_tables.inc [server_1:t1, server_2:t1]
+include/rpl/sync_to_replica.inc
+include/rpl/sync_to_replica.inc
+include/assert.inc [Both jumps must respect increment 3 and offset 2]
+include/diff_tables.inc [server_1:t2, server_2:t2]
+include/rpl/sync_to_replica.inc
+include/rpl/sync_to_replica.inc
+include/assert.inc [The update may use the excluded upper bound of the new reservation]
+include/diff_tables.inc [server_1:t3, server_2:t3]
+include/rpl/sync_to_replica.inc
+include/rpl/sync_to_replica.inc
+include/assert.inc [The update may reuse a value from the old reservation]
+include/diff_tables.inc [server_1:t4, server_2:t4]
+include/rpl/sync_to_replica.inc
+include/rpl/sync_to_replica.inc
+include/assert.inc [The last generated ID must fit when the new upper bound overflows]
+include/diff_tables.inc [server_1:t5, server_2:t5]
+include/rpl/deinit.inc

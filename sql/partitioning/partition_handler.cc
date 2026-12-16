@@ -761,6 +761,9 @@ inline void Partition_helper::set_auto_increment_if_higher() {
     m_part_share->next_auto_inc_val = nr + 1;
   }
   unlock_auto_increment();
+  // Partition allocations reread the shared counter on each reservation.
+  // Remember this row's contribution separately for forced replay.
+  m_handler->raise_forced_auto_increment_min(nr == ULLONG_MAX ? nr : nr + 1);
   save_auto_increment(nr);
 }
 
