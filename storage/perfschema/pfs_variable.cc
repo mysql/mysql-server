@@ -37,8 +37,10 @@
 
 #include "m_string.h"
 #include "mutex_lock.h"
+#include "my_getopt.h"
 #include "my_macros.h"
 #include "my_sys.h"
+#include "mysql/strings/dtoa.h"
 #include "mysql/strings/m_ctype.h"
 #include "sql/current_thd.h"
 #include "sql/debug_sync.h"
@@ -776,11 +778,28 @@ void System_variable::init(THD *target_thd, const SHOW_VAR *show_var) {
     }
     m_source = system_var->get_source();
   }
-  (void)snprintf(m_min_value_str, sizeof(m_min_value_str), "%lld",
-                 system_var->get_min_value());
+  if (m_type == SHOW_DOUBLE) {
+    /*
+      The limits of a numerical variable are doubles, kept as
+      getopt_double2ulonglong() bit patterns. Print them with a compact
+      format, the fixed point representation of a limit such as DBL_MAX
+      would be very long.
+    */
+    const double min_value = getopt_ulonglong2double(
+        static_cast<ulonglong>(system_var->get_min_value()));
+    const double max_value =
+        getopt_ulonglong2double(system_var->get_max_value());
+    (void)my_gcvt(min_value, MY_GCVT_ARG_DOUBLE, sizeof(m_min_value_str) - 1,
+                  m_min_value_str, nullptr);
+    (void)my_gcvt(max_value, MY_GCVT_ARG_DOUBLE, sizeof(m_max_value_str) - 1,
+                  m_max_value_str, nullptr);
+  } else {
+    (void)snprintf(m_min_value_str, sizeof(m_min_value_str), "%lld",
+                   system_var->get_min_value());
+    (void)snprintf(m_max_value_str, sizeof(m_max_value_str), "%llu",
+                   system_var->get_max_value());
+  }
   m_min_value_length = strlen(m_min_value_str);
-  (void)snprintf(m_max_value_str, sizeof(m_max_value_str), "%llu",
-                 system_var->get_max_value());
   m_max_value_length = strlen(m_max_value_str);
 
   m_set_time = system_var->get_timestamp();

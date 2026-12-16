@@ -10,6 +10,14 @@ select * from performance_schema.variables_metadata
 select * from performance_schema.variables_metadata;
 --enable_result_log
 
+# MIN_VALUE and MAX_VALUE of a numerical variable are printed as decimal
+# numbers, not as the bit pattern of a double (Sys_var_double) and not as a
+# truncated integer (plugin variables).
+select variable_name, min_value, max_value
+  from performance_schema.variables_metadata
+  where variable_name in ('innodb_max_dirty_pages_pct', 'long_query_time')
+  order by variable_name;
+
 --error ER_TABLEACCESS_DENIED_ERROR
 insert into performance_schema.variables_metadata
   set variable_name='FOO', variable_scope='GLOBAL';
