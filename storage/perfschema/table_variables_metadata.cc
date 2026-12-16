@@ -31,7 +31,9 @@
 #include <assert.h>
 #include <stddef.h>
 
+#include "my_getopt.h"
 #include "my_thread.h"
+#include "mysql/strings/dtoa.h"
 #include "sql/current_thd.h"
 #include "sql/field.h"
 #include "sql/mysqld.h"
@@ -161,13 +163,29 @@ row_variables_metadata::row_variables_metadata(sys_var *system_var)
     }
   }
 
-  if (m_variable_data_type == TYPE_INTEGER ||
-      m_variable_data_type == TYPE_NUMERIC) {
+  if (m_variable_data_type == TYPE_INTEGER) {
     (void)snprintf(m_min_value, sizeof(m_min_value), "%lld",
                    system_var->get_min_value());
     m_min_value_length = strlen(m_min_value);
     (void)snprintf(m_max_value, sizeof(m_max_value), "%llu",
                    system_var->get_max_value());
+    m_max_value_length = strlen(m_max_value);
+  } else if (m_variable_data_type == TYPE_NUMERIC) {
+    /*
+      The limits of a numerical variable are doubles, kept as
+      getopt_double2ulonglong() bit patterns. Print them with a compact
+      format: the columns are varchar(64), and the fixed point
+      representation of a limit such as DBL_MAX would not fit.
+    */
+    const double min_value = getopt_ulonglong2double(
+        static_cast<ulonglong>(system_var->get_min_value()));
+    const double max_value =
+        getopt_ulonglong2double(system_var->get_max_value());
+    (void)my_gcvt(min_value, MY_GCVT_ARG_DOUBLE, sizeof(m_min_value) - 1,
+                  m_min_value, nullptr);
+    m_min_value_length = strlen(m_min_value);
+    (void)my_gcvt(max_value, MY_GCVT_ARG_DOUBLE, sizeof(m_max_value) - 1,
+                  m_max_value, nullptr);
     m_max_value_length = strlen(m_max_value);
   } else {
     m_min_value_length = 0;

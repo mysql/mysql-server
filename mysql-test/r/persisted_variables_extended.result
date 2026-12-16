@@ -155,7 +155,7 @@ ORDER BY VARIABLE_NAME;
 VARIABLE_NAME	VARIABLE_SOURCE	MIN_VALUE	MAX_VALUE
 block_encryption_mode	PERSISTED	0	0
 ft_boolean_syntax	PERSISTED	0	0
-innodb_max_dirty_pages_pct	PERSISTED	0	99
+innodb_max_dirty_pages_pct	PERSISTED	0	99.999
 log_error_services	PERSISTED	0	0
 SELECT @@global.innodb_fast_shutdown;
 @@global.innodb_fast_shutdown
