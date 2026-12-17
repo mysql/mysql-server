@@ -1474,7 +1474,12 @@ static bool eval_temporal(Item *item, my_time_flags_t flags,
                           Temporal_val *val) {
   THD *thd = current_thd;
 
-  switch (item->data_type()) {
+  /*
+    Use the actual type for dynamic parameters. Their data_type() is only a
+    hint from the surrounding expression and may differ from the type of the
+    supplied value.
+  */
+  switch (item->actual_data_type()) {
     case MYSQL_TYPE_DATE:
       if (item->val_datetime(&val->dt, flags)) return true;
       val->which = Temporal_type::DATETIME_VALUE;
@@ -2571,12 +2576,18 @@ bool Item_func_sec_to_time::val_time(Time_val *time) {
 
 bool Item_func_date_format::resolve_type(THD *thd) {
   /*
-    TIME_FORMAT() reads a time value and DATE_FORMAT() reads a date value,
-    so a dynamic parameter must be assumed to be of the matching type.
+    DATE_FORMAT() reads a date value, so a dynamic parameter is assumed to
+    be DATETIME. TIME_FORMAT() accepts both TIME and DATETIME values, and
+    resolves a literal argument from its value. Leave a dynamic parameter as
+    an inherited string until evaluation so the same value-based resolution
+    is used without changing the parameter type on re-preparation.
   */
-  if (param_type_is_default(
-          thd, 0, 1, is_time_format ? MYSQL_TYPE_TIME : MYSQL_TYPE_DATETIME))
+  if (is_time_format) {
+    if (args[0]->propagate_type(thd, MYSQL_TYPE_VARCHAR, false, true))
+      return true;
+  } else if (param_type_is_default(thd, 0, 1, MYSQL_TYPE_DATETIME)) {
     return true;
+  }
   if (param_type_is_default(thd, 1, 2)) return true;
   if (reject_vector_args()) return true;
   /*
@@ -3188,12 +3199,16 @@ bool Item_extract::resolve_type(THD *thd) {
       break; /* purecov: deadcode */
   }
   /*
-    A dynamic parameter is assumed to be of the type matching the extracted
-    unit: TIME for time components, so that a string like '02:02:02' is not
-    misread as the date '2002-02-02', and DATETIME for date components.
+    For date components, val_int() reads the argument as a datetime value,
+    so a dynamic parameter is assumed to be DATETIME. For time and composite
+    components, val_int() selects between datetime and time based on the
+    actual value. Leave a dynamic parameter as a string so that the same
+    selection is made on the original value without changing the parameter
+    type on re-preparation.
   */
-  return param_type_is_default(
-      thd, 0, 1, m_date_value ? MYSQL_TYPE_DATETIME : MYSQL_TYPE_TIME);
+  if (m_date_value)
+    return param_type_is_default(thd, 0, 1, MYSQL_TYPE_DATETIME);
+  return args[0]->propagate_type(thd, MYSQL_TYPE_VARCHAR, false, true);
 }
 
 longlong Item_extract::val_int() {

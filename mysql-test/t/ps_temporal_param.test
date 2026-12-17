@@ -15,12 +15,17 @@ prepare time_parts from 'select cast(? as time) as cast_time,
                                second(?) as sec,
                                microsecond(?) as micro';
 prepare tf_parts from 'select time_format(?, ''%H:%i:%s'') as tf';
+prepare tf_full from 'select time_format(?, ''%Y-%m-%d %H:%i:%s'') as tf';
 prepare extract_parts from 'select extract(hour from ?) as ex_h,
                                   extract(minute from ?) as ex_mi,
                                   extract(second from ?) as ex_sec,
                                   extract(microsecond from ?) as ex_micro,
                                   extract(hour_second from ?) as ex_hs,
                                   extract(day_hour from ?) as ex_dh';
+prepare extract_day_parts from 'select extract(day_hour from ?) as dh,
+                                      extract(day_minute from ?) as dmi,
+                                      extract(day_second from ?) as ds,
+                                      extract(day_microsecond from ?) as dms';
 prepare date_parts from 'select extract(year from ?) as ex_year,
                                extract(month from ?) as ex_month,
                                extract(day from ?) as ex_day,
@@ -39,6 +44,8 @@ select cast('02:02:02' as time) as cast_time, hour('02:02:02') as h,
        microsecond('02:02:02') as micro;
 execute tf_parts using @v;
 select time_format('02:02:02', '%H:%i:%s') as tf;
+execute tf_full using @v;
+select time_format('02:02:02', '%Y-%m-%d %H:%i:%s') as tf;
 execute extract_parts using @v, @v, @v, @v, @v, @v;
 select extract(hour from '02:02:02') as ex_h,
        extract(minute from '02:02:02') as ex_mi,
@@ -157,6 +164,8 @@ select cast('2020-05-06 10:20:30' as time) as cast_time,
        microsecond('2020-05-06 10:20:30') as micro;
 execute tf_parts using @v;
 select time_format('2020-05-06 10:20:30', '%H:%i:%s') as tf;
+execute tf_full using @v;
+select time_format('2020-05-06 10:20:30', '%Y-%m-%d %H:%i:%s') as tf;
 execute extract_parts using @v, @v, @v, @v, @v, @v;
 select extract(hour from '2020-05-06 10:20:30') as ex_h,
        extract(minute from '2020-05-06 10:20:30') as ex_mi,
@@ -189,6 +198,18 @@ select extract(hour from 20202) as ex_h, extract(minute from 20202) as ex_mi,
        extract(hour_second from 20202) as ex_hs,
        extract(day_hour from 20202) as ex_dh;
 
+set @v = 20200506;
+execute tf_parts using @v;
+select time_format(20200506, '%H:%i:%s') as tf;
+execute tf_full using @v;
+select time_format(20200506, '%Y-%m-%d %H:%i:%s') as tf;
+
+set @v = 20200506102030.0;
+execute tf_parts using @v;
+select time_format(20200506102030.0, '%H:%i:%s') as tf;
+execute tf_full using @v;
+select time_format(20200506102030.0, '%Y-%m-%d %H:%i:%s') as tf;
+
 #
 # Invalid values give NULL, with a warning.
 #
@@ -207,14 +228,19 @@ select extract(hour from 'abc') as ex_h, extract(minute from 'abc') as ex_mi,
 
 #
 # Values that are valid both as a time value and as a date value, but where
-# the time components differ. HOUR() and friends already read the literal
-# argument as a time value, and so does a parameter now.
+# the time components differ. HOUR() and friends read the literal argument as
+# a time value, while TIME_FORMAT() and EXTRACT() use the same value-based
+# date/time selection for parameters as for literals.
 #
 set @v = '2020-05-06';
 execute time_parts using @v, @v, @v, @v, @v;
 select cast('2020-05-06' as time) as cast_time, hour('2020-05-06') as h,
        minute('2020-05-06') as mi, second('2020-05-06') as sec,
        microsecond('2020-05-06') as micro;
+execute tf_parts using @v;
+select time_format('2020-05-06', '%H:%i:%s') as tf;
+execute tf_full using @v;
+select time_format('2020-05-06', '%Y-%m-%d %H:%i:%s') as tf;
 execute extract_parts using @v, @v, @v, @v, @v, @v;
 select extract(hour from '2020-05-06') as ex_h,
        extract(minute from '2020-05-06') as ex_mi,
@@ -228,28 +254,42 @@ execute time_parts using @v, @v, @v, @v, @v;
 select cast('101010' as time) as cast_time, hour('101010') as h,
        minute('101010') as mi, second('101010') as sec,
        microsecond('101010') as micro;
-execute extract_parts using @v, @v, @v, @v, @v, @v;
-# EXTRACT() with a literal argument reads '101010' as the date 2010-10-10,
-# unlike HOUR(), so the parameter is compared to CAST(... AS TIME) instead.
-select extract(hour from cast('101010' as time)) as ex_h,
-       extract(minute from cast('101010' as time)) as ex_mi,
-       extract(second from cast('101010' as time)) as ex_sec,
-       extract(microsecond from cast('101010' as time)) as ex_micro,
-       extract(hour_second from cast('101010' as time)) as ex_hs,
-       extract(day_hour from cast('101010' as time)) as ex_dh;
-
-#
-# TIME_FORMAT() reads a date-like string with a literal argument as a date
-# value, and only its time part is formatted, while a parameter is a time
-# value. This is a known difference, caused by the literal argument being
-# converted to a date before being converted to a time.
-#
-set @v = '2020-05-06';
-execute tf_parts using @v;
-select time_format('2020-05-06', '%H:%i:%s') as tf;
-set @v = '101010';
 execute tf_parts using @v;
 select time_format('101010', '%H:%i:%s') as tf;
+execute tf_full using @v;
+select time_format('101010', '%Y-%m-%d %H:%i:%s') as tf;
+execute extract_parts using @v, @v, @v, @v, @v, @v;
+select extract(hour from '101010') as ex_h,
+       extract(minute from '101010') as ex_mi,
+       extract(second from '101010') as ex_sec,
+       extract(microsecond from '101010') as ex_micro,
+       extract(hour_second from '101010') as ex_hs,
+       extract(day_hour from '101010') as ex_dh;
+
+#
+# Composite units that include the day must retain the date component of
+# numeric datetime parameters, while '02:02:02' is still read as a time.
+#
+set @v = '02:02:02';
+execute extract_day_parts using @v, @v, @v, @v;
+select extract(day_hour from '02:02:02') as dh,
+       extract(day_minute from '02:02:02') as dmi,
+       extract(day_second from '02:02:02') as ds,
+       extract(day_microsecond from '02:02:02') as dms;
+
+set @v = 20200506102030.0;
+execute extract_day_parts using @v, @v, @v, @v;
+select extract(day_hour from 20200506102030.0) as dh,
+       extract(day_minute from 20200506102030.0) as dmi,
+       extract(day_second from 20200506102030.0) as ds,
+       extract(day_microsecond from 20200506102030.0) as dms;
+
+set @v = 20200506102030e0;
+execute extract_day_parts using @v, @v, @v, @v;
+select extract(day_hour from 20200506102030e0) as dh,
+       extract(day_minute from 20200506102030e0) as dmi,
+       extract(day_second from 20200506102030e0) as ds,
+       extract(day_microsecond from 20200506102030e0) as dms;
 
 #
 # TIME() detects the number of fractional digits from the argument type; a
@@ -263,6 +303,8 @@ select time('02:02:02') as t;
 
 deallocate prepare time_parts;
 deallocate prepare tf_parts;
+deallocate prepare tf_full;
 deallocate prepare extract_parts;
+deallocate prepare extract_day_parts;
 deallocate prepare date_parts;
 deallocate prepare time_fn;

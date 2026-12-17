@@ -4829,16 +4829,28 @@ String *Item_param::val_str(String *str) {
       str->length(m_date.to_string(str->ptr()));
       str->set_charset(&my_charset_bin);
       return str;
-    case MYSQL_TYPE_TIME:
+    case MYSQL_TYPE_TIME: {
+      /*
+        decimals may be DECIMAL_NOT_SPECIFIED when the parameter has a string
+        type. Use the precision of the actual value in that case.
+      */
+      const uint dec = decimals <= DATETIME_MAX_DECIMALS
+                           ? decimals
+                           : m_time.actual_decimals();
       if (str->reserve(MAX_DATE_STRING_REP_LENGTH)) break;
-      str->length(m_time.to_string(str->ptr(), decimals));
+      str->length(m_time.to_string(str->ptr(), dec));
       str->set_charset(&my_charset_bin);
       return str;
-    case MYSQL_TYPE_DATETIME:
+    }
+    case MYSQL_TYPE_DATETIME: {
+      const uint dec = decimals <= DATETIME_MAX_DECIMALS
+                           ? decimals
+                           : actual_decimals(&m_datetime);
       if (str->reserve(MAX_DATE_STRING_REP_LENGTH)) break;
-      str->length(my_TIME_to_str(m_datetime, str->ptr(), decimals));
+      str->length(my_TIME_to_str(m_datetime, str->ptr(), dec));
       str->set_charset(&my_charset_bin);
       return str;
+    }
     default:
       assert(false);
   }

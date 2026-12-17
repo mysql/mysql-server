@@ -1121,6 +1121,10 @@ eval $show_trace;
 
 prepare s from 'select EXTRACT(YEAR FROM ?)';
 eval $show_trace;
+prepare s from 'select EXTRACT(HOUR FROM ?)';
+eval $show_trace;
+prepare s from 'select EXTRACT(DAY_HOUR FROM ?)';
+eval $show_trace;
 
 # ExtractValue
 

@@ -4,12 +4,17 @@ prepare time_parts from 'select cast(? as time) as cast_time,
                                second(?) as sec,
                                microsecond(?) as micro';
 prepare tf_parts from 'select time_format(?, ''%H:%i:%s'') as tf';
+prepare tf_full from 'select time_format(?, ''%Y-%m-%d %H:%i:%s'') as tf';
 prepare extract_parts from 'select extract(hour from ?) as ex_h,
                                   extract(minute from ?) as ex_mi,
                                   extract(second from ?) as ex_sec,
                                   extract(microsecond from ?) as ex_micro,
                                   extract(hour_second from ?) as ex_hs,
                                   extract(day_hour from ?) as ex_dh';
+prepare extract_day_parts from 'select extract(day_hour from ?) as dh,
+                                      extract(day_minute from ?) as dmi,
+                                      extract(day_second from ?) as ds,
+                                      extract(day_microsecond from ?) as dms';
 prepare date_parts from 'select extract(year from ?) as ex_year,
                                extract(month from ?) as ex_month,
                                extract(day from ?) as ex_day,
@@ -32,6 +37,12 @@ tf
 select time_format('02:02:02', '%H:%i:%s') as tf;
 tf
 02:02:02
+execute tf_full using @v;
+tf
+0000-00-00 02:02:02
+select time_format('02:02:02', '%Y-%m-%d %H:%i:%s') as tf;
+tf
+0000-00-00 02:02:02
 execute extract_parts using @v, @v, @v, @v, @v, @v;
 ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
 2	2	2	0	20202	2
@@ -218,6 +229,12 @@ tf
 select time_format('2020-05-06 10:20:30', '%H:%i:%s') as tf;
 tf
 10:20:30
+execute tf_full using @v;
+tf
+2020-05-06 10:20:30
+select time_format('2020-05-06 10:20:30', '%Y-%m-%d %H:%i:%s') as tf;
+tf
+2020-05-06 10:20:30
 execute extract_parts using @v, @v, @v, @v, @v, @v;
 ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
 10	20	30	0	102030	610
@@ -265,6 +282,32 @@ extract(hour_second from 20202) as ex_hs,
 extract(day_hour from 20202) as ex_dh;
 ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
 2	2	2	0	20202	2
+set @v = 20200506;
+execute tf_parts using @v;
+tf
+00:00:00
+select time_format(20200506, '%H:%i:%s') as tf;
+tf
+00:00:00
+execute tf_full using @v;
+tf
+2020-05-06 00:00:00
+select time_format(20200506, '%Y-%m-%d %H:%i:%s') as tf;
+tf
+2020-05-06 00:00:00
+set @v = 20200506102030.0;
+execute tf_parts using @v;
+tf
+10:20:30
+select time_format(20200506102030.0, '%H:%i:%s') as tf;
+tf
+10:20:30
+execute tf_full using @v;
+tf
+2020-05-06 10:20:30
+select time_format(20200506102030.0, '%Y-%m-%d %H:%i:%s') as tf;
+tf
+2020-05-06 10:20:30
 set @v = 'abc';
 execute time_parts using @v, @v, @v, @v, @v;
 cast_time	h	mi	sec	micro
@@ -289,7 +332,7 @@ execute tf_parts using @v;
 tf
 NULL
 Warnings:
-Warning	1292	Truncated incorrect time value: 'abc'
+Warning	1292	Incorrect datetime value: 'abc'
 select time_format('abc', '%H:%i:%s') as tf;
 tf
 NULL
@@ -340,6 +383,18 @@ Warning	1292	Truncated incorrect time value: '2020-05-06'
 Warning	1292	Truncated incorrect time value: '2020-05-06'
 Warning	1292	Truncated incorrect time value: '2020-05-06'
 Warning	1292	Truncated incorrect time value: '2020-05-06'
+execute tf_parts using @v;
+tf
+00:00:00
+select time_format('2020-05-06', '%H:%i:%s') as tf;
+tf
+00:00:00
+execute tf_full using @v;
+tf
+2020-05-06 00:00:00
+select time_format('2020-05-06', '%Y-%m-%d %H:%i:%s') as tf;
+tf
+2020-05-06 00:00:00
 execute extract_parts using @v, @v, @v, @v, @v, @v;
 ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
 0	0	0	0	0	600
@@ -360,33 +415,59 @@ minute('101010') as mi, second('101010') as sec,
 microsecond('101010') as micro;
 cast_time	h	mi	sec	micro
 10:10:10	10	10	10	0
-execute extract_parts using @v, @v, @v, @v, @v, @v;
-ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
-10	10	10	0	101010	10
-select extract(hour from cast('101010' as time)) as ex_h,
-extract(minute from cast('101010' as time)) as ex_mi,
-extract(second from cast('101010' as time)) as ex_sec,
-extract(microsecond from cast('101010' as time)) as ex_micro,
-extract(hour_second from cast('101010' as time)) as ex_hs,
-extract(day_hour from cast('101010' as time)) as ex_dh;
-ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
-10	10	10	0	101010	10
-set @v = '2020-05-06';
 execute tf_parts using @v;
-tf
-00:20:20
-Warnings:
-Warning	1292	Truncated incorrect time value: '2020-05-06'
-select time_format('2020-05-06', '%H:%i:%s') as tf;
 tf
 00:00:00
-set @v = '101010';
-execute tf_parts using @v;
-tf
-10:10:10
 select time_format('101010', '%H:%i:%s') as tf;
 tf
 00:00:00
+execute tf_full using @v;
+tf
+2010-10-10 00:00:00
+select time_format('101010', '%Y-%m-%d %H:%i:%s') as tf;
+tf
+2010-10-10 00:00:00
+execute extract_parts using @v, @v, @v, @v, @v, @v;
+ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
+0	0	0	0	0	1000
+select extract(hour from '101010') as ex_h,
+extract(minute from '101010') as ex_mi,
+extract(second from '101010') as ex_sec,
+extract(microsecond from '101010') as ex_micro,
+extract(hour_second from '101010') as ex_hs,
+extract(day_hour from '101010') as ex_dh;
+ex_h	ex_mi	ex_sec	ex_micro	ex_hs	ex_dh
+0	0	0	0	0	1000
+set @v = '02:02:02';
+execute extract_day_parts using @v, @v, @v, @v;
+dh	dmi	ds	dms
+2	202	20202	20202000000
+select extract(day_hour from '02:02:02') as dh,
+extract(day_minute from '02:02:02') as dmi,
+extract(day_second from '02:02:02') as ds,
+extract(day_microsecond from '02:02:02') as dms;
+dh	dmi	ds	dms
+2	202	20202	20202000000
+set @v = 20200506102030.0;
+execute extract_day_parts using @v, @v, @v, @v;
+dh	dmi	ds	dms
+610	61020	6102030	6102030000000
+select extract(day_hour from 20200506102030.0) as dh,
+extract(day_minute from 20200506102030.0) as dmi,
+extract(day_second from 20200506102030.0) as ds,
+extract(day_microsecond from 20200506102030.0) as dms;
+dh	dmi	ds	dms
+610	61020	6102030	6102030000000
+set @v = 20200506102030e0;
+execute extract_day_parts using @v, @v, @v, @v;
+dh	dmi	ds	dms
+610	61020	6102030	6102030000000
+select extract(day_hour from 20200506102030e0) as dh,
+extract(day_minute from 20200506102030e0) as dmi,
+extract(day_second from 20200506102030e0) as ds,
+extract(day_microsecond from 20200506102030e0) as dms;
+dh	dmi	ds	dms
+610	61020	6102030	6102030000000
 prepare time_fn from 'select time(?) as t';
 set @v = '02:02:02';
 execute time_fn using @v;
@@ -397,6 +478,8 @@ t
 02:02:02
 deallocate prepare time_parts;
 deallocate prepare tf_parts;
+deallocate prepare tf_full;
 deallocate prepare extract_parts;
+deallocate prepare extract_day_parts;
 deallocate prepare date_parts;
 deallocate prepare time_fn;

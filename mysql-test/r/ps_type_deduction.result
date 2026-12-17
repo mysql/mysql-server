@@ -1166,6 +1166,14 @@ prepare s from 'select EXTRACT(YEAR FROM ?)';
 select json_extract(trace,"$.steps[*].statement_parameters") from information_schema.optimizer_trace;
 json_extract(trace,"$.steps[*].statement_parameters")
 [["DATETIME decimals=6"]]
+prepare s from 'select EXTRACT(HOUR FROM ?)';
+select json_extract(trace,"$.steps[*].statement_parameters") from information_schema.optimizer_trace;
+json_extract(trace,"$.steps[*].statement_parameters")
+[["VARCHAR"]]
+prepare s from 'select EXTRACT(DAY_HOUR FROM ?)';
+select json_extract(trace,"$.steps[*].statement_parameters") from information_schema.optimizer_trace;
+json_extract(trace,"$.steps[*].statement_parameters")
+[["VARCHAR"]]
 prepare s from 'select ExtractValue(?,?)';
 select json_extract(trace,"$.steps[*].statement_parameters") from information_schema.optimizer_trace;
 json_extract(trace,"$.steps[*].statement_parameters")
@@ -2719,7 +2727,7 @@ json_extract(trace,"$.steps[*].statement_parameters")
 prepare s from 'select TIME_FORMAT(?,?)';
 select json_extract(trace,"$.steps[*].statement_parameters") from information_schema.optimizer_trace;
 json_extract(trace,"$.steps[*].statement_parameters")
-[["TIME decimals=6", "VARCHAR"]]
+[["VARCHAR", "VARCHAR"]]
 prepare s from 'select TIME_TO_SEC(?)';
 select json_extract(trace,"$.steps[*].statement_parameters") from information_schema.optimizer_trace;
 json_extract(trace,"$.steps[*].statement_parameters")
