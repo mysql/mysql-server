@@ -3,6 +3,13 @@ where variable_name like 'autocommit%' limit 1;
 select * from performance_schema.variables_metadata
 where variable_name='FOO';
 select * from performance_schema.variables_metadata;
+select variable_name, min_value, max_value
+from performance_schema.variables_metadata
+where variable_name in ('innodb_max_dirty_pages_pct', 'long_query_time')
+order by variable_name;
+variable_name	min_value	max_value
+innodb_max_dirty_pages_pct	0	99.999
+long_query_time	0	31536000
 insert into performance_schema.variables_metadata
 set variable_name='FOO', variable_scope='GLOBAL';
 ERROR 42000: INSERT command denied to user 'root'@'localhost' for table 'variables_metadata'
