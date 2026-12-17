@@ -358,34 +358,27 @@ void Commit_order_manager::flush_engine_and_signal_threads(
   DBUG_TRACE;
 
   /*
-    Enroll the session in FLUSH stage queue so that transactions can be flushed
-    together in group with binlog queued sessions. enroll_for will return false
-    in case this thread became a follower; in that case the leader has completed
-    the flush and signal. If this thread is leader, enroll_for returns true and
-    holds the queue lock for COMMIT_ORDER_FLUSH_STAGE as well as the stage lock
-    for the the flush stage. In the rest of this function, this thread is a
-    leader and will flush to engine and update gtid state, on behalf of all the
-    followers.
+    Enroll the session in the commit order flush queue, so that the redo log
+    of the transactions is flushed and their GTIDs are added in a group. The
+    queue is independent of the binary log flush queue and is entered with
+    LOCK_commit, which also protects the GTID update. enroll_for will return
+    false in case this thread became a follower; in that case the leader has
+    completed the flush and signal. If this thread is leader, enroll_for
+    returns true holding LOCK_commit; it flushes to the engine and updates the
+    GTID state on behalf of all the followers.
   */
   if (!Commit_stage_manager::get_instance().enroll_for(
           Commit_stage_manager::COMMIT_ORDER_FLUSH_STAGE,
           worker->get_transaction_ctx(), nullptr,
-          mysql_bin_log.get_log_lock())) {
+          mysql_bin_log.get_commit_lock())) {
     m_workers[worker->get_worker_id()].m_stage =
         cs::apply::Commit_order_queue::enum_worker_stage::FINISHED;
     return;
   }
 
   /* Fetch leader thread from commit order flush queue */
-  THD *first =
-      Commit_stage_manager::get_instance().fetch_queue_skip_acquire_lock(
-          Commit_stage_manager::COMMIT_ORDER_FLUSH_STAGE);
-
-  Commit_stage_manager::get_instance().unlock_queue(
+  THD *first = Commit_stage_manager::get_instance().fetch_queue_acquire_lock(
       Commit_stage_manager::COMMIT_ORDER_FLUSH_STAGE);
-
-  mysql_mutex_lock(mysql_bin_log.get_commit_lock());
-  mysql_mutex_unlock(mysql_bin_log.get_log_lock());
 
   CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP(
       "commit_order_leader_before_ha_flush_logs");

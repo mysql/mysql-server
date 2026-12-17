@@ -4,7 +4,7 @@ active session is now 'con1'
 connecting...
 active session is now 'con2'
 switched to session con1
-RUN SET DEBUG_SYNC= 'bgc_after_enrolling_for_sync_stage SIGNAL opened WAIT_FOR xxxx_new'
+RUN SET DEBUG_SYNC= 'bgc_between_flush_and_sync SIGNAL opened WAIT_FOR xxxx_new'
 
 0 rows affected
 send Mysqlx.Sql.StmtExecute {
@@ -13,7 +13,7 @@ send Mysqlx.Sql.StmtExecute {
 }
 
 switched to session con2
-RUN SET DEBUG_SYNC= 'bgc_after_enrolling_for_sync_stage SIGNAL xxxx_new'
+RUN SET DEBUG_SYNC= 'bgc_between_flush_and_sync SIGNAL xxxx_new'
 
 0 rows affected
 send Mysqlx.Sql.StmtExecute {

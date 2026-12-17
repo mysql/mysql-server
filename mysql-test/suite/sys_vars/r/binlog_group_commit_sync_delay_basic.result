@@ -2,13 +2,27 @@
 SELECT @@GLOBAL.binlog_group_commit_sync_delay;
 @@GLOBAL.binlog_group_commit_sync_delay
 0
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
 SELECT @@SESSION.binlog_group_commit_sync_delay;
 ERROR HY000: Variable 'binlog_group_commit_sync_delay' is a GLOBAL variable
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
 # Valid values
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
 # Invalid values: there shall be warnings about truncation
 Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
 Warning	1292	Truncated incorrect binlog_group_commit_sync_delay value: '-1'
 include/assert.inc ["Assert that binlog_group_commit_sync_delay was truncated to MIN allowed value"]
 Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.
 Warning	1292	Truncated incorrect binlog_group_commit_sync_delay value: '1000001'
 include/assert.inc ["Assert that binlog_group_commit_sync_delay was truncated to MAX allowed value"]
+Warnings:
+Warning	1287	'@@binlog_group_commit_sync_delay' is deprecated and will be removed in a future release.

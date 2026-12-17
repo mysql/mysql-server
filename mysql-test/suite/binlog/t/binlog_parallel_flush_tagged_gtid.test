@@ -1,0 +1,134 @@
+# ==== Purpose ====
+#
+# binlog_parallel_flush reserves for each group exactly the bytes it writes.
+# The GTID event of a tagged GTID encodes the GNO, last_committed and
+# sequence_number as variable-length integers, so its size is only known
+# once they are assigned. The groups below cross the points where these
+# values need one more byte: 63 to 64 (1 to 2 bytes) and 8191 to 8192
+# (2 to 3 bytes). A group mixes tagged and untagged, automatic and
+# assigned GTIDs. Every event of the binary log must then be readable,
+# with no gap or overlap between groups.
+#
+# ==== Implementation ====
+#
+# A group is formed by holding its leader after it took LOCK_log, as in
+# binlog_parallel_flush_group, while the other sessions commit.
+
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_sync_binlog = `SELECT @@GLOBAL.sync_binlog`
+--let $uuid = `SELECT @@GLOBAL.server_uuid`
+
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, s INT) ENGINE = InnoDB;
+--disable_query_log
+--eval SET GLOBAL gtid_purged = '+$uuid:tg:1-62,$uuid:th:1-8189'
+--enable_query_log
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1000;
+# Sequence numbers start again in each binary log file.
+FLUSH BINARY LOGS;
+--let $binlog = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+--let $sessions = 4
+
+--echo #
+--echo # 1. Tagged automatic GNOs 63..66 in one group, sequence numbers 1..4.
+--echo #
+--let $gtid_next_1 = AUTOMATIC:tg
+--let $gtid_next_2 = AUTOMATIC:tg
+--let $gtid_next_3 = AUTOMATIC:tg
+--let $gtid_next_4 = AUTOMATIC:tg
+--source suite/binlog/include/binlog_parallel_flush_one_group.inc
+
+--echo #
+--echo # 2. Sequence numbers and last_committed across 63..64, tagged.
+--echo #
+SET gtid_next = 'AUTOMATIC:tq';
+--let $i = 0
+--disable_query_log
+while ($i < 57)
+{
+  INSERT INTO t1 (s) VALUES (0);
+  --inc $i
+}
+--enable_query_log
+SET gtid_next = 'AUTOMATIC';
+--let $gtid_next_1 = AUTOMATIC:tq
+--let $gtid_next_2 = AUTOMATIC:tq
+--let $gtid_next_3 = AUTOMATIC:tq
+--let $gtid_next_4 = AUTOMATIC:tq
+--source suite/binlog/include/binlog_parallel_flush_one_group.inc
+
+--echo #
+--echo # 3. Tagged GNOs 8190..8193 in one group, mixed with untagged and with
+--echo #    an assigned tagged GTID.
+--echo #
+--let $gtid_next_1 = AUTOMATIC:th
+--let $gtid_next_2 = AUTOMATIC
+--let $gtid_next_3 = AUTOMATIC:th
+--let $gtid_next_4 = $uuid:tx:8192
+--source suite/binlog/include/binlog_parallel_flush_one_group.inc
+--let $gtid_next_1 = AUTOMATIC:th
+--let $gtid_next_2 = AUTOMATIC:th
+--let $gtid_next_3 = $uuid:tx:63
+--let $gtid_next_4 = AUTOMATIC
+--source suite/binlog/include/binlog_parallel_flush_one_group.inc
+
+--echo #
+--echo # 4. Sequence numbers and last_committed across 8191..8192, tagged.
+--echo #
+DELIMITER |;
+CREATE PROCEDURE commit_n(n INT)
+BEGIN
+  DECLARE i INT DEFAULT 0;
+  WHILE i < n DO
+    INSERT INTO t1 (s) VALUES (0);
+    SET i = i + 1;
+  END WHILE;
+END|
+DELIMITER ;|
+SET gtid_next = 'AUTOMATIC:tq';
+--let $seq = query_get_value(SELECT COUNT(*) AS c FROM t1, c, 1)
+--let $n = `SELECT 8189 - $seq - 1`
+--disable_query_log
+--eval CALL commit_n($n)
+--enable_query_log
+SET gtid_next = 'AUTOMATIC';
+--let $gtid_next_1 = AUTOMATIC:tq
+--let $gtid_next_2 = AUTOMATIC:tq
+--let $gtid_next_3 = AUTOMATIC
+--let $gtid_next_4 = AUTOMATIC:tq
+--source suite/binlog/include/binlog_parallel_flush_one_group.inc
+DROP PROCEDURE commit_n;
+
+--echo #
+--echo # 5. Every event of the binary log is readable and the GTIDs are those
+--echo #    expected.
+--echo #
+--replace_result $uuid UUID
+SELECT GTID_SUBSET(CONCAT(@@GLOBAL.server_uuid, ':tg:1-66:th:1-8193:tx:63:tx:8192'), @@GLOBAL.gtid_executed) AS all_executed;
+--let $datadir = `SELECT @@datadir`
+FLUSH BINARY LOGS;
+--exec $MYSQL_BINLOG $datadir/$binlog > $MYSQLTEST_VARDIR/tmp/binlog_parallel_flush_tagged_gtid.sql
+--let $assert_text = The binary log has the tagged GTID events of the groups
+--let $assert_file = $MYSQLTEST_VARDIR/tmp/binlog_parallel_flush_tagged_gtid.sql
+--let $assert_select = GTID_NEXT= '.*:(tg|th|tx):(6[3-6]|819[0-3])'
+--let $assert_count = 10
+--source include/assert_grep.inc
+--let $assert_text = The groups cross the sequence numbers 63..64 and 8191..8192
+--let $assert_select = sequence_number=(6[2-5]|819[0-3])\s
+--let $assert_count = 8
+--source include/assert_grep.inc
+--remove_file $MYSQLTEST_VARDIR/tmp/binlog_parallel_flush_tagged_gtid.sql
+SELECT COUNT(*) AS rows_committed FROM t1;
+--replace_column 2 # 5 #
+--disable_result_log
+--eval SHOW BINLOG EVENTS IN '$binlog'
+--enable_result_log
+
+DROP TABLE t1;
+--eval SET GLOBAL sync_binlog = $saved_sync_binlog
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+SET DEBUG_SYNC = 'RESET';

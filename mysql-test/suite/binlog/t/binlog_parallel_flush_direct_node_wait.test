@@ -1,0 +1,104 @@
+# A direct group writes the file before waiting to reuse a queue node.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+
+--let $saved_sync = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_interval = `SELECT @@GLOBAL.sync_binlog_interval`
+--let $saved_order = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_error_action = `SELECT @@GLOBAL.binlog_error_action`
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+delimiter |;
+CREATE PROCEDURE fill_queue()
+BEGIN
+  DECLARE i INT DEFAULT 1;
+  WHILE i <= 5118 DO
+    INSERT INTO t1 VALUES (i, 'buffered');
+    COMMIT;
+    SET i = i + 1;
+  END WHILE;
+END|
+delimiter ;|
+FLUSH BINARY LOGS;
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+
+--connect (sync_waiter, localhost, root,,)
+--let $waiter_id = `SELECT CONNECTION_ID()`
+--connect (direct_writer, localhost, root,,)
+--let $writer_id = `SELECT CONNECTION_ID()`
+--connection default
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--send INSERT INTO t1 VALUES (0, 'sync')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $waiter_id AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL sync_binlog = 0;
+CALL fill_queue();
+
+--connection direct_writer
+SET DEBUG_SYNC = 'binlog_parallel_flush_direct_before_publish SIGNAL direct_written';
+--send_eval INSERT INTO t1 VALUES (6000, REPEAT('x', $large))
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR direct_written';
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $writer_id AND PROCESSLIST_STATE = 'Waiting for binlog write queue node available'
+--source include/wait_condition.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--reap
+--connection direct_writer
+--reap
+--connection default
+SELECT COUNT(*) FROM t1;
+
+# A sync failure also releases a direct writer waiting to publish its node.
+TRUNCATE TABLE t1;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+FLUSH BINARY LOGS;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--send INSERT INTO t1 VALUES (0, 'sync')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $waiter_id AND PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL sync_binlog = 0;
+CALL fill_queue();
+--connection direct_writer
+SET DEBUG_SYNC = 'binlog_parallel_flush_direct_before_publish SIGNAL failed_direct_written';
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_after_sync SIGNAL unexpected_after_sync';
+--send_eval INSERT INTO t1 VALUES (6000, REPEAT('x', $large))
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR failed_direct_written';
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_ID = $writer_id AND PROCESSLIST_STATE = 'Waiting for binlog write queue node available'
+--source include/wait_condition.inc
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection sync_waiter
+--reap
+--disconnect sync_waiter
+--connection direct_writer
+--reap
+--disconnect direct_writer
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+SET DEBUG_SYNC = 'now WAIT_FOR unexpected_after_sync TIMEOUT 0';
+SELECT COUNT(*) FROM t1;
+SET DEBUG_SYNC = 'RESET';
+--source include/restart_mysqld.inc
+DROP PROCEDURE fill_queue;
+DROP TABLE t1;
+--replace_result $saved_error_action SAVED_ACTION
+--eval SET GLOBAL binlog_error_action = '$saved_error_action'
+--replace_result $saved_sync SAVED_SYNC
+--eval SET GLOBAL sync_binlog = $saved_sync
+--replace_result $saved_interval SAVED_INTERVAL
+--eval SET GLOBAL sync_binlog_interval = $saved_interval
+--replace_result $saved_order SAVED_ORDER
+--eval SET GLOBAL binlog_order_commits = $saved_order

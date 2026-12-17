@@ -20,7 +20,7 @@ CREATE TABLE x(id INT);
 
 -->setsession con1
 -->sql
-SET DEBUG_SYNC= 'bgc_after_enrolling_for_sync_stage SIGNAL opened WAIT_FOR xxxx_new';
+SET DEBUG_SYNC= 'bgc_between_flush_and_sync SIGNAL opened WAIT_FOR xxxx_new';
 -->endsql
 
 Mysqlx.Sql.StmtExecute {
@@ -32,7 +32,7 @@ Mysqlx.Sql.StmtExecute {
 -->setsession con2
 
 -->sql
-SET DEBUG_SYNC= 'bgc_after_enrolling_for_sync_stage SIGNAL xxxx_new';
+SET DEBUG_SYNC= 'bgc_between_flush_and_sync SIGNAL xxxx_new';
 -->endsql
 
 Mysqlx.Sql.StmtExecute {

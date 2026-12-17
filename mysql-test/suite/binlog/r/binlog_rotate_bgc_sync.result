@@ -7,12 +7,14 @@ INSERT INTO t1 VALUES (1);
 SET DEBUG_SYNC= 'now WAIT_FOR holding_between_flush_and_sync';
 SET DEBUG_SYNC= 'binlog_rotate_between_close_and_open SIGNAL
   holding_between_close_and_open WAIT_FOR continue_rotate_binlog_file';
+SET DEBUG_SYNC= 'waiting_for_prepared_xids SIGNAL rotation_waiting_for_group';
 FLUSH LOGS;
 [connection default]
-SET DEBUG_SYNC= 'now WAIT_FOR holding_between_close_and_open';
+SET DEBUG_SYNC= 'now WAIT_FOR rotation_waiting_for_group';
 SET DEBUG_SYNC= 'now SIGNAL continue_between_flush_and_sync';
 [connection conn1]
 [connection default]
+SET DEBUG_SYNC= 'now WAIT_FOR holding_between_close_and_open';
 SET DEBUG_SYNC = 'now SIGNAL continue_rotate_binlog_file';
 [connection conn2]
 [connection default]

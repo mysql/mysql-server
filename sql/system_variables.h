@@ -601,6 +601,11 @@ struct System_status_var {
   /* Number of statements sent from the client. */
   ulonglong questions;
 
+  /// Groups routed through the parallel flush direct write path.
+  ulonglong binlog_direct_write_groups;
+  /// Groups routed through either parallel flush write path.
+  ulonglong binlog_total_write_groups;
+
   /// How many queries have been executed on a secondary storage engine.
   ulonglong secondary_engine_execution_count;
 

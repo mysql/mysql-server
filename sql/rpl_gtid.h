@@ -2893,6 +2893,8 @@ class Owned_gtids {
   lock implies that everything except TSID-specific data is locked.
 */
 class Gtid_state {
+  friend class Binlog_parallel_flush;
+
  public:
   /**
     Constructs a new Gtid_state object.
@@ -2909,8 +2911,7 @@ class Gtid_state {
         executed_gtids(tsid_map, tsid_lock),
         gtids_only_in_table(tsid_map, tsid_lock),
         previous_gtids_logged(tsid_map, tsid_lock),
-        owned_gtids(tsid_lock),
-        commit_group_sidnos(key_memory_Gtid_state_group_commit_sidno) {}
+        owned_gtids(tsid_lock) {}
   /**
     Add @@GLOBAL.SERVER_UUID to this binlog's Tsid_map.
 
@@ -3761,7 +3762,6 @@ class Gtid_state {
   */
   void update_gtids_impl_lock_sidno(rpl_sidno sidno);
   /**
-
     Locks the sidnos of all the GTIDs of the commit group starting on the
     transaction passed as parameter.
 
@@ -3771,11 +3771,12 @@ class Gtid_state {
     The function should follow thd->next_to_commit to lock all sidnos of all
     transactions being updated in a group.
 
-    @param[in] thd - Thread that owns the GTID(s) to be updated or leader
-                     of the commit group in the case of a commit group
-                     update.
+    @param[in] thd Thread that owns the GTID(s) to be updated or leader of the
+                   commit group in the case of a commit group update.
+    @param[in,out] commit_group_sidnos SIDNO set local to this commit group.
   */
-  void update_gtids_impl_lock_sidnos(THD *thd);
+  void update_gtids_impl_lock_sidnos(
+      THD *thd, Prealloced_array<bool, 64> *commit_group_sidnos);
   /**
     Handle the case that the thread own a single non-anonymous GTID.
 
@@ -3807,11 +3808,13 @@ class Gtid_state {
   /**
     Unlocks all locked sidnos after broadcasting their changes.
 
-    This is a sub task of update_commit_group responsible only to
-    unlock the sidno(s) of the GTID(s) being updated after broadcasting
-    their changes.
+    This is a sub task of update_commit_group responsible only to unlock the
+    sidno(s) of the GTID(s) being updated after broadcasting their changes.
+
+    @param[in] commit_group_sidnos SIDNO set local to this commit group.
   */
-  void update_gtids_impl_broadcast_and_unlock_sidnos();
+  void update_gtids_impl_broadcast_and_unlock_sidnos(
+      Prealloced_array<bool, 64> *commit_group_sidnos);
   /**
     Handle the case that the thread owns ANONYMOUS GTID.
 
@@ -3869,35 +3872,6 @@ class Gtid_state {
                           Gtid_state::update_gtids_impl_own_anonymous.
   */
   void update_gtids_impl_end(THD *thd, bool more_trx);
-  /**
-    This array is used by Gtid_state_update_gtids_impl* functions.
-
-    The array items (one per sidno of the tsid_map) will be set as true for
-    each sidno that requires to be locked when updating a set of GTIDs
-    (at Gtid_set::update_gtids_impl_lock_sidnos).
-
-    The array items will be set false at
-    Gtid_set::update_gtids_impl_broadcast_and_unlock_sidnos.
-
-    It is used to so that lock, unlock, and broadcast operations are only
-    called once per sidno per commit group, instead of once per transaction.
-
-    Its access is protected by:
-    - global_tsid_lock->wrlock when growing and cleaning up;
-    - MYSQL_BIN_LOG::LOCK_commit when setting true/false on array items.
-  */
-  Prealloced_array<bool, 8> commit_group_sidnos;
-  /**
-    Ensure that commit_group_sidnos have room for the SIDNO passed as
-    parameter.
-
-    This function must only be called in one place:
-    Gtid_state::ensure_sidno().
-
-    @param sidno The SIDNO.
-    @return RETURN_STATUS_OK or RETURN_STATUS_REPORTED_ERROR.
-  */
-  enum_return_status ensure_commit_group_sidnos(rpl_sidno sidno);
 };
 
 /*

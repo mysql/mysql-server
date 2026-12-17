@@ -1,0 +1,64 @@
+SET @saved_debug = @@GLOBAL.debug;
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, b LONGBLOB) ENGINE = InnoDB;
+CREATE VIEW buffer_memory AS
+SELECT CURRENT_NUMBER_OF_BYTES_USED DIV 1048576 AS mb
+FROM performance_schema.memory_summary_global_by_event_name
+WHERE EVENT_NAME =
+'memory/sql/Binlog_parallel_flush::binlog_buffer';
+CREATE VIEW writer_threads AS
+SELECT COUNT(*) AS n FROM performance_schema.threads
+WHERE NAME IN ('thread/sql/binlog_flush_thread',
+'thread/sql/binlog_sync_thread');
+# 1. The threads and the buffer.
+include/assert.inc [Two threads and a buffer of binlog_buffer_size]
+INSERT INTO t1 (b) VALUES ('a');
+INSERT INTO t1 (b) VALUES ('b');
+# 2. A new size replaces the buffer when it is set.
+SET GLOBAL binlog_buffer_size = 28 * 1048576;
+include/assert.inc [The buffer has the new size before any commit]
+INSERT INTO t1 (b) VALUES ('e');
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copied WAIT_FOR publish';
+INSERT INTO t1 (b) VALUES (REPEAT('p', 1000));
+SET DEBUG_SYNC = 'now WAIT_FOR copied';
+SET GLOBAL binlog_buffer_size = 36 * 1048576;
+include/assert.inc [The old buffer is not freed while a group is in it]
+SET GLOBAL binlog_buffer_size = 44 * 1048576;
+SET DEBUG_SYNC = 'now SIGNAL publish';
+include/assert.inc [The buffer is replaced by the last SET, as the variable]
+INSERT INTO t1 (b) VALUES ('f');
+# 3. Sizes below 1 MB are raised to 1 MB.
+SET GLOBAL binlog_buffer_size = 0;
+Warnings:
+Warning	1292	Truncated incorrect binlog_buffer_size value: '0'
+include/assert.inc [The buffer has the smallest size]
+INSERT INTO t1 (b) VALUES ('g');
+SET GLOBAL binlog_buffer_size = 20 * 1048576;
+INSERT INTO t1 (b) VALUES ('h');
+include/assert.inc [A buffer of 20 MB]
+# 4. A size which cannot be allocated is refused.
+SET GLOBAL debug = '+d,binlog_parallel_flush_buffer_oom';
+SET GLOBAL binlog_buffer_size = 24 * 1048576;
+ERROR HY001: Out of memory; restart server and try again (needed 25165824 bytes)
+SET GLOBAL debug = @saved_debug;
+include/assert.inc [The buffer and the variable keep their size]
+INSERT INTO t1 (b) VALUES ('i');
+# 5. A transaction larger than the buffer takes the regular path.
+BEGIN;
+# 25 rows of 1 MB
+COMMIT;
+include/assert.inc [The buffer keeps its size]
+include/assert.inc [The binary log is open]
+INSERT INTO t1 (b) VALUES ('j');
+SELECT COUNT(*), SUM(LENGTH(b)) FROM t1;
+COUNT(*)	SUM(LENGTH(b))
+34	26215408
+# The binary log written so far is readable.
+FLUSH BINARY LOGS;
+DROP VIEW buffer_memory;
+DROP VIEW writer_threads;
+DROP TABLE t1;
+SET GLOBAL binlog_buffer_size = 1048576;
+SET GLOBAL binlog_order_commits = 1;
+SET GLOBAL replica_preserve_commit_order = 1;

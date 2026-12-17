@@ -35,6 +35,8 @@ call mtr.add_suppression("Could not use .*");
 call mtr.add_suppression("The server was unable to create a new log file *");
 call mtr.add_suppression("An error occurred during flush stage of the commit");
 call mtr.add_suppression("An error occurred during sync stage of the commit");
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
 call mtr.add_suppression("Either disk is full or file system is read only");
 call mtr.add_suppression("Can't open file:*");
 call mtr.add_suppression("Can't generate a unique log-filename*");
@@ -282,13 +284,12 @@ RESET BINARY LOGS AND GTIDS;
 # Case 12.1 (binlog_error_action = ABORT_SERVER)
 SET GLOBAL sync_binlog = 1;
 CREATE TABLE t1(i INT);
-SET SESSION debug = "+d,simulate_error_during_sync_binlog_file";
+SET GLOBAL debug = "+d,binlog_parallel_flush_sync_error";
 SET GLOBAL binlog_error_action = ABORT_SERVER;
 --exec echo "wait" > $MYSQLTEST_VARDIR/tmp/mysqld.1.expect
 
-# Check that sync error causing server to abort and client gets
-# ER_BINLOG_LOGGING_IMPOSSIBLE when binlog_error_action= 'ABORT_SERVER'.
---error ER_BINLOG_LOGGING_IMPOSSIBLE
+# The background sync thread aborts the server on a sync error.
+--error CR_SERVER_LOST
 INSERT INTO t1 VALUES (1);
 --source include/wait_until_disconnected.inc
 
@@ -300,7 +301,7 @@ DELETE FROM t1;
 RESET BINARY LOGS AND GTIDS;
 
 # Case 12.2 (binlog_error_action = IGNORE_ERROR)
-SET SESSION debug = "+d,simulate_error_during_sync_binlog_file";
+SET GLOBAL debug = "+d,binlog_parallel_flush_sync_error";
 SET GLOBAL binlog_error_action = IGNORE_ERROR;
 INSERT INTO t1 VALUES (2);
 
@@ -311,7 +312,7 @@ INSERT INTO t1 VALUES (2);
 
 # Cleanup
 DROP table t1;
-SET SESSION debug = "-d,simulate_error_during_sync_binlog_file";
+SET GLOBAL debug = "-d,binlog_parallel_flush_sync_error";
 --source include/restart_mysqld.inc
 RESET BINARY LOGS AND GTIDS;
 
@@ -391,13 +392,35 @@ SET DEBUG_SYNC = "bgc_before_flush_stage SIGNAL about_to_enter_flush_stage WAIT_
 SET DEBUG_SYNC = "now wait_for about_to_enter_flush_stage";
 
 --connection con2
-SET DEBUG_SYNC = "after_binlog_closed_due_to_error SIGNAL binlog_closed";
-SET SESSION debug = "+d,simulate_error_during_sync_binlog_file";
+SET GLOBAL debug = "+d,binlog_parallel_flush_sync_error";
 --send INSERT INTO t2 values (2);
 
---connection con1
---reap
 --connection con2
+--reap
+SET GLOBAL debug = "-d,binlog_parallel_flush_sync_error";
+
+--connection default
+--let $wait_count = 100
+while ($wait_count)
+{
+  --let $current_binlog = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+  --let $is_closed = `SELECT '$current_binlog' = 'No such row'`
+  if ($is_closed)
+  {
+    --let $wait_count = 0
+  }
+  if ($wait_count)
+  {
+    --dec $wait_count
+    --sleep 0.1
+  }
+}
+--let $assert_text = The binary log is closed after the sync error
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+SET DEBUG_SYNC = "now SIGNAL binlog_closed";
+
+--connection con1
 --reap
 
 # Cleanup
@@ -408,93 +431,13 @@ SET SESSION debug = "+d,simulate_error_during_sync_binlog_file";
 DROP table t1, t2;
 --source include/restart_mysqld.inc
 
-############################
---echo Test case15
-############################
+# Test case15 is removed: it had a transaction about to close the binary
+# log after a sync error, without LOCK_log, while another one was in the
+# middle of the flush stage. The binary log is now closed by the group that
+# failed while it still holds LOCK_log, so the state cannot occur.
 
-# Simulating a situation when a transaction is about to
-# close binary log due to a sync error (about to acquire lock_log)
-# and another transaction in the middle of flush stage (holding
-# lock_log.
-
-SET GLOBAL binlog_error_action = IGNORE_ERROR;
-SET GLOBAL sync_binlog = 1;
-CREATE TABLE t1(i INT);
-CREATE TABLE t2(i INT);
-connect(con1,localhost,root,,);
-connect(con2,localhost,root,,);
-
---connection con1
-SET DEBUG_SYNC = "before_binlog_closed_due_to_error SIGNAL binlog_about_to_be_closed WAIT_FOR in_the_middle_of_flush_stage";
-SET SESSION debug = "+d,simulate_error_during_sync_binlog_file";
---send INSERT INTO t1 values (1);
-
---connection default
-SET DEBUG_SYNC = "now wait_for binlog_about_to_be_closed";
-
---connection con2
-SET DEBUG_SYNC = "waiting_in_the_middle_of_flush_stage SIGNAL in_the_middle_of_flush_stage";
---send INSERT INTO t2 values (2);
-
---connection con1
---reap
---connection con2
---reap
-
-# Claenup
---disconnect con1
---disconnect con2
-
---connection default
-DROP table t1, t2;
---source include/shutdown_mysqld.inc
---remove_file $MYSQLTEST_VARDIR/tmp/binlog_error_action.err
---source include/start_mysqld.inc
-
-############################
---echo Test case16
-############################
-
-# Simulating a situation where two binlog groups encounter
-# errors (one flush error, one sync error) at the same time
-# and both of them try to close the binary log.
-
-SET GLOBAL binlog_error_action = IGNORE_ERROR;
-SET GLOBAL sync_binlog = 1;
-CREATE TABLE t1(i INT);
-CREATE TABLE t2(i INT);
-connect(con1,localhost,root,,);
-connect(con2,localhost,root,,);
-
---connection con1
-SET DEBUG_SYNC = "before_binlog_closed_due_to_error SIGNAL binlog_about_to_be_closed WAIT_FOR another_group_encountered_flush_error";
-SET SESSION debug = "+d,simulate_error_during_sync_binlog_file";
---send INSERT INTO t1 values (1);
-
---connection default
-SET DEBUG_SYNC = "now wait_for binlog_about_to_be_closed";
-
---connection con2
-SET DEBUG_SYNC = "before_binlog_closed_due_to_error SIGNAL another_group_encountered_flush_error";
-SET SESSION debug ="+d,simulate_error_during_flush_cache_to_file";
---send INSERT INTO t2 values (2);
-
---connection con1
---reap
---connection con2
---reap
---replace_regex /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}[-+Z][0-9:]* *[0-9]*/--TIME--/ /flush|sync stage/flush_or_sync stage/
---let GREP_FILE=$MYSQLTEST_VARDIR/tmp/binlog_error_action.err
---let GREP_PATTERN=An error occurred during
---source include/grep_pattern.inc
-
-# Claenup
---disconnect con1
---disconnect con2
-
---connection default
-DROP table t1, t2;
---source include/restart_mysqld.inc
+# Test case16 is removed for the same reason: it had a group about to close
+# the binary log without LOCK_log while a second group failed to flush.
 
 ############################
 --echo Test case17

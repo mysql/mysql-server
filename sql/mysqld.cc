@@ -1017,6 +1017,7 @@ MySQL clients support the protocol:
 #include "sql/srv_session.h"
 
 using mysql::binlog::event::enum_binlog_checksum_alg;
+#include "sql/binlog_parallel_flush.h"
 using std::max;
 using std::min;
 using std::vector;
@@ -1131,7 +1132,6 @@ static PSI_mutex_key key_BINLOG_LOCK_index;
 static PSI_mutex_key key_BINLOG_LOCK_log;
 static PSI_mutex_key key_BINLOG_LOCK_binlog_end_pos;
 static PSI_mutex_key key_BINLOG_LOCK_sync;
-static PSI_mutex_key key_BINLOG_LOCK_sync_queue;
 static PSI_mutex_key key_BINLOG_LOCK_xids;
 static PSI_mutex_key key_BINLOG_LOCK_log_info;
 static PSI_mutex_key key_BINLOG_LOCK_wait_for_group_turn;
@@ -6706,7 +6706,7 @@ int init_common_variables() {
       key_BINLOG_LOCK_after_commit_queue, key_BINLOG_LOCK_done,
       key_BINLOG_LOCK_flush_queue, key_BINLOG_LOCK_log,
       key_BINLOG_LOCK_binlog_end_pos, key_BINLOG_LOCK_sync,
-      key_BINLOG_LOCK_sync_queue, key_BINLOG_LOCK_xids,
+      key_BINLOG_LOCK_xids,
       key_BINLOG_LOCK_log_info, key_BINLOG_LOCK_wait_for_group_turn,
       key_BINLOG_COND_done, key_BINLOG_COND_flush_queue, key_BINLOG_update_cond,
       key_BINLOG_prep_xids_cond, key_BINLOG_COND_wait_for_group_turn,
@@ -8892,6 +8892,12 @@ static int init_server_components() {
       unireg_abort(MYSQLD_ABORT_EXIT);
     }
     mysql_mutex_unlock(log_lock);
+
+    /*
+      Binlog parallel flush is ready before anything can commit: replication
+      appliers, event scheduler and client sessions start later.
+    */
+    if (binlog_parallel_flush.init()) unireg_abort(MYSQLD_ABORT_EXIT);
   }
 
   if (!opt_bin_log) {
@@ -11741,10 +11747,16 @@ SHOW_VAR status_vars[] = {
      SHOW_SCOPE_GLOBAL},
     {"Binlog_cache_use", (char *)&binlog_cache_use, SHOW_LONG,
      SHOW_SCOPE_GLOBAL},
+    {"Binlog_direct_write_groups",
+     (char *)offsetof(System_status_var, binlog_direct_write_groups),
+     SHOW_LONGLONG_STATUS, SHOW_SCOPE_GLOBAL},
     {"Binlog_stmt_cache_disk_use", (char *)&binlog_stmt_cache_disk_use,
      SHOW_LONG, SHOW_SCOPE_GLOBAL},
     {"Binlog_stmt_cache_use", (char *)&binlog_stmt_cache_use, SHOW_LONG,
      SHOW_SCOPE_GLOBAL},
+    {"Binlog_total_write_groups",
+     (char *)offsetof(System_status_var, binlog_total_write_groups),
+     SHOW_LONGLONG_STATUS, SHOW_SCOPE_GLOBAL},
     {"Bytes_received", (char *)offsetof(System_status_var, bytes_received),
      SHOW_LONGLONG_STATUS, SHOW_SCOPE_ALL},
     {"Bytes_sent", (char *)offsetof(System_status_var, bytes_sent),
@@ -14078,7 +14090,6 @@ static PSI_mutex_info all_server_mutexes[]=
   { &key_BINLOG_LOCK_log, "MYSQL_BIN_LOG::LOCK_log", 0, 0, PSI_DOCUMENT_ME},
   { &key_BINLOG_LOCK_binlog_end_pos, "MYSQL_BIN_LOG::LOCK_binlog_end_pos", 0, 0, PSI_DOCUMENT_ME},
   { &key_BINLOG_LOCK_sync, "MYSQL_BIN_LOG::LOCK_sync", 0, 0, PSI_DOCUMENT_ME},
-  { &key_BINLOG_LOCK_sync_queue, "MYSQL_BIN_LOG::LOCK_sync_queue", 0, 0, PSI_DOCUMENT_ME},
   { &key_BINLOG_LOCK_xids, "MYSQL_BIN_LOG::LOCK_xids", 0, 0, PSI_DOCUMENT_ME},
   { &key_BINLOG_LOCK_wait_for_group_turn, "MYSQL_BIN_LOG::LOCK_wait_for_group_turn", 0, 0, PSI_DOCUMENT_ME},
   { &key_BINLOG_LOCK_after_commit, "MYSQL_BIN_LOG::LOCK_after_commit", 0, 0, PSI_DOCUMENT_ME},

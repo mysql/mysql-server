@@ -1,0 +1,71 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+
+# 1. Replica with binary log on, log_replica_updates off, 4 workers,
+#    replica_preserve_commit_order=ON.
+
+[connection slave]
+SET @save_replica_parallel_workers= @@global.replica_parallel_workers;
+SET @save_replica_preserve_commit_order= @@global.replica_preserve_commit_order;
+SET @saved_binlog_order_commits = @@GLOBAL.binlog_order_commits;
+SET GLOBAL replica_parallel_workers= 4;
+SET GLOBAL replica_preserve_commit_order= ON;
+SET GLOBAL binlog_order_commits = OFF;
+include/rpl/start_replica.inc
+
+# 2. Source: create the tables and sync.
+
+[connection master]
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (c1 INT PRIMARY KEY) ENGINE = InnoDB;
+include/rpl/sync_to_replica.inc
+
+# 3. Source: T1. Its applier leads the commit order flush stage and
+#    stops there.
+# Adding debug point 'syncpoint_after_commit_order_thread_becomes_leader_100' to @@GLOBAL.debug
+# Adding debug point 'syncpoint_commit_order_leader_before_ha_flush_logs_100' to @@GLOBAL.debug
+[connection master]
+SET TIMESTAMP = 100;
+BEGIN;
+INSERT INTO t1 VALUES (1);
+COMMIT;
+[connection slave]
+SET DEBUG_SYNC= "now WAIT_FOR reached_after_commit_order_thread_becomes_leader_100";
+# 4. Replica client: T2 commits on the parallel flush path meanwhile.
+[connection slave22]
+SET DEBUG_SYNC= "waiting_in_the_middle_of_flush_stage SIGNAL t2_on_parallel_flush";
+SET TIMESTAMP = 101;
+BEGIN;
+INSERT INTO t2 VALUES (2);
+COMMIT;
+[connection slave]
+SET DEBUG_SYNC= "now WAIT_FOR t2_on_parallel_flush";
+include/assert.inc [T1's GTID is not added while its commit order stage is held]
+# 5. Release T1: it flushes the redo log itself and adds its GTID.
+SET DEBUG_SYNC= "now SIGNAL continue_after_commit_order_thread_becomes_leader_100";
+SET DEBUG_SYNC= "now WAIT_FOR reached_commit_order_leader_before_ha_flush_logs_100";
+SET DEBUG_SYNC= "now SIGNAL continue_commit_order_leader_before_ha_flush_logs_100";
+# 6. Verify the rows and the GTID state.
+
+[connection slave]
+include/assert.inc [The source's GTIDs are in the replica's gtid_executed]
+include/assert.inc [The replica's own GTID is in gtid_executed]
+
+# 7. Cleanup.
+
+# Removing debug point 'syncpoint_after_commit_order_thread_becomes_leader_100' from @@GLOBAL.debug
+# Removing debug point 'syncpoint_commit_order_leader_before_ha_flush_logs_100' from @@GLOBAL.debug
+SET DEBUG_SYNC= "RESET";
+[connection master]
+DROP TABLE t1;
+DROP TABLE t2;
+include/rpl/sync_to_replica.inc
+[connection slave]
+include/rpl/stop_replica.inc
+SET GLOBAL replica_parallel_workers = @save_replica_parallel_workers;
+SET GLOBAL replica_preserve_commit_order = @save_replica_preserve_commit_order;
+SET GLOBAL binlog_order_commits = @saved_binlog_order_commits;
+include/rpl/deinit.inc

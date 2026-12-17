@@ -1,0 +1,62 @@
+# ==== Purpose ====
+#
+# Dependency tracking must see transactions in binary log order. With
+# binlog parallel flush two groups format their events concurrently, so a
+# later group may compute its dependencies before an earlier one. When both
+# clear the writeset history, the earlier one must not move the history
+# start back, otherwise a later transaction that changes the later group's
+# row gets a last_committed below that group's sequence number.
+#
+# ==== Implementation ====
+#
+# 1. History size 2: the three-row A and B clear the history, the
+#    one-row C uses it.
+# 2. A (seq 1, three rows) stops after it released LOCK_log, before formatting.
+# 3. B (seq 2, three rows) formats, publishes and waits for the binary log.
+# 4. A formats; both commit.
+# 5. C (seq 3) updates B's row and must depend on B: last_committed >= 2.
+
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_history_size = `SELECT @@GLOBAL.binlog_transaction_dependency_history_size`
+
+CREATE TABLE t1 (id INT PRIMARY KEY, v INT) ENGINE = InnoDB;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_transaction_dependency_history_size = 2;
+FLUSH BINARY LOGS;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+--connect (con_a, localhost, root,,)
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL a_ready WAIT_FOR a_go';
+--send INSERT INTO t1 VALUES (1, 0), (2, 0), (5, 0)
+
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR a_ready';
+
+--connect (con_b, localhost, root,,)
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL b_formatted';
+--send INSERT INTO t1 VALUES (3, 0), (4, 0), (6, 0)
+
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR b_formatted';
+SET DEBUG_SYNC = 'now SIGNAL a_go';
+
+--connection con_a
+--reap
+--disconnect con_a
+--connection con_b
+--reap
+--disconnect con_b
+
+--connection default
+UPDATE t1 SET v = 1 WHERE id = 3;
+
+--let $logical_timestamps = 0 1;0 2;2 3
+--source include/rpl/assert_logical_timestamps.inc
+
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+--eval SET GLOBAL binlog_transaction_dependency_history_size = $saved_history_size
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits

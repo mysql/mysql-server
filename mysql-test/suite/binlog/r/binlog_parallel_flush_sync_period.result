@@ -1,0 +1,25 @@
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+SET GLOBAL binlog_buffer_size = 1048576;
+CREATE TABLE t1 (id INT PRIMARY KEY AUTO_INCREMENT, b LONGBLOB) ENGINE = InnoDB;
+CREATE VIEW binlog_syncs AS
+SELECT COUNT_MISC AS n FROM performance_schema.file_summary_by_event_name
+WHERE EVENT_NAME = 'wait/io/file/sql/binlog';
+SET GLOBAL sync_binlog = 1;
+INSERT INTO t1 (b) VALUES ('a');
+SET GLOBAL sync_binlog = 2;
+# 1. Two groups in the buffer.
+include/assert.inc [Case 1: no sync after the first group]
+include/assert.inc [Case 1: one sync after the second group]
+# 2. Two groups written straight into the file.
+include/assert.inc [Case 2: no sync after the first group]
+include/assert.inc [Case 2: one sync after the second group]
+# 3. One group of each kind.
+include/assert.inc [Case 3: no sync after the first group]
+include/assert.inc [Case 3: one sync after the second group]
+DROP VIEW binlog_syncs;
+DROP TABLE t1;
+SET GLOBAL binlog_buffer_size = 1048576;
+SET GLOBAL sync_binlog_interval = 1000000;
+SET GLOBAL sync_binlog = 1;
+SET GLOBAL binlog_order_commits = 1;

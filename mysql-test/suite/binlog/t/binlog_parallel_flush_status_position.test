@@ -1,0 +1,100 @@
+# ==== Purpose ====
+#
+# The readers of the current binary log position (SHOW BINARY LOG STATUS,
+# SHOW BINARY LOGS, performance_schema.log_status, clone) take LOCK_log.
+# binlog_parallel_flush writes the file without LOCK_log, so they wait until
+# every group it took is written and get the position after the last one,
+# as after the regular flush stage: never a position inside a group, and
+# never one before a group that will commit.
+#
+# ==== Implementation ====
+#
+# 1. A leader stops before its group is published. SHOW BINARY LOG STATUS
+#    waits; once the group is written it shows the end of the group, which
+#    is the end of the file.
+# 2. The same for SHOW BINARY LOGS.
+
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL replica_preserve_commit_order = OFF;
+# The positions shown do not depend on the GTIDs earlier tests left.
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (id INT PRIMARY KEY, b TEXT) ENGINE = InnoDB;
+FLUSH BINARY LOGS;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $datadir = `SELECT @@datadir`
+INSERT INTO t1 VALUES (1, 'a');
+
+--echo #
+--echo # 1. SHOW BINARY LOG STATUS waits for the group being written.
+--echo #
+--connect (con1, localhost, root,,)
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copied WAIT_FOR publish';
+--send INSERT INTO t1 VALUES (2, REPEAT('x', 1000))
+
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR copied';
+--connect (con2, localhost, root,,)
+--send SHOW BINARY LOG STATUS
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog write queue empty' AND PROCESSLIST_INFO = 'SHOW BINARY LOG STATUS'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL publish';
+
+--connection con1
+--reap
+--connection con2
+--replace_column 1 FILE 5 GTIDS
+--reap
+--connection default
+--echo # The position shown is the end of the file.
+--replace_column 1 FILE 5 GTIDS
+SHOW BINARY LOG STATUS;
+--exec stat -c %s $datadir/$binlog_file
+
+--echo #
+--echo # 2. SHOW BINARY LOGS waits for the group being written.
+--echo #
+--connection con1
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL copied WAIT_FOR publish';
+--send INSERT INTO t1 VALUES (3, REPEAT('y', 1000))
+
+--connection default
+SET DEBUG_SYNC = 'now WAIT_FOR copied';
+--connection con2
+--send SHOW BINARY LOGS
+
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog write queue empty' AND PROCESSLIST_INFO = 'SHOW BINARY LOGS'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL publish';
+
+--connection con1
+--reap
+--connection con2
+--disable_result_log
+--reap
+--enable_result_log
+--connection default
+--let $row = 1
+--let $log_name = query_get_value(SHOW BINARY LOGS, Log_name, $row)
+while ($log_name != $binlog_file)
+{
+  --inc $row
+  --let $log_name = query_get_value(SHOW BINARY LOGS, Log_name, $row)
+}
+--let $assert_text = SHOW BINARY LOGS shows the size of the current file
+--let $assert_cond = [SHOW BINARY LOGS, File_size, $row] = [SHOW BINARY LOG STATUS, Position, 1]
+--source include/assert.inc
+--exec stat -c %s $datadir/$binlog_file
+
+--disconnect con1
+--disconnect con2
+SET DEBUG_SYNC = 'RESET';
+DROP TABLE t1;
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order

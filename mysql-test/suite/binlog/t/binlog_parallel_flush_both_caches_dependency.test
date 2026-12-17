@@ -1,0 +1,16 @@
+--source include/have_binlog_format_row.inc
+
+CREATE TABLE t1 (a INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (a INT PRIMARY KEY) ENGINE = MyISAM;
+INSERT INTO t1 VALUES (1);
+INSERT INTO t2 VALUES (1);
+RESET BINARY LOGS AND GTIDS;
+--let $datadir = `SELECT @@datadir`
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+# The InnoDB change is in the second cache. The later update must depend on it.
+UPDATE t1, t2 SET t1.a = 2, t2.a = 2;
+UPDATE t1 SET a = 3 WHERE a = 2;
+--exec $MYSQL_BINLOG --force-if-open $datadir/$binlog_file | grep -o -E 'last_committed=[0-9]+[[:space:]]+sequence_number=[0-9]+'
+
+DROP TABLE t1, t2;

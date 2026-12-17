@@ -1,0 +1,42 @@
+call mtr.add_suppression("The integer component of the GTID number is high");
+call mtr.add_suppression("Impossible to generate GTID");
+call mtr.add_suppression("turning logging off for the whole duration");
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+RESET BINARY LOGS AND GTIDS;
+SET GLOBAL gtid_purged = CONCAT(@@GLOBAL.server_uuid, ':1-9223372036854775805');
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+INSERT INTO t1 VALUES (1, 'buffered');
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+INSERT INTO t1 VALUES (2, 'follower');
+SET DEBUG_SYNC = 'now SIGNAL go';
+ERROR HY000: Impossible to generate GTID: the integer component reached the maximum value. Restart the server with a new server_uuid.
+SELECT id FROM t1 ORDER BY id;
+id
+1
+2
+include/assert.inc [The binary log is closed after GNO exhaustion]
+# restart
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+RESET BINARY LOGS AND GTIDS;
+SET GLOBAL gtid_purged = CONCAT(@@GLOBAL.server_uuid, ':1-9223372036854775805');
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+INSERT INTO t1 VALUES (3, REPEAT('x', 2 * @@GLOBAL.binlog_buffer_size));
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+INSERT INTO t1 VALUES (4, 'follower');
+SET DEBUG_SYNC = 'now SIGNAL go';
+ERROR HY000: Impossible to generate GTID: the integer component reached the maximum value. Restart the server with a new server_uuid.
+SELECT id FROM t1 ORDER BY id;
+id
+1
+2
+3
+4
+include/assert.inc [The binary log is closed after GNO exhaustion]
+# restart
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+RESET BINARY LOGS AND GTIDS;
+DROP TABLE t1;
+SET GLOBAL binlog_error_action = 'SAVED_ACTION';
+SET GLOBAL binlog_order_commits = SAVED_ORDER;

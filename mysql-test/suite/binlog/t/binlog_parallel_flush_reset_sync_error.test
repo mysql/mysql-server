@@ -1,0 +1,39 @@
+# RESET must not deadlock when an in-flight sync fails during its drain.
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("Could not sync the binary log file");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+INSERT INTO t1 VALUES (1);
+--let $assert_text = The server has executed GTIDs before RESET
+--let $assert_cond = [SELECT LENGTH(@@GLOBAL.gtid_executed)] > 0
+--source include/assert.inc
+
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+INSERT INTO t1 VALUES (2);
+--connect (resetter, localhost, root,,)
+--send RESET BINARY LOGS AND GTIDS
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_INFO = 'RESET BINARY LOGS AND GTIDS' AND PROCESSLIST_STATE = 'Waiting for binlog write queue empty'
+--source include/wait_condition.inc
+SET GLOBAL debug = '+d,binlog_parallel_flush_sync_error';
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection resetter
+--reap
+--disconnect resetter
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_sync_error';
+--let $assert_text = RESET closed the binary log after the sync error
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+--let $assert_text = RESET cleared the executed GTIDs
+--let $assert_cond = [SELECT LENGTH(@@GLOBAL.gtid_executed)] = 0
+--source include/assert.inc
+--source include/restart_mysqld.inc
+DROP TABLE t1;

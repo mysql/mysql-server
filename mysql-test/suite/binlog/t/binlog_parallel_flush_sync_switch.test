@@ -1,0 +1,91 @@
+# ==== Purpose ====
+#
+# With binlog parallel flush, changing sync_binlog must not leave a
+# committing session waiting for the fallback timeout (sync_binlog_interval):
+#
+# 1. A session waits for the sync and sync_binlog changes from 1 to 0
+#    before its transaction is written.
+# 2. The same, from 1 to 1000.
+# 3. A session that waits for the sync starts waiting only after its
+#    transaction was written with sync_binlog=0, so the flush thread did not
+#    see it waiting.
+#
+# Each case must finish well within sync_binlog_interval (100 s here).
+
+--source include/have_debug_sync.inc
+--source include/have_log_bin.inc
+
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $saved_sync_binlog = `SELECT @@GLOBAL.sync_binlog`
+--let $saved_sync_binlog_interval = `SELECT @@GLOBAL.sync_binlog_interval`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+
+# Parallel flush is not used while commit order is preserved.
+SET GLOBAL replica_preserve_commit_order = OFF;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog_interval = 100000000;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+
+--connect (con1, localhost, root,,)
+
+--let $i = 1
+while ($i <= 3)
+{
+  --connection default
+  SET GLOBAL sync_binlog = 1;
+  --eval INSERT INTO t1 VALUES (100 + $i)
+
+  --connection con1
+  # The session chooses to wait for the sync here, with sync_binlog=1.
+  SET DEBUG_SYNC = 'before_flush_binlog_cache SIGNAL at WAIT_FOR go';
+  if ($i == 3)
+  {
+    SET DEBUG_SYNC = 'before_wait_for_binlog_synced SIGNAL at2 WAIT_FOR go2';
+  }
+  --send_eval INSERT INTO t1 VALUES ($i)
+
+  --connection default
+  SET DEBUG_SYNC = 'now WAIT_FOR at';
+  if ($i == 2)
+  {
+    SET GLOBAL sync_binlog = 1000;
+  }
+  if ($i != 2)
+  {
+    SET GLOBAL sync_binlog = 0;
+  }
+  if ($i == 3)
+  {
+    SET DEBUG_SYNC = 'now SIGNAL go';
+    SET DEBUG_SYNC = 'now WAIT_FOR at2';
+    # The flush thread writes the transaction with sync_binlog=0 before the
+    # session waits, and goes idle.
+    --sleep 1
+  }
+  --let $start = `SELECT UNIX_TIMESTAMP(NOW(6))`
+  if ($i < 3)
+  {
+    SET DEBUG_SYNC = 'now SIGNAL go';
+  }
+  if ($i == 3)
+  {
+    SET DEBUG_SYNC = 'now SIGNAL go2';
+  }
+
+  --connection con1
+  --reap
+  --let $elapsed = `SELECT UNIX_TIMESTAMP(NOW(6)) - $start`
+  --let $assert_text = Case $i: the commit does not wait for the fallback timeout
+  --let $assert_cond = $elapsed < 20
+  --source include/assert.inc
+  --inc $i
+}
+
+--disconnect con1
+--connection default
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+--eval SET GLOBAL sync_binlog = $saved_sync_binlog
+--eval SET GLOBAL sync_binlog_interval = $saved_sync_binlog_interval
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order

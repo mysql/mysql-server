@@ -222,12 +222,9 @@ class Transaction_ctx {
   */
   int64 last_committed;
   /*
-    The transaction's private logical timestamp assigned at the
-    transaction prepare phase. The timestamp enumerates transactions
-    in the binary log. The value is gained through incrementing (stepping) a
-    global clock.
-    Eventually the value is considered to increase max_committed_transaction
-    system clock when the transaction has committed.
+    The transaction's logical timestamp. It is absolute while dependency
+    tracking runs, then binlog-relative until update_max_committed() converts
+    it back to advance the absolute committed clock.
   */
   int64 sequence_number;
 

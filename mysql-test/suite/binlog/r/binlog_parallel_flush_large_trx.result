@@ -1,0 +1,12 @@
+SET GLOBAL max_allowed_packet = 1073741824;
+SET GLOBAL replica_preserve_commit_order = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+# 64 rows of 64 MiB: 4 GiB of row events and a few KB more.
+BEGIN;
+COMMIT;
+SELECT COUNT(*), SUM(LENGTH(b)) FROM t1;
+COUNT(*)	SUM(LENGTH(b))
+64	4294967296
+DROP TABLE t1;
+SET GLOBAL replica_preserve_commit_order = 1;
+SET GLOBAL max_allowed_packet = 67108864;

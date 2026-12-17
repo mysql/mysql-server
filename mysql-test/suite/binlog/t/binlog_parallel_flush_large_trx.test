@@ -1,0 +1,40 @@
+# ==== Purpose ====
+#
+# A transaction larger than 4 GiB is written straight into the binary log
+# file by its leader: the size of its group
+# exceeds the buffer, and is not wrapped to a small value which would let
+# parallel flush reserve too little of the buffer for it.
+#
+# ==== References ====
+#
+# Review of the binlog_parallel_flush shared flush queue, finding B2.
+
+--source include/big_test.inc
+--source include/have_log_bin.inc
+--source include/have_binlog_format_row.inc
+
+--let $saved_max_allowed_packet = `SELECT @@GLOBAL.max_allowed_packet`
+--let $saved_replica_preserve_commit_order = `SELECT @@GLOBAL.replica_preserve_commit_order`
+SET GLOBAL max_allowed_packet = 1073741824;
+SET GLOBAL replica_preserve_commit_order = OFF;
+--connect (con1, localhost, root,,)
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+
+--echo # 64 rows of 64 MiB: 4 GiB of row events and a few KB more.
+BEGIN;
+--let $i = 0
+--disable_query_log
+while ($i < 64)
+{
+  --eval INSERT INTO t1 VALUES ($i, REPEAT('x', 67108864))
+  --inc $i
+}
+--enable_query_log
+COMMIT;
+SELECT COUNT(*), SUM(LENGTH(b)) FROM t1;
+
+DROP TABLE t1;
+--disconnect con1
+--connection default
+--eval SET GLOBAL replica_preserve_commit_order = $saved_replica_preserve_commit_order
+--eval SET GLOBAL max_allowed_packet = $saved_max_allowed_packet

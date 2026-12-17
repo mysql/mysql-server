@@ -1,0 +1,55 @@
+# ==== Purpose ====
+#
+# binlog_parallel_flush writes the transactions that update
+# non-transactional tables, including a statement that leaves data in both
+# the statement cache and the transaction cache, which is logged as two
+# transactions, the statement cache first. The binary log it writes is the
+# one the regular flush stage writes: the same events and the same logical
+# timestamps, the second transaction depending on the first.
+#
+# ==== Implementation ====
+#
+# GTIDs are off: with GTIDs the two kinds of tables cannot be mixed.
+# The statements are committed into a new binary log, whose transactions and
+# timestamps are those the regular flush stage wrote (the result file):
+# - a multi-table UPDATE of an InnoDB and a MyISAM table (both caches);
+# - an INSERT into the MyISAM table (statement cache);
+# - a transaction updating both tables.
+
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+--let $datadir = `SELECT @@datadir`
+SET GLOBAL binlog_order_commits = OFF;
+
+CREATE TABLE t1 (a INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (a INT PRIMARY KEY) ENGINE = MyISAM;
+
+DELETE FROM t1;
+DELETE FROM t2;
+INSERT INTO t1 VALUES (1);
+INSERT INTO t2 VALUES (1);
+SET DEBUG_SYNC = 'binlog_parallel_flush_before_publish SIGNAL parallel';
+RESET BINARY LOGS AND GTIDS;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+
+UPDATE t1, t2 SET t1.a = t1.a + 1, t2.a = t2.a + 1;
+# The statement was written by parallel flush.
+SET DEBUG_SYNC = 'now WAIT_FOR parallel';
+INSERT INTO t2 VALUES (10);
+BEGIN;
+INSERT INTO t1 VALUES (20);
+INSERT INTO t2 VALUES (20);
+COMMIT;
+SET DEBUG_SYNC = 'RESET';
+
+FLUSH BINARY LOGS;
+--exec $MYSQL_BINLOG -v $datadir/$binlog_file | grep -o -E "last_committed=[0-9]+[[:space:]]+sequence_number=[0-9]+|^### [A-Z]+ [A-Z]* *.test.\.\S+" > $MYSQLTEST_VARDIR/tmp/both_caches.txt
+
+--echo # The transactions and their timestamps, as the regular flush stage
+--echo # wrote them.
+--cat_file $MYSQLTEST_VARDIR/tmp/both_caches.txt
+--remove_file $MYSQLTEST_VARDIR/tmp/both_caches.txt
+DROP TABLE t1, t2;
+--replace_result $saved_binlog_order_commits SAVED
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits

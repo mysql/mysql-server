@@ -22,6 +22,7 @@
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA */
 
 #include "sql/binlog.h"
+#include "sql/binlog_parallel_flush.h"
 
 #include "my_config.h"
 
@@ -97,7 +98,6 @@
 #include "sql/binlog/global.h"
 #include "sql/binlog/group_commit/bgc_ticket_manager.h"  // Bgc_ticket_manager
 #include "sql/binlog/recovery.h"  // binlog::Binlog_recovery
-#include "sql/binlog/services/iterator/file_storage.h"
 #include "sql/binlog/thd_backup_and_restore.h"
 #include "sql/binlog_ostream.h"
 #include "sql/binlog_reader.h"
@@ -367,7 +367,7 @@ class binlog_cache_data {
   Binlog_cache_storage *get_cache() { return &m_cache; }
   int finalize(THD *thd, Log_event *end_event);
   int finalize(THD *thd, Log_event *end_event, XID_STATE *xs);
-  int flush(THD *thd, my_off_t *bytes, bool *wrote_xid,
+  int flush(THD *thd, my_off_t *bytes, Binlog_event_writer *writer,
             bool parallelization_barrier);
   int write_event(Log_event *event);
   void set_event_counter(size_t event_counter) {
@@ -893,12 +893,32 @@ class binlog_cache_mngr {
     m_incident = incident_message;
   }
 
-  /*
-    clear stmt_cache and trx_cache if they are not empty
-  */
-  void reset() {
-    if (!stmt_cache.is_binlog_empty()) stmt_cache.reset();
-    if (!trx_cache.is_binlog_empty()) trx_cache.reset();
+  // Flush the statement and transaction caches in the same order as BGC.
+  int flush(THD *thd, my_off_t *bytes_written, Binlog_event_writer *writer) {
+    my_off_t stmt_bytes = 0;
+    my_off_t trx_bytes = 0;
+    const bool parallelization_barrier =
+        thd->rpl_thd_ctx.binlog_group_commit_ctx().force_rotate();
+
+    int error = stmt_cache.flush(thd, &stmt_bytes, writer,
+                                 parallelization_barrier);
+    if (error) return error;
+    DEBUG_SYNC(thd, "after_flush_stm_cache_before_flush_trx_cache");
+    error = trx_cache.flush(thd, &trx_bytes, writer, parallelization_barrier);
+    if (error) return error;
+    *bytes_written = stmt_bytes + trx_bytes;
+    return 0;
+  }
+
+  // A non-finalized cache may still belong to an ongoing transaction.
+  void reset(bool only_finalized) {
+    if (unlikely(!only_finalized)) {
+      stmt_cache.reset();
+      trx_cache.reset();
+    } else {
+      if (stmt_cache.is_finalized()) stmt_cache.reset();
+      if (trx_cache.is_finalized()) trx_cache.reset();
+    }
   }
 
 #ifndef NDEBUG
@@ -906,43 +926,6 @@ class binlog_cache_mngr {
     return stmt_cache.is_finalized() || trx_cache.is_finalized();
   }
 #endif
-
-  /*
-    Convenience method to flush both caches to the binary log.
-
-    @param bytes_written Pointer to variable that will be set to the
-                         number of bytes written for the flush.
-    @param wrote_xid     Pointer to variable that will be set to @c
-                         true if any XID event was written to the
-                         binary log. Otherwise, the variable will not
-                         be touched.
-    @return Error code on error, zero if no error.
-   */
-  int flush(THD *thd, my_off_t *bytes_written, bool *wrote_xid) {
-    my_off_t stmt_bytes = 0;
-    my_off_t trx_bytes = 0;
-    assert(stmt_cache.has_xid() == 0);
-
-    bool parallelization_barrier = false;
-    if (has_incident()) {
-      if (int error = handle_deferred_cache_write_incident(thd)) return error;
-      // Request force rotate
-      thd->rpl_thd_ctx.binlog_group_commit_ctx().set_force_rotate();
-      // Set as parallelization_barrier so that dependency tracker marks all
-      // subsequent transactions to depend on it.
-      parallelization_barrier = true;
-    }
-
-    int error =
-        stmt_cache.flush(thd, &stmt_bytes, wrote_xid, parallelization_barrier);
-    if (error) return error;
-    DEBUG_SYNC(thd, "after_flush_stm_cache_before_flush_trx_cache");
-    error =
-        trx_cache.flush(thd, &trx_bytes, wrote_xid, parallelization_barrier);
-    if (error) return error;
-    *bytes_written = stmt_bytes + trx_bytes;
-    return 0;
-  }
 
   /**
     Check if at least one of transactions and statement binlog caches
@@ -1068,106 +1051,21 @@ static int binlog_dummy_recover(handlerton *, XA_recover_txn *, uint,
   - the checksum is computed if checksums are enabled
   - the length is incremented by the checksum size if checksums are enabled
 */
-class Binlog_event_writer : public Basic_ostream {
-  MYSQL_BIN_LOG::Binlog_ofile *m_binlog_file;
-  bool have_checksum;
-  ha_checksum initial_checksum;
-  ha_checksum checksum;
-  uint32 end_log_pos;
-  uchar header[LOG_EVENT_HEADER_LEN];
-  my_off_t header_len = 0;
-  uint32 event_len = 0;
+#include "sql/binlog_event_writer.h"
 
- public:
-  /**
-    Constructs a new Binlog_event_writer. Should be called once before
-    starting to flush the transaction or statement cache to the
-    binlog.
+bool binlog_parallel_flush_cache(THD *thd, Binlog_event_writer *event_writer) {
+  binlog_cache_mngr *cache_mngr = thd_get_cache_mngr(thd);
+  my_off_t bytes = 0;
+  if (cache_mngr->flush(thd, &bytes, event_writer)) return true;
 
-    @param binlog_file to write to.
-  */
-  Binlog_event_writer(MYSQL_BIN_LOG::Binlog_ofile *binlog_file)
-      : m_binlog_file(binlog_file),
-        have_checksum(binlog_checksum_options !=
-                      mysql::binlog::event::BINLOG_CHECKSUM_ALG_OFF),
-        initial_checksum(my_checksum(0L, nullptr, 0)),
-        checksum(initial_checksum),
-        end_log_pos(binlog_file->position()) {
-    // Simulate checksum error
-    if (DBUG_EVALUATE_IF("fault_injection_crc_value", 1, 0)) checksum--;
+  if (bytes > 0) {
+    const my_off_t end_pos = event_writer->position();
+
+    thd->set_trans_pos(mysql_bin_log.get_log_fname(), end_pos);
+    thd->set_next_event_pos(mysql_bin_log.get_log_fname(), end_pos);
   }
-
-  void update_header() {
-    event_len = uint4korr(header + EVENT_LEN_OFFSET);
-
-    // Increase end_log_pos
-    end_log_pos += event_len;
-
-    // Update event length if it has checksum
-    if (have_checksum) {
-      int4store(header + EVENT_LEN_OFFSET, event_len + BINLOG_CHECKSUM_LEN);
-      end_log_pos += BINLOG_CHECKSUM_LEN;
-    }
-
-    // Store end_log_pos
-    int4store(header + LOG_POS_OFFSET, end_log_pos);
-    // update the checksum
-    if (have_checksum) checksum = my_checksum(checksum, header, header_len);
-  }
-
-  bool write(const unsigned char *buffer, my_off_t length) override {
-    DBUG_TRACE;
-
-    while (length > 0) {
-      /* Write event header into binlog */
-      if (event_len == 0) {
-        /* data in the buf may be smaller than header size.*/
-        uint32 header_incr =
-            std::min<uint32>(LOG_EVENT_HEADER_LEN - header_len, length);
-
-        memcpy(header + header_len, buffer, header_incr);
-        header_len += header_incr;
-        buffer += header_incr;
-        length -= header_incr;
-
-        if (header_len == LOG_EVENT_HEADER_LEN) {
-          update_header();
-          if (m_binlog_file->write(header, header_len)) return true;
-
-          event_len -= header_len;
-          header_len = 0;
-        }
-      } else {
-        my_off_t write_bytes = std::min<uint64>(length, event_len);
-
-        if (m_binlog_file->write(buffer, write_bytes)) return true;
-
-        // update the checksum
-        if (have_checksum)
-          checksum = my_checksum(checksum, buffer, write_bytes);
-
-        event_len -= write_bytes;
-        length -= write_bytes;
-        buffer += write_bytes;
-
-        // The whole event is copied, now add the checksum
-        if (have_checksum && event_len == 0) {
-          uchar checksum_buf[BINLOG_CHECKSUM_LEN];
-
-          int4store(checksum_buf, checksum);
-          if (m_binlog_file->write(checksum_buf, BINLOG_CHECKSUM_LEN))
-            return true;
-          checksum = initial_checksum;
-        }
-      }
-    }
-    return false;
-  }
-  /**
-    Returns true if per event checksum is enabled.
-  */
-  bool is_checksum_enabled() { return have_checksum; }
-};
+  return false;
+}
 
 /*
   this function is mostly a placeholder.
@@ -1325,20 +1223,60 @@ bool MYSQL_BIN_LOG::assign_automatic_gtids_to_flush_group(THD *first_seen) {
   return error;
 }
 
-/**
-  Write the Gtid_log_event to the binary log (prior to writing the
-  statement or transaction cache).
+bool binlog_parallel_flush_prepare(THD *group, my_off_t *length,
+                                   bool *force_rotate) {
+  *length = 0;
+  *force_rotate = false;
 
-  @param thd Thread that is committing.
-  @param cache_data The cache that is flushing.
-  @param writer The event will be written to this Binlog_event_writer object.
-  @param parallelization_barrier The transaction is a parallelization_barrier
-  and the dependency tracker should mark subsequent transactions to depend on
-  it.
+  DBUG_EXECUTE_IF("binlog_parallel_flush_prepare_error", {
+    group->commit_error = THD::CE_FLUSH_ERROR;
+    return true;
+  });
 
-  @retval false Success.
-  @retval true Error.
-*/
+  for (THD *thd = group; thd != nullptr; thd = thd->next_to_commit) {
+    binlog_cache_mngr *mngr = thd_get_cache_mngr(thd);
+
+    if (mngr != nullptr && mngr->has_incident()) {
+      if (mngr->handle_deferred_cache_write_incident(thd)) {
+        thd->commit_error = THD::CE_FLUSH_ERROR;
+        return true;
+      }
+      assert(!mngr->has_incident());
+    }
+
+    *force_rotate |= thd->rpl_thd_ctx.binlog_group_commit_ctx().force_rotate();
+  }
+
+  (void)mysql_bin_log.assign_automatic_gtids_to_flush_group(group);
+
+  // A conservative bound is enough to decide whether the group fits. The
+  // actual length is recorded after the caches are copied under LOCK_log.
+  const uint checksum_len =
+      binlog_checksum_options != mysql::binlog::event::BINLOG_CHECKSUM_ALG_OFF
+          ? BINLOG_CHECKSUM_LEN
+          : 0;
+  const my_off_t max_gtid =
+      mysql::binlog::event::Gtid_event::get_max_event_length() + checksum_len;
+
+  for (THD *thd = group; thd != nullptr; thd = thd->next_to_commit) {
+    if (unlikely(thd->commit_error != THD::CE_NONE)) continue;
+
+    const binlog_cache_mngr *mngr = thd_get_cache_mngr(thd);
+    assert(mngr->stmt_cache.is_finalized() || mngr->trx_cache.is_finalized());
+
+    if (mngr->stmt_cache.is_finalized()) {
+      *length += mngr->stmt_cache.get_byte_position() + max_gtid +
+                 mngr->stmt_cache.get_event_counter() * checksum_len;
+    }
+    if (mngr->trx_cache.is_finalized()) {
+      *length += mngr->trx_cache.get_byte_position() + max_gtid +
+                 mngr->trx_cache.get_event_counter() * checksum_len;
+    }
+  }
+
+  return *length == 0;
+}
+
 bool MYSQL_BIN_LOG::write_transaction(THD *thd, binlog_cache_data *cache_data,
                                       Binlog_event_writer *writer,
                                       bool parallelization_barrier) {
@@ -1352,21 +1290,11 @@ bool MYSQL_BIN_LOG::write_transaction(THD *thd, binlog_cache_data *cache_data,
          thd->owned_gtid.sidno > 0);
 
   int64 sequence_number, last_committed;
-  /* Generate logical timestamps for MTS */
   m_dependency_tracker.get_dependency(thd, parallelization_barrier,
                                       sequence_number, last_committed);
-
-  /*
-    In case both the transaction cache and the statement cache are
-    non-empty, both will be flushed in sequence and logged as
-    different transactions. Then the second transaction must only
-    be executed after the first one has committed. Therefore, we
-    need to set last_committed for the second transaction equal to
-    last_committed for the first transaction. This is done in
-    binlog_cache_data::flush. binlog_cache_data::flush uses the
-    condition trn_ctx->last_committed==SEQ_UNINIT to detect this
-    situation, hence the need to set it here.
-  */
+  // PF's commit path expects the timestamp relative to the current binlog.
+  thd->get_transaction()->sequence_number = sequence_number;
+  // A second cache is logged as a successor of the first, as in BGC.
   thd->get_transaction()->last_committed = SEQ_UNINIT;
 
   /*
@@ -1451,16 +1379,15 @@ bool MYSQL_BIN_LOG::write_transaction(THD *thd, binlog_cache_data *cache_data,
     // Clear the session variable to have cleared states for next transaction.
     thd->variables.original_server_version = UNDEFINED_SERVER_VERSION;
   }
-  Gtid_log_event gtid_event(
-      thd, cache_data->is_trx_cache(), last_committed, sequence_number,
-      cache_data->may_have_sbr_stmts(), original_commit_timestamp,
-      immediate_commit_timestamp, trx_original_server_version,
-      trx_immediate_server_version);
-
-  // Set the transaction length, based on cache info
-  gtid_event.set_trx_length_by_cache_size(cache_data->get_byte_position(),
-                                          writer->is_checksum_enabled(),
-                                          cache_data->get_event_counter());
+  Gtid_log_event event(thd, cache_data->is_trx_cache(), last_committed,
+                       sequence_number, cache_data->may_have_sbr_stmts(),
+                       original_commit_timestamp, immediate_commit_timestamp,
+                       trx_original_server_version,
+                       trx_immediate_server_version);
+  Gtid_log_event *gtid_event = &event;
+  gtid_event->set_trx_length_by_cache_size(cache_data->get_byte_position(),
+                                           writer->is_checksum_enabled(),
+                                           cache_data->get_event_counter());
 
   DBUG_PRINT("debug", ("cache_data->get_byte_position()= %llu",
                        cache_data->get_byte_position()));
@@ -1468,12 +1395,13 @@ bool MYSQL_BIN_LOG::write_transaction(THD *thd, binlog_cache_data *cache_data,
                        static_cast<ulong>(cache_data->get_event_counter())));
   DBUG_PRINT("debug", ("writer->is_checksum_enabled()= %s",
                        YESNO(writer->is_checksum_enabled())));
-  DBUG_PRINT("debug", ("gtid_event.get_event_length()= %lu",
-                       static_cast<ulong>(gtid_event.get_event_length())));
-  DBUG_PRINT("info", ("transaction_length= %llu", gtid_event.get_trx_length()));
+  DBUG_PRINT("debug", ("gtid_event->get_event_length()= %lu",
+                       static_cast<ulong>(gtid_event->get_event_length())));
+  DBUG_PRINT("info",
+             ("transaction_length= %llu", gtid_event->get_trx_length()));
 
   bool ret = DBUG_EVALUATE_IF("simulate_write_trans_without_gtid", false,
-                              gtid_event.write(writer));
+                              gtid_event->write(writer));
   if (ret) goto end;
 
   /*
@@ -1488,7 +1416,7 @@ bool MYSQL_BIN_LOG::write_transaction(THD *thd, binlog_cache_data *cache_data,
         .transaction_compression()
         .update(binlog::monitoring::log_type::BINARY,
                 cache_data->get_compression_type(), thd->owned_gtid,
-                gtid_event.immediate_commit_timestamp,
+                gtid_event->immediate_commit_timestamp,
                 cache_data->get_compressed_size(),
                 cache_data->get_decompressed_size());
   }
@@ -2070,103 +1998,38 @@ int binlog_cache_mngr::handle_deferred_cache_write_incident(THD *thd) {
   assert(!has_incident());
   assert(stmt_cache.is_finalized());
 
+  thd->rpl_thd_ctx.binlog_group_commit_ctx().set_force_rotate();
   return 0;
 }
 
-/**
-  Flush caches to the binary log.
-
-  If the cache is finalized, the cache will be flushed to the binary
-  log file. If the cache is not finalized, nothing will be done.
-
-  If flushing fails for any reason, an error will be reported and the
-  cache will be reset. Flushing can fail in the following circumstances:
-
-  - It was not possible to write the cache to the file. In this case,
-    it does not make sense to keep the cache.
-
-  @see binlog_cache_data::finalize
- */
-int binlog_cache_data::flush(THD *thd, my_off_t *bytes_written, bool *wrote_xid,
+int binlog_cache_data::flush(THD *thd, my_off_t *bytes_written,
+                             Binlog_event_writer *writer,
                              bool parallelization_barrier) {
-  /*
-    Doing a commit or a rollback including non-transactional tables,
-    i.e., ending a transaction where we might write the transaction
-    cache to the binary log.
-
-    We can always end the statement when ending a transaction since
-    transactions are not allowed inside stored functions. If they
-    were, we would have to ensure that we're not ending a statement
-    inside a stored function.
-  */
   DBUG_TRACE;
-  DBUG_PRINT("debug", ("flags.finalized: %s", YESNO(flags.finalized)));
-  int error = 0;
+  bool error = false;
   if (flags.finalized) {
-    my_off_t bytes_in_cache = m_cache.length();
+    const my_off_t bytes_in_cache = m_cache.length();
     Transaction_ctx *trn_ctx = thd->get_transaction();
-
-    DBUG_PRINT("debug", ("bytes_in_cache: %llu", bytes_in_cache));
-
     trn_ctx->sequence_number = mysql_bin_log.m_dependency_tracker.step();
-
-    /*
-      In case of two caches the transaction is split into two groups.
-      The 2nd group is considered to be a successor of the 1st rather
-      than to have a common commit parent with it.
-      Notice that due to a simple method of detection that the current is
-      the 2nd cache being flushed, the very first few transactions may be logged
-      sequentially (a next one is tagged as if a preceding one is its
-      commit parent).
-    */
     if (trn_ctx->last_committed == SEQ_UNINIT)
       trn_ctx->last_committed = trn_ctx->sequence_number - 1;
 
-    /*
-      The GTID is written prior to flushing the statement cache, if
-      the transaction has written to the statement cache; and prior to
-      flushing the transaction cache if the transaction has written to
-      the transaction cache.  If GTIDs are enabled, then transactional
-      and non-transactional updates cannot be mixed, so at most one of
-      the caches can be non-empty, so just one GTID will be
-      generated. If GTIDs are disabled, then no GTID is generated at
-      all; if both the transactional cache and the statement cache are
-      non-empty then we get two Anonymous_gtid_log_events, which is
-      correct.
-    */
-    Binlog_event_writer writer(mysql_bin_log.get_binlog_file());
-
-    /* The GTID ownership process might set the commit_error */
-    error = (thd->commit_error == THD::CE_FLUSH_ERROR ||
-             thd->commit_error == THD::CE_FLUSH_GNO_EXHAUSTED_ERROR);
-
+    error = thd->commit_error != THD::CE_NONE;
     DBUG_EXECUTE_IF("simulate_binlog_flush_error", {
-      if (rand() % 3 == 0) {
-        thd->commit_error = THD::CE_FLUSH_ERROR;
-      }
+      if (rand() % 3 == 0) thd->commit_error = THD::CE_FLUSH_ERROR;
     };);
-
     DBUG_EXECUTE_IF("fault_injection_reinit_io_cache_while_flushing_to_file",
                     { DBUG_SET("+d,fault_injection_reinit_io_cache"); });
-
-    if (!error)
-      if ((error = mysql_bin_log.write_transaction(thd, this, &writer,
-                                                   parallelization_barrier)))
-        thd->commit_error = THD::CE_FLUSH_ERROR;
-
+    if (!error &&
+        mysql_bin_log.write_transaction(thd, this, writer,
+                                        parallelization_barrier)) {
+      thd->commit_error = THD::CE_FLUSH_ERROR;
+      error = true;
+    }
     DBUG_EXECUTE_IF("fault_injection_reinit_io_cache_while_flushing_to_file",
                     { DBUG_SET("-d,fault_injection_reinit_io_cache"); });
-
-    if (flags.with_xid && error == 0) *wrote_xid = true;
-
-    /*
-      Reset have to be after the if above, since it clears the
-      with_xid flag
-    */
-    reset();
-    if (bytes_written) *bytes_written = bytes_in_cache;
+    if (bytes_written != nullptr) *bytes_written = bytes_in_cache;
   }
-  assert(!flags.finalized);
   return error;
 }
 
@@ -2576,7 +2439,7 @@ int MYSQL_BIN_LOG::rollback(THD *thd, bool all) {
   /*
     It should be impossible to have an incident here as all sessions with
     incident will call ordered_commit() and handle the incident during
-    BGC. If that fails, error is handled by handle_binlog_flush_or_sync_error().
+    BGC. If that fails, binlog_error_action determines how it is handled.
    */
   assert(!cache_mngr->has_incident());
 
@@ -3262,8 +3125,17 @@ void MYSQL_BIN_LOG::cleanup() {
   DBUG_TRACE;
   if (inited) {
     inited = false;
-    close(LOG_CLOSE_INDEX | LOG_CLOSE_STOP_EVENT, true /*need_lock_log=true*/,
+    /*
+      The groups parallel flush took are written, and the binary log is
+      closed, under the same LOCK_log: a commit after it finds the binary log
+      closed and does not take parallel flush, whose threads stop then.
+    */
+    mysql_mutex_lock(&LOCK_log);
+    if (!is_relay_log) binlog_parallel_flush.switch_to_sync_mode(nullptr);
+    close(LOG_CLOSE_INDEX | LOG_CLOSE_STOP_EVENT, false /*need_lock_log=false*/,
           true /*need_lock_index=true*/);
+    mysql_mutex_unlock(&LOCK_log);
+    if (!is_relay_log) binlog_parallel_flush.cleanup();
     mysql_mutex_destroy(&LOCK_log);
     m_binlog_index_monitor.cleanup();
     mysql_mutex_destroy(&LOCK_commit);
@@ -3301,10 +3173,12 @@ void MYSQL_BIN_LOG::init_pthread_objects() {
   mysql_cond_init(m_key_prep_xids_cond, &m_prep_xids_cond);
   if (!is_relay_log) {
     Commit_stage_manager::get_instance().init(
-        m_key_LOCK_flush_queue, m_key_LOCK_sync_queue, m_key_LOCK_commit_queue,
+        m_key_LOCK_flush_queue, m_key_LOCK_commit_queue,
         m_key_LOCK_after_commit_queue, m_key_LOCK_done,
         m_key_LOCK_wait_for_group_turn, m_key_COND_done, m_key_COND_flush_queue,
         m_key_COND_wait_for_group_turn);
+
+    binlog_parallel_flush.init_pthread_objects();
   }
 }
 
@@ -3543,6 +3417,8 @@ bool MYSQL_BIN_LOG::open(PSI_file_key log_file_key, const char *log_name,
   if (!is_relay_log) mysql_mutex_lock(&LOCK_sync);
 
   ret = m_binlog_file->open(log_file_key, log_file_name, flags);
+
+  if (!ret && !is_relay_log) ret = binlog_parallel_flush.open_binlog_file();
 
   if (!is_relay_log) mysql_mutex_unlock(&LOCK_sync);
 
@@ -4776,7 +4652,14 @@ int MYSQL_BIN_LOG::get_current_log(Log_info *linfo,
 int MYSQL_BIN_LOG::raw_get_current_log(Log_info *linfo) {
   strmake(linfo->log_file_name, log_file_name,
           sizeof(linfo->log_file_name) - 1);
-  linfo->pos = m_binlog_file->position();
+  /*
+    Parallel flush writes the file without LOCK_log: wait until the groups
+    it took are written, so the position ends the last of them, as after
+    the regular flush stage.
+  */
+  if (is_relay_log ||
+      !binlog_parallel_flush.written_position(current_thd, &linfo->pos))
+    linfo->pos = m_binlog_file->position();
   linfo->encrypted_header_size = m_binlog_file->get_encrypted_header_size();
   return 0;
 }
@@ -4884,7 +4767,19 @@ bool MYSQL_BIN_LOG::reset_logs(THD *thd, bool delete_only) {
     write to the index log file.
   */
   mysql_mutex_lock(&LOCK_log);
+
+  if (!is_relay_log) binlog_parallel_flush.switch_to_sync_mode(thd);
+
   m_binlog_index_monitor.lock();
+
+  if (!is_relay_log && !is_open()) {
+    m_binlog_index_monitor.unlock();
+    mysql_mutex_unlock(&LOCK_log);
+    global_tsid_lock->wrlock();
+    error = gtid_state->clear(thd) != 0;
+    global_tsid_lock->unlock();
+    return error;
+  }
 
   if (is_relay_log)
     tsid_lock = previous_gtid_set_relaylog->get_tsid_map()->get_tsid_lock();
@@ -5327,7 +5222,7 @@ bool MYSQL_BIN_LOG::is_active(const char *log_file_name_arg) const {
   return !compare_log_name(log_file_name, log_file_name_arg);
 }
 
-void MYSQL_BIN_LOG::inc_prep_xids(THD *thd) {
+void MYSQL_BIN_LOG::inc_prep_xids() {
   DBUG_TRACE;
 #ifndef NDEBUG
   int result = ++m_atomic_prep_xids;
@@ -5335,14 +5230,13 @@ void MYSQL_BIN_LOG::inc_prep_xids(THD *thd) {
 #else
   m_atomic_prep_xids++;
 #endif
-  thd->get_transaction()->m_flags.xid_written = true;
 }
 
 void MYSQL_BIN_LOG::dec_prep_xids(THD *thd) {
   DBUG_TRACE;
   int32 result = --m_atomic_prep_xids;
   DBUG_PRINT("debug", ("m_atomic_prep_xids: %d", result));
-  thd->get_transaction()->m_flags.xid_written = false;
+  if (thd != nullptr) thd->get_transaction()->m_flags.xid_written = false;
   if (result == 0) {
     mysql_mutex_lock(&LOCK_xids);
     mysql_cond_signal(&m_prep_xids_cond);
@@ -5354,6 +5248,8 @@ void MYSQL_BIN_LOG::wait_for_prep_xids() {
   DBUG_TRACE;
   mysql_mutex_lock(&LOCK_xids);
   while (get_prep_xids() > 0) {
+    if (current_thd != nullptr)
+      DEBUG_SYNC(current_thd, "waiting_for_prepared_xids");
     mysql_cond_wait(&m_prep_xids_cond, &LOCK_xids);
   }
   mysql_mutex_unlock(&LOCK_xids);
@@ -5431,6 +5327,15 @@ int MYSQL_BIN_LOG::new_file_impl(
       written to the binary log.
    */
   wait_for_prep_xids();
+
+  if (!is_relay_log) {
+    binlog_parallel_flush.switch_to_sync_mode(current_thd);
+    // A failed background write of parallel flush closed the binary log.
+    if (!is_open()) {
+      if (need_lock_log) mysql_mutex_unlock(&LOCK_log);
+      return error;
+    }
+  }
 
   m_binlog_index_monitor.lock();
 
@@ -6360,7 +6265,6 @@ bool MYSQL_BIN_LOG::write_event_to_binlog_and_sync(Log_event *ev) {
     and additionally performs some maintenance tasks, including:
     - report any errors that occurred
     - update gtid_state
-    - update thd.binlog_next_event_pos
 
   @param thd Thread variable
 
@@ -6381,8 +6285,6 @@ bool MYSQL_BIN_LOG::write_cache(THD *thd, binlog_cache_data *cache_data,
   DBUG_TRACE;
 
   Binlog_cache_storage *const cache = cache_data->get_cache();
-
-  mysql_mutex_assert_owner(&LOCK_log);
 
   assert(is_open());
   if (likely(is_open()))  // Should always be true
@@ -6407,7 +6309,6 @@ bool MYSQL_BIN_LOG::write_cache(THD *thd, binlog_cache_data *cache_data,
 
       DBUG_EXECUTE_IF("half_binlogged_transaction", DBUG_SUICIDE(););
     }
-    update_thd_next_event_pos(thd);
   }
 
   return false;
@@ -7020,7 +6921,7 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
         (void)m_tc_log_processing->rollback_in_engines(thd, all);
       }
       gtid_state->update_on_rollback(thd);
-      thd_get_cache_mngr(thd)->reset();
+      thd_get_cache_mngr(thd)->reset(is_open());
       // Reset the thread OK status before changing the outcome.
       if (thd->get_stmt_da()->is_ok())
         thd->get_stmt_da()->reset_diagnostics_area();
@@ -7040,7 +6941,7 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
         (void)m_tc_log_processing->rollback_in_engines(thd, all);
       }
       gtid_state->update_on_rollback(thd);
-      thd_get_cache_mngr(thd)->reset();
+      thd_get_cache_mngr(thd)->reset(is_open());
       if (thd->get_stmt_da()->is_ok())
         thd->get_stmt_da()->reset_diagnostics_area();
       my_error(ER_TRANSACTION_ROLLBACK_DURING_COMMIT, MYF(0));
@@ -7049,7 +6950,7 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
 
     if (DBUG_EVALUATE_IF("simulate_xa_commit_log_inconsistency", true, false) ||
         ordered_commit(thd, all, skip_commit)) {
-      thd_get_cache_mngr(thd)->reset();
+      thd_get_cache_mngr(thd)->reset(is_open());
       if (thd->get_stmt_da()->is_ok())
         thd->get_stmt_da()->reset_diagnostics_area();
       return RESULT_INCONSISTENT;
@@ -7060,6 +6961,15 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
       assert(binlog_cache_is_reset);
       binlog_cache_is_reset = false;
     };);
+
+    DBUG_EXECUTE_IF("print_binlog_next_event_pos", {
+      if (thd->binlog_next_event_pos.file_name != nullptr)
+        LogErr(INFORMATION_LEVEL, ER_LOG_PRINTF_MSG,
+               (std::string("binlog_next_event_pos ") +
+                thd->binlog_next_event_pos.file_name + " " +
+                std::to_string(thd->binlog_next_event_pos.pos))
+                   .c_str());
+    });
 
     /*
       Mark the flag m_is_binlogged to true only after we are done
@@ -7102,26 +7012,9 @@ TC_LOG::enum_result MYSQL_BIN_LOG::commit(THD *thd, bool all) {
    The current "global" transaction_counter is stepped and its new value
    is assigned to the transaction.
  */
-std::pair<int, my_off_t> MYSQL_BIN_LOG::flush_thread_caches(THD *thd) {
-  binlog_cache_mngr *cache_mngr = thd_get_cache_mngr(thd);
-  my_off_t bytes = 0;
-  bool wrote_xid = false;
-  int error = cache_mngr->flush(thd, &bytes, &wrote_xid);
-  if (!error && bytes > 0) {
-    /*
-      Note that set_trans_pos does not copy the file name. See
-      this function documentation for more info.
-    */
-    thd->set_trans_pos(log_file_name, m_binlog_file->position());
-    if (wrote_xid) inc_prep_xids(thd);
-  }
-  DBUG_PRINT("debug", ("bytes: %llu", bytes));
-  return std::make_pair(error, bytes);
-}
-
 void MYSQL_BIN_LOG::reset_thread_caches(THD *thd) {
   binlog_cache_mngr *cache_mngr = thd_get_cache_mngr(thd);
-  return cache_mngr->reset();
+  return cache_mngr->reset(is_open());
 }
 
 void MYSQL_BIN_LOG::init_thd_variables(THD *thd, bool all, bool skip_commit) {
@@ -7176,7 +7069,6 @@ void MYSQL_BIN_LOG::init_thd_variables(THD *thd, bool all, bool skip_commit) {
  */
 
 void MYSQL_BIN_LOG::process_commit_stage_queue(THD *thd, THD *first) {
-  mysql_mutex_assert_owner(&LOCK_commit);
 #ifndef NDEBUG
   thd->get_transaction()->m_flags.ready_preempt =
       true;  // formality by the leader
@@ -7211,6 +7103,7 @@ void MYSQL_BIN_LOG::process_commit_stage_queue(THD *thd, THD *first) {
     */
     assert(head->commit_error != THD::CE_COMMIT_ERROR);
     Thd_backup_and_restore switch_thd(thd, head);
+    CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("before_commit_in_engines");
     bool all = head->get_transaction()->m_flags.real_commit;
     assert(!head->get_transaction()->m_flags.commit_low ||
            head->get_transaction()->m_flags.ready_preempt);
@@ -7271,14 +7164,15 @@ void MYSQL_BIN_LOG::process_after_commit_stage_queue(THD *thd, THD *first) {
 
 #ifndef NDEBUG
 /** Names for the stages. */
-static const char *g_stage_name[] = {"FLUSH", "SYNC", "COMMIT", "AFTER_COMMIT",
+static const char *g_stage_name[] = {"FLUSH", "COMMIT", "AFTER_COMMIT",
                                      "COMMIT_ORDER_FLUSH"};
 #endif
 
 bool MYSQL_BIN_LOG::change_stage(THD *thd [[maybe_unused]],
                                  Commit_stage_manager::StageID stage,
                                  THD *queue, mysql_mutex_t *leave_mutex,
-                                 mysql_mutex_t *enter_mutex) {
+                                 mysql_mutex_t *enter_mutex,
+                                 uint64_t parallel_flush_index) {
   DBUG_TRACE;
   DBUG_PRINT("enter", ("thd: 0x%llx, stage: %s, queue: 0x%llx", (ulonglong)thd,
                        g_stage_name[stage], (ulonglong)queue));
@@ -7290,13 +7184,12 @@ bool MYSQL_BIN_LOG::change_stage(THD *thd [[maybe_unused]],
     queued.
   */
   if (!Commit_stage_manager::get_instance().enroll_for(
-          stage, queue, leave_mutex, enter_mutex)) {
+          stage, queue, leave_mutex, enter_mutex, parallel_flush_index)) {
     // enroll_for() returns false when this THD became a follower and was
     // signaled by the stage leader. Callers interpret this as "my transaction
     // was processed by the leader" and leave ordered_commit() through
     // finish_commit().
     assert(!thd->tx_commit_pending);
-    assert(!thd_get_cache_mngr(thd)->dbug_any_finalized());
     return true;
   }
 
@@ -7370,15 +7263,13 @@ std::pair<bool, bool> MYSQL_BIN_LOG::sync_binlog_file(bool force) {
 int MYSQL_BIN_LOG::finish_commit(THD *thd) {
   DBUG_TRACE;
   DEBUG_SYNC(thd, "reached_finish_commit");
-  /*
-    In some unlikely situations, it can happen that binary
-    log is closed before the thread flushes it's cache.
-    In that case, clear the caches before doing commit.
-  */
-  if (unlikely(!is_open())) {
-    binlog_cache_mngr *cache_mngr = thd_get_cache_mngr(thd);
-    if (cache_mngr) cache_mngr->reset();
-  }
+  thd->variables.original_commit_timestamp = UNDEFINED_COMMIT_TIMESTAMP;
+  thd->variables.immediate_server_version = UNDEFINED_SERVER_VERSION;
+  thd->variables.original_server_version = UNDEFINED_SERVER_VERSION;
+  thd->get_transaction()->last_committed = SEQ_UNINIT;
+
+  binlog_cache_mngr *cache_mngr = thd_get_cache_mngr(thd);
+  if (cache_mngr != nullptr) cache_mngr->reset(is_open());
 
   if (thd->get_transaction()->sequence_number != SEQ_UNINIT) {
     mysql_mutex_lock(&LOCK_replica_trans_dep_tracker);
@@ -7462,75 +7353,8 @@ int MYSQL_BIN_LOG::call_after_sync_hook(THD *queue_head) {
   return 0;
 }
 
-/**
-  Helper function to handle flush or sync stage errors.
-  If binlog_error_action= ABORT_SERVER, server will be aborted
-  after reporting the error to the client.
-  If binlog_error_action= IGNORE_ERROR, binlog will be closed
-  for the reset of the life time of the server. close() call is protected
-  with LOCK_log to avoid any parallel operations on binary log.
-
-  @param thd Thread object that faced flush/sync error
-  @param need_lock_log
-                       > Indicates true if LOCk_log is needed before closing
-                         binlog (happens when we are handling sync error)
-                       > Indicates false if LOCK_log is already acquired
-                         by the thread (happens when we are handling flush
-                         error)
-  @param message Message stating the reason of the failure
-*/
-void MYSQL_BIN_LOG::handle_binlog_flush_or_sync_error(THD *thd,
-                                                      bool need_lock_log,
-                                                      const char *message) {
-  char errmsg[MYSQL_ERRMSG_SIZE] = {0};
-  if (message == nullptr)
-    sprintf(
-        errmsg,
-        "An error occurred during %s stage of the commit. "
-        "'binlog_error_action' is set to '%s'.",
-        thd->commit_error == THD::CE_FLUSH_ERROR ? "flush" : "sync",
-        binlog_error_action == ABORT_SERVER ? "ABORT_SERVER" : "IGNORE_ERROR");
-  else
-    strncpy(errmsg, message, MYSQL_ERRMSG_SIZE - 1);
-  if (binlog_error_action == ABORT_SERVER) {
-    char err_buff[MYSQL_ERRMSG_SIZE + 25];
-    sprintf(err_buff, "%s Server is being stopped.", errmsg);
-    exec_binlog_error_action_abort(err_buff);
-  } else {
-    DEBUG_SYNC(thd, "before_binlog_closed_due_to_error");
-    if (need_lock_log)
-      mysql_mutex_lock(&LOCK_log);
-    else
-      mysql_mutex_assert_owner(&LOCK_log);
-    /*
-      It can happen that other group leader encountered
-      error and already closed the binary log. So print
-      error only if it is in open state. But we should
-      call close() always just in case if the previous
-      close did not close index file.
-    */
-    if (is_open()) {
-      binlog::services::iterator::FileStorage::unregister_service();
-      LogErr(ERROR_LEVEL, ER_TURNING_LOGGING_OFF_FOR_THE_DURATION, errmsg);
-    }
-    close(LOG_CLOSE_INDEX | LOG_CLOSE_STOP_EVENT, false /*need_lock_log=false*/,
-          true /*need_lock_index=true*/);
-    /*
-      If there is a write error (flush/sync stage) and if
-      binlog_error_action=IGNORE_ERROR, clear the error
-      and allow the commit to happen in storage engine.
-    */
-    if (check_write_error(thd)) thd->clear_error();
-
-    if (need_lock_log) mysql_mutex_unlock(&LOCK_log);
-    DEBUG_SYNC(thd, "after_binlog_closed_due_to_error");
-  }
-}
-
 int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
   DBUG_TRACE;
-  my_off_t total_bytes = 0;
-  int flush_error = 0, sync_error = 0;
 
   CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP("before_assign_session_to_bgc_ticket");
   thd->rpl_thd_ctx.binlog_group_commit_ctx().assign_ticket();
@@ -7572,12 +7396,8 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
   }
 
   /*
-    Stage #1: flushing transactions to binary log
-
-    While flushing, we allow new threads to enter and will process
-    them in due time. Once the queue was empty, we cannot reap
-    anything more since it is possible that a thread entered and
-    appointed itself leader for the flush phase.
+    Enroll in the binary log flush queue. The first session becomes the
+    leader and takes LOCK_log; the others wait until it has committed them.
   */
   if (change_stage(thd, Commit_stage_manager::BINLOG_FLUSH_STAGE, thd, nullptr,
                    get_log_lock())) {
@@ -7586,263 +7406,11 @@ int MYSQL_BIN_LOG::ordered_commit(THD *thd, bool all, bool skip_commit) {
     return finish_commit(thd);
   }
 
-  THD *wait_queue = nullptr, *final_queue = nullptr;
-  mysql_mutex_t *leave_mutex_before_commit_stage = nullptr;
-  my_off_t flush_end_pos = 0;
-  bool update_binlog_end_pos_after_sync;
-  if (unlikely(!is_open())) {
-    final_queue =
-        m_tc_log_processing->fetch_and_process_flush_stage_queue(true);
-    leave_mutex_before_commit_stage = get_log_lock();
-    /*
-      binary log is closed, flush stage and sync stage should be
-      ignored. Binlog cache should be cleared, but instead of doing
-      it here, do that work in 'finish_commit' function so that
-      leader and followers thread caches will be cleared.
-    */
-    goto commit_stage;
-  }
-  DEBUG_SYNC(thd, "waiting_in_the_middle_of_flush_stage");
-  flush_error = m_tc_log_processing->process_flush_stage_queue(
-      this, &total_bytes, &wait_queue);
-
-  if (flush_error == 0 && total_bytes > 0)
-    flush_error = flush_cache_to_file(&flush_end_pos);
-  DBUG_EXECUTE_IF("crash_after_flush_binlog", DBUG_SUICIDE(););
-
-  update_binlog_end_pos_after_sync = (get_sync_period() == 1);
-
   /*
-    If the flush finished successfully, we can call the after_flush
-    hook. Being invoked here, we have the guarantee that the hook is
-    executed before the before/after_send_hooks on the dump thread
-    preventing race conditions among these plug-ins.
+    The leader of the flush queue, holding LOCK_log: binlog parallel flush
+    writes, syncs and commits the group.
   */
-  if (flush_error == 0 && total_bytes > 0) {
-    const char *file_name_ptr =
-        get_log_file_name() + dirname_length(get_log_file_name());
-    assert(flush_end_pos != 0);
-    if (RUN_HOOK(binlog_storage, after_flush,
-                 (thd, file_name_ptr, flush_end_pos))) {
-      LogErr(ERROR_LEVEL, ER_BINLOG_FAILED_TO_RUN_AFTER_FLUSH_HOOK);
-      flush_error = ER_ERROR_ON_WRITE;
-    }
-
-    if (!update_binlog_end_pos_after_sync) update_binlog_end_pos();
-
-    DBUG_EXECUTE_IF("crash_commit_after_log", DBUG_SUICIDE(););
-  }
-
-  if (flush_error) {
-    /*
-      Handle flush error (if any) after leader finishes it's flush stage.
-    */
-    handle_binlog_flush_or_sync_error(
-        thd, false /* need_lock_log */,
-        (thd->commit_error == THD::CE_FLUSH_GNO_EXHAUSTED_ERROR)
-            ? ER_THD(thd, ER_GNO_EXHAUSTED)
-            : nullptr);
-  }
-
-  DEBUG_SYNC(thd, "bgc_after_flush_stage_before_sync_stage");
-
-  /*
-    Stage #2: Syncing binary log file to disk
-  */
-  if (change_stage(thd, Commit_stage_manager::SYNC_STAGE, wait_queue,
-                   get_log_lock(), get_sync_lock())) {
-    DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
-                          thd->commit_error));
-    return finish_commit(thd);
-  }
-
-  /*
-    Shall introduce a delay only if it is going to do sync
-    in this ongoing SYNC stage. The "+1" used below in the
-    if condition is to count the ongoing sync stage.
-    When sync_binlog=0 (where we never do sync in BGC group),
-    it is considered as a special case and delay will be executed
-    for every group just like how it is done when sync_binlog= 1.
-  */
-  if ((get_sync_counter() + 1 >= get_sync_period()) && total_bytes > 0 &&
-      !flush_error)
-    Commit_stage_manager::get_instance().wait_count_or_timeout(
-        opt_binlog_group_commit_sync_no_delay_count,
-        opt_binlog_group_commit_sync_delay, Commit_stage_manager::SYNC_STAGE);
-
-  final_queue = Commit_stage_manager::get_instance().fetch_queue_acquire_lock(
-      Commit_stage_manager::SYNC_STAGE);
-
-  if (flush_error == 0 && total_bytes > 0) {
-    DEBUG_SYNC(thd, "before_sync_binlog_file");
-    std::pair<bool, bool> result = sync_binlog_file(false);
-    sync_error = result.first;
-  }
-
-  if (update_binlog_end_pos_after_sync && total_bytes > 0 && flush_error == 0 &&
-      sync_error == 0) {
-    THD *tmp_thd = final_queue;
-    const char *binlog_file = nullptr;
-    my_off_t pos = 0;
-
-    while (tmp_thd != nullptr) {
-      if (tmp_thd->commit_error == THD::CE_NONE) {
-        tmp_thd->get_trans_fixed_pos(&binlog_file, &pos);
-      }
-      tmp_thd = tmp_thd->next_to_commit;
-    }
-
-    if (binlog_file != nullptr && pos > 0) {
-      update_binlog_end_pos(binlog_file, pos);
-    }
-  }
-
-  DEBUG_SYNC(thd, "bgc_after_sync_stage_before_commit_stage");
-
-  leave_mutex_before_commit_stage = get_sync_lock();
-  /*
-    Stage #3: Commit all transactions in order.
-
-    This stage is skipped if we do not need to order the commits and
-    each thread have to execute the handlerton commit instead.
-
-    However, since we are keeping the lock from the previous stage, we
-    need to unlock it if we skip the stage.
-
-    We must also step commit_clock before the ha_commit_low() is called
-    either in ordered fashion (by the leader of this stage) or by the thread
-    themselves.
-
-    We are delaying the handling of sync error until
-    all locks are released but we should not enter into
-    commit stage if binlog_error_action is ABORT_SERVER.
-  */
-commit_stage:
-  /* Clone needs binlog commit order. */
-  if ((opt_binlog_order_commits || Clone_handler::need_commit_order()) &&
-      (sync_error == 0 || binlog_error_action != ABORT_SERVER)) {
-    if (change_stage(thd, Commit_stage_manager::COMMIT_STAGE, final_queue,
-                     leave_mutex_before_commit_stage, get_commit_lock())) {
-      DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
-                            thd->commit_error));
-      return finish_commit(thd);
-    }
-    THD *commit_queue =
-        Commit_stage_manager::get_instance().fetch_queue_acquire_lock(
-            Commit_stage_manager::COMMIT_STAGE);
-    DBUG_EXECUTE_IF("semi_sync_3-way_deadlock",
-                    DEBUG_SYNC(thd, "before_process_commit_stage_queue"););
-
-    if (total_bytes > 0 && flush_error == 0 && sync_error == 0)
-      sync_error = call_after_sync_hook(commit_queue);
-
-    /*
-      process_commit_stage_queue will call update_on_commit or
-      update_on_rollback for the GTID owned by each thd in the queue.
-
-      This will be done this way to guarantee that GTIDs are added to
-      gtid_executed in order, to avoid creating unnecessary temporary
-      gaps and keep gtid_executed as a single interval at all times.
-
-      If we allow each thread to call update_on_commit only when they
-      are at finish_commit, the GTID order cannot be guaranteed and
-      temporary gaps may appear in gtid_executed. When this happen,
-      the server would have to add and remove intervals from the
-      Gtid_set, and adding and removing intervals requires a mutex,
-      which would reduce performance.
-    */
-    process_commit_stage_queue(thd, commit_queue);
-
-    /**
-     * After commit stage
-     */
-    if (change_stage(thd, Commit_stage_manager::AFTER_COMMIT_STAGE,
-                     commit_queue, get_commit_lock(),
-                     get_after_commit_lock())) {
-      DBUG_PRINT("return", ("Thread ID: %u, commit_error: %d", thd->thread_id(),
-                            thd->commit_error));
-      return finish_commit(thd);
-    }
-
-    THD *after_commit_queue =
-        Commit_stage_manager::get_instance().fetch_queue_acquire_lock(
-            Commit_stage_manager::AFTER_COMMIT_STAGE);
-
-    process_after_commit_stage_queue(thd, after_commit_queue);
-
-    final_queue = after_commit_queue;
-    mysql_mutex_unlock(get_after_commit_lock());
-  } else {
-    if (leave_mutex_before_commit_stage)
-      mysql_mutex_unlock(leave_mutex_before_commit_stage);
-    if (flush_error == 0 && sync_error == 0)
-      sync_error = call_after_sync_hook(final_queue);
-  }
-
-  /*
-    Handle sync error after we release all locks in order to avoid deadlocks
-  */
-  if (sync_error)
-    handle_binlog_flush_or_sync_error(thd, true /* need_lock_log */, nullptr);
-
-  /* Extract the rotate settings of all thread before signal done */
-  const auto [check_rotate, force_rotate] =
-      Binlog_group_commit_ctx::aggregate_rotate_settings(final_queue);
-
-  DEBUG_SYNC(thd, "before_signal_done");
-  /* Commit done so signal all waiting threads */
-  Commit_stage_manager::get_instance().signal_done(final_queue);
-  DBUG_EXECUTE_IF("block_leader_after_delete", {
-    const char action[] = "now SIGNAL leader_proceed";
-    assert(!debug_sync_set_action(thd, STRING_WITH_LEN(action)));
-  };);
-
-  /*
-    Finish the commit before executing a rotate, or run the risk of a
-    deadlock. We don't need the return value here since it is in
-    thd->commit_error, which is returned below.
-  */
-  (void)finish_commit(thd);
-  DEBUG_SYNC(thd, "bgc_after_commit_stage_before_rotation");
-  CONDITIONAL_SYNC_POINT_FOR_TIMESTAMP(
-      "bgc_after_commit_stage_before_rotation_timestamp");
-
-  /*
-    If we need to rotate, we do it without commit error.
-    Otherwise the thd->commit_error will be possibly reset.
-   */
-  if (DBUG_EVALUATE_IF("force_rotate", 1, 0) || force_rotate ||
-      (check_rotate && thd->commit_error == THD::CE_NONE)) {
-    /*
-      Normally the rotate is not forced as several consecutive groups may
-      request unnecessary rotations. Without force, rotate() will double check
-      whether max size has been exceed and skip if not, this is an
-      optimization to avoid taking LOCK_log.
-
-      NOTE: Run purge_logs wo/ holding LOCK_log because it does not
-      need the mutex. Otherwise causes various deadlocks.
-    */
-
-    DEBUG_SYNC(thd, "ready_to_do_rotation");
-    bool check_purge = false;
-    mysql_mutex_lock(get_log_lock());
-    /*
-      If rotate fails then depends on binlog_error_action variable
-      appropriate action will be taken inside rotate call.
-    */
-    int error = rotate(force_rotate, &check_purge);
-    mysql_mutex_unlock(get_log_lock());
-
-    if (error)
-      thd->commit_error = THD::CE_COMMIT_ERROR;
-    else if (check_purge)
-      auto_purge();
-  }
-  /*
-    flush or sync errors are handled above (using binlog_error_action).
-    Hence treat only COMMIT_ERRORs as errors.
-  */
-  return thd->commit_error == THD::CE_COMMIT_ERROR;
+  return binlog_parallel_flush.commit(thd);
 }
 
 void MYSQL_BIN_LOG::report_missing_purged_gtids(
@@ -7986,11 +7554,17 @@ void MYSQL_BIN_LOG::update_binlog_end_pos(bool need_lock) {
   if (need_lock) unlock_binlog_end_pos();
 }
 
-void MYSQL_BIN_LOG::update_binlog_end_pos(const char *file, my_off_t pos) {
+void MYSQL_BIN_LOG::update_binlog_end_pos(my_off_t pos) {
   lock_binlog_end_pos();
-  if (is_active(file) && (pos > atomic_binlog_end_pos))
+  /*
+    When sync_binlog changes from 1 to a different value, the flush thread
+    may publish a later position before the sync thread publishes its
+    captured position. Do not move the published position backward.
+  */
+  if (pos > atomic_binlog_end_pos) {
     atomic_binlog_end_pos = pos;
-  signal_update();
+    signal_update();
+  }
   unlock_binlog_end_pos();
 }
 

@@ -1,0 +1,118 @@
+# ==== Purpose ====
+#
+# A group larger than binlog_buffer_size is written by binlog_parallel_flush
+# too: once every earlier group is written, its leader writes it straight
+# into the binary log file under LOCK_log, and the sync thread syncs it.
+#
+# ==== Implementation ====
+#
+# 1. A group larger than the buffer, behind a group held in the buffer: it
+#    waits until that group is written, and follows it in the binary log.
+# 2. With sync_binlog=1 it waits for the sync thread; the regular sync
+#    stage would sync it in the leader instead.
+# 3. IGNORE_ERROR, its write fails: the transaction commits, the binary log
+#    is closed and keeps nothing of the group.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+
+call mtr.add_suppression("An error occurred during flush stage of the commit");
+call mtr.add_suppression("See the preceding binlog write or sync error");
+
+--let $datadir = `SELECT @@datadir`
+--let $error_log = $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let $assert_only_after = CURRENT_TEST: binlog.binlog_parallel_flush_direct_write
+--let $saved_max_allowed_packet = `SELECT @@GLOBAL.max_allowed_packet`
+SET GLOBAL max_allowed_packet = 67108864;
+SET GLOBAL binlog_order_commits = OFF;
+SET GLOBAL sync_binlog = 1;
+CREATE TABLE t1 (id INT PRIMARY KEY, b LONGBLOB) ENGINE = InnoDB;
+RESET BINARY LOGS AND GTIDS;
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $large = 2 * @@GLOBAL.binlog_buffer_size
+
+--echo #
+--echo # 1. A large group behind a group held in the buffer.
+--echo #
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_flush';
+--connect (con1, localhost, root,,)
+--send INSERT INTO t1 VALUES (1, 'a')
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+
+--connect (con2, localhost, root,,)
+--send_eval INSERT INTO t1 VALUES (2, REPEAT('x', $large))
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog write queue empty'
+--source include/wait_condition.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_flush';
+--connection con1
+--reap
+--connection con2
+--reap
+--connection default
+--echo # The large group follows the one written before it.
+--exec $MYSQL_BINLOG --force-if-open -v $datadir/$binlog_file | grep -A2 "### INSERT INTO" | grep -o "@1=[0-9]*"
+
+--echo #
+--echo # 2. With sync_binlog=1 the large group waits for the sync thread.
+--echo #
+--let $position_before_direct = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connection con2
+--send_eval INSERT INTO t1 VALUES (3, REPEAT('x', $large))
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE = 'Waiting for binlog events to be synced'
+--source include/wait_condition.inc
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+--connection con2
+--reap
+--connection default
+--let $position_after_direct = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--let $assert_text = The synced direct write advances the published binlog position
+--let $assert_cond = $position_after_direct > $position_before_direct
+--source include/assert.inc
+--exec $MYSQL_BINLOG --force-if-open $datadir/$binlog_file > /dev/null
+
+--echo #
+--echo # A direct-write group with sync_binlog=0 does not wait for sync.
+--echo #
+SET GLOBAL sync_binlog = 0;
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_sync';
+--connection con2
+--eval INSERT INTO t1 VALUES (5, REPEAT('x', $large))
+--connection default
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_sync';
+SET GLOBAL sync_binlog = 1;
+DELETE FROM t1 WHERE id = 5;
+
+--echo #
+--echo # 3. IGNORE_ERROR: the write of a large group fails.
+--echo #
+SET GLOBAL binlog_error_action = IGNORE_ERROR;
+--connection con2
+SET SESSION debug = '+d,simulate_do_write_cache_failure';
+--eval INSERT INTO t1 VALUES (4, REPEAT('x', $large))
+SET SESSION debug = '-d,simulate_do_write_cache_failure';
+--connection default
+SELECT id, LENGTH(b) FROM t1 ORDER BY id;
+--let $assert_text = The binary log is closed
+--let $assert_cond = "[SHOW BINARY LOG STATUS, File, 1]" = "No such row"
+--source include/assert.inc
+--let $assert_file = $error_log
+--let $assert_select = An error occurred during flush stage of the commit
+--let $assert_count = 1
+--let $assert_text = The failed write closed the binary log
+--source include/assert_grep.inc
+
+--disconnect con1
+--disconnect con2
+--source include/restart_mysqld.inc
+--echo # Nothing of the failed group is in the binary log.
+--exec $MYSQL_BINLOG -v $datadir/$binlog_file | grep -A2 "### INSERT INTO" | grep -o "@1=[0-9]*"
+
+DROP TABLE t1;
+--replace_result $saved_max_allowed_packet SAVED
+--eval SET GLOBAL max_allowed_packet = $saved_max_allowed_packet

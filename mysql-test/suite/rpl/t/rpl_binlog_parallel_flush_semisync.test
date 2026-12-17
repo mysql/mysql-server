@@ -1,0 +1,86 @@
+# ==== Purpose ====
+#
+# With binlog parallel flush every transaction of a group knows its own
+# binary log position, as with the regular flush stage. With
+# rpl_semi_sync_source_wait_point=AFTER_COMMIT each session then waits for
+# the acknowledgement of its own transaction, so every one is counted as a
+# semisynchronous transaction, not only the group leader.
+#
+# ==== Implementation ====
+#
+# 1. Install semisync with wait point AFTER_COMMIT on the source.
+# 2. Hold the leader after it took LOCK_log and before it takes the flush
+#    queue, so the sessions committing meanwhile join its group.
+# 3. Release the leader and verify Rpl_semi_sync_source_yes_tx grew by the
+#    number of sessions.
+
+--source include/have_debug_sync.inc
+--source include/have_binlog_format_row.inc
+--source include/rpl/init_source_replica.inc
+
+--echo #
+--echo # 1. Install semisync with wait point AFTER_COMMIT.
+--echo #
+--source include/rpl/install_semisync.inc
+--source include/rpl/connection_source.inc
+--let $saved_wait_point = `SELECT @@GLOBAL.rpl_semi_sync_source_wait_point`
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+SET GLOBAL rpl_semi_sync_source_wait_point = AFTER_COMMIT;
+SET GLOBAL binlog_order_commits = OFF;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+--source include/rpl/sync_to_replica.inc
+
+--echo #
+--echo # 2. Commit one group of several sessions.
+--echo #
+--source include/rpl/connection_source.inc
+--source include/rpl/save_semisync_yesno_tx.inc
+
+--connect (con1, 127.0.0.1, root,, test, $MASTER_MYPORT)
+SET DEBUG_SYNC = 'waiting_in_the_middle_of_flush_stage SIGNAL leader_in WAIT_FOR go';
+--send INSERT INTO t1 VALUES (1)
+--source include/rpl/connection_source.inc
+SET DEBUG_SYNC = 'now WAIT_FOR leader_in';
+
+--let $sessions = 3
+--let $s = 2
+while ($s <= $sessions)
+{
+  --connect (con$s, 127.0.0.1, root,, test, $MASTER_MYPORT)
+  --send_eval INSERT INTO t1 VALUES ($s)
+  --inc $s
+}
+--source include/rpl/connection_source.inc
+# The leader at its sync point and the followers in its queue.
+--let $wait_condition = SELECT COUNT(*) = $sessions FROM performance_schema.threads WHERE PROCESSLIST_INFO LIKE 'INSERT INTO t1 VALUES (%' AND PROCESSLIST_STATE = 'waiting for handler commit'
+--source include/wait_condition.inc
+SET DEBUG_SYNC = 'now SIGNAL go';
+
+--let $s = 1
+while ($s <= $sessions)
+{
+  --connection con$s
+  --reap
+  --disconnect con$s
+  --inc $s
+}
+
+--echo #
+--echo # 3. Every session waited for the acknowledgement of its own transaction.
+--echo #
+--source include/rpl/connection_source.inc
+--let $semi_sync_yes_tx_increment = $sessions
+--source include/rpl/assert_semisync_yesno_tx_increment.inc
+SELECT * FROM t1 ORDER BY id;
+--source include/rpl/sync_to_replica.inc
+SELECT * FROM t1 ORDER BY id;
+
+# Cleanup
+--source include/rpl/connection_source.inc
+DROP TABLE t1;
+SET DEBUG_SYNC = 'RESET';
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits
+--eval SET GLOBAL rpl_semi_sync_source_wait_point = $saved_wait_point
+--source include/rpl/sync_to_replica.inc
+--source include/rpl/uninstall_semisync.inc
+--source include/rpl/deinit.inc

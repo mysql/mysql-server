@@ -72,7 +72,7 @@ CREATE TABLE t1 (i INT);
 #          i = 2) After taking the lock, before entering into flush stage.
 #                (bgc_before_flush_stage)
 #          i = 3) After flush stage but before sync stage.
-#                (bgc_after_flush_stage_before_sync_stage)
+#                (bgc_between_flush_and_sync)
 #          i = 4) After sync stage but before commit stage
 #                (bgc_after_sync_stage_before_commit_stage)
 #          i = 5) After commit stage is done
@@ -110,7 +110,7 @@ while ($j <= 3)
     }
     if ($i == 3)
     {
-      SET debug_sync="bgc_after_flush_stage_before_sync_stage SIGNAL reached WAIT_FOR insert_continue";
+      SET debug_sync="bgc_between_flush_and_sync SIGNAL reached WAIT_FOR insert_continue";
     }
     if ($i == 4)
     {

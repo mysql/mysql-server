@@ -1,0 +1,78 @@
+# ==== Purpose ====
+#
+# A session records the binary log position after its transaction
+# (binlog_next_event_pos), which the NDB binlog injector stores in
+# ndb_binlog_index. With binlog_parallel_flush the transaction is copied
+# into the buffer while the flush thread writes the file, so the file
+# position is not the end of the transaction. The position recorded must be
+# the end of the transaction all the same.
+#
+# ==== Implementation ====
+#
+# 1. Hold the flush thread.
+# 2. con1 commits a transaction: its group is copied and published, not
+#    written, so the file ends before it.
+# 3. con2 commits a transaction with the flush thread still held, and
+#    prints the position it recorded.
+# 4. Release the flush thread. The position con2 recorded is the end of the
+#    binary log.
+
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+
+--let $error_log = $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let $assert_only_after = CURRENT_TEST: binlog.binlog_parallel_flush_next_event_pos
+--let $saved_binlog_order_commits = `SELECT @@GLOBAL.binlog_order_commits`
+SET GLOBAL binlog_order_commits = OFF;
+RESET BINARY LOGS AND GTIDS;
+CREATE TABLE t1 (id INT PRIMARY KEY) ENGINE = InnoDB;
+INSERT INTO t1 VALUES (1);
+
+--echo #
+--echo # 1. Hold the flush thread.
+--echo #
+SET GLOBAL debug = '+d,binlog_parallel_flush_hold_flush';
+
+--echo #
+--echo # 2. con1's group is published, not written.
+--echo #
+--connect (con1, localhost, root,,)
+--send INSERT INTO t1 VALUES (2)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 1 FROM performance_schema.threads WHERE PROCESSLIST_STATE IN ('Waiting for binlog events to be written into binlog file', 'Waiting for binlog events to be synced')
+--source include/wait_condition.inc
+
+--echo #
+--echo # 3. con2 commits with the flush thread still held.
+--echo #
+--connect (con2, localhost, root,,)
+SET SESSION debug = '+d,print_binlog_next_event_pos';
+--send INSERT INTO t1 VALUES (3)
+--connection default
+--let $wait_condition = SELECT COUNT(*) = 2 FROM performance_schema.threads WHERE PROCESSLIST_STATE IN ('Waiting for binlog events to be written into binlog file', 'Waiting for binlog events to be synced')
+--source include/wait_condition.inc
+
+--echo #
+--echo # 4. Release the flush thread.
+--echo #
+SET GLOBAL debug = '-d,binlog_parallel_flush_hold_flush';
+--connection con1
+--reap
+--disconnect con1
+--connection con2
+--reap
+SET SESSION debug = '-d,print_binlog_next_event_pos';
+--disconnect con2
+--connection default
+
+--let $binlog_file = query_get_value(SHOW BINARY LOG STATUS, File, 1)
+--let $binlog_position = query_get_value(SHOW BINARY LOG STATUS, Position, 1)
+--let $assert_file = $error_log
+--let $assert_select = binlog_next_event_pos .*$binlog_file $binlog_position\$
+--let $assert_count = 1
+--let $assert_text = con2 recorded the end of its transaction, the end of the binary log
+--source include/assert_grep.inc
+
+DROP TABLE t1;
+--replace_result $saved_binlog_order_commits SAVED
+--eval SET GLOBAL binlog_order_commits = $saved_binlog_order_commits

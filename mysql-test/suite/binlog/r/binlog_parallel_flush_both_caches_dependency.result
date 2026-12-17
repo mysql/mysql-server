@@ -1,0 +1,13 @@
+CREATE TABLE t1 (a INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (a INT PRIMARY KEY) ENGINE = MyISAM;
+INSERT INTO t1 VALUES (1);
+INSERT INTO t2 VALUES (1);
+RESET BINARY LOGS AND GTIDS;
+UPDATE t1, t2 SET t1.a = 2, t2.a = 2;
+Warnings:
+Warning	6414	Combining the storage engines MyISAM and InnoDB is deprecated, but the statement or transaction updates both the MyISAM table test.t2 and the InnoDB table test.t1.
+UPDATE t1 SET a = 3 WHERE a = 2;
+last_committed=0	sequence_number=1
+last_committed=1	sequence_number=2
+last_committed=2	sequence_number=3
+DROP TABLE t1, t2;

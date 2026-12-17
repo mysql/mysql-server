@@ -1,0 +1,138 @@
+# ==== Purpose ====
+#
+# With binlog parallel flush, appliers that commit in order without
+# writing the binary log (replica_preserve_commit_order=ON,
+# log_replica_updates=OFF) are not taken by a parallel flush leader: they
+# flush their redo log and add their GTIDs in their own commit order flush
+# stage, entered with LOCK_commit. A local transaction commits on the
+# parallel flush path while a commit order leader holds that stage.
+#
+# ==== Implementation ====
+#
+# 1. Replica: --log-bin --skip-log-replica-updates, 4 workers,
+#    replica_preserve_commit_order=ON, binlog_order_commits=OFF.
+# 2. Source: create t1, t2; sync.
+# 3. Source: T1 (timestamp 100). Its applier leads the commit order flush
+#    stage and stops at after_commit_order_thread_becomes_leader.
+# 4. Replica client: T2 commits; it passes waiting_in_the_middle_of_flush_stage,
+#    which proves it is on the parallel flush path.
+# 5. Release T1: it flushes the redo log itself
+#    (commit_order_leader_before_ha_flush_logs) and adds its GTID.
+# 6. Verify the rows and the GTID state.
+# 7. Cleanup.
+
+--source include/have_debug.inc
+--source include/have_debug_sync.inc
+
+--let $rpl_skip_start_slave = 1
+--source include/rpl/init_source_replica.inc
+
+--echo
+--echo # 1. Replica with binary log on, log_replica_updates off, 4 workers,
+--echo #    replica_preserve_commit_order=ON.
+--echo
+
+--source include/rpl/connection_replica.inc
+
+SET @save_replica_parallel_workers= @@global.replica_parallel_workers;
+SET @save_replica_preserve_commit_order= @@global.replica_preserve_commit_order;
+SET @saved_binlog_order_commits = @@GLOBAL.binlog_order_commits;
+
+SET GLOBAL replica_parallel_workers= 4;
+SET GLOBAL replica_preserve_commit_order= ON;
+# Parallel flush commits only without binlog_order_commits.
+SET GLOBAL binlog_order_commits = OFF;
+--source include/rpl/start_replica.inc
+
+--echo
+--echo # 2. Source: create the tables and sync.
+--echo
+
+--source include/rpl/connection_source.inc
+CREATE TABLE t1 (c1 INT PRIMARY KEY) ENGINE = InnoDB;
+CREATE TABLE t2 (c1 INT PRIMARY KEY) ENGINE = InnoDB;
+--source include/rpl/sync_to_replica.inc
+
+--echo
+--echo # 3. Source: T1. Its applier leads the commit order flush stage and
+--echo #    stops there.
+
+--let $debug_point=syncpoint_after_commit_order_thread_becomes_leader_100
+--source include/add_debug_point.inc
+--let $debug_point=syncpoint_commit_order_leader_before_ha_flush_logs_100
+--source include/add_debug_point.inc
+
+--source include/rpl/connection_source.inc
+SET TIMESTAMP = 100; BEGIN; INSERT INTO t1 VALUES (1); COMMIT;
+--let $source_uuid= `SELECT @@global.server_uuid`
+
+--source include/rpl/connection_replica.inc
+SET DEBUG_SYNC= "now WAIT_FOR reached_after_commit_order_thread_becomes_leader_100";
+
+--echo # 4. Replica client: T2 commits on the parallel flush path meanwhile.
+
+--connect(slave22,127.0.0.1,root,,,$SLAVE_MYPORT,)
+--let $rpl_connection_name= slave22
+--source include/connection.inc
+SET DEBUG_SYNC= "waiting_in_the_middle_of_flush_stage SIGNAL t2_on_parallel_flush";
+SET TIMESTAMP = 101; BEGIN; INSERT INTO t2 VALUES (2); COMMIT;
+--disconnect slave22
+
+--source include/rpl/connection_replica.inc
+SET DEBUG_SYNC= "now WAIT_FOR t2_on_parallel_flush";
+# T1 committed in the engine before it entered the stage; its GTID is added
+# by the stage.
+--let $assert_text= T1's GTID is not added while its commit order stage is held
+--let $assert_cond= NOT GTID_SUBSET("$source_uuid:3", @@global.gtid_executed)
+--source include/assert.inc
+
+--echo # 5. Release T1: it flushes the redo log itself and adds its GTID.
+
+SET DEBUG_SYNC= "now SIGNAL continue_after_commit_order_thread_becomes_leader_100";
+SET DEBUG_SYNC= "now WAIT_FOR reached_commit_order_leader_before_ha_flush_logs_100";
+SET DEBUG_SYNC= "now SIGNAL continue_commit_order_leader_before_ha_flush_logs_100";
+
+--echo # 6. Verify the rows and the GTID state.
+--echo
+
+--source include/rpl/connection_replica.inc
+--let $wait_condition= SELECT COUNT(*) = 1 FROM t1
+--source include/wait_condition.inc
+--let $wait_condition= SELECT COUNT(*) = 1 FROM t2
+--source include/wait_condition.inc
+
+--let $replica_uuid= `SELECT @@global.server_uuid`
+--let $assert_text= The source's GTIDs are in the replica's gtid_executed
+--let $assert_cond= GTID_SUBSET("$source_uuid:1-3", @@global.gtid_executed)
+--source include/assert.inc
+--let $assert_text= The replica's own GTID is in gtid_executed
+--let $assert_cond= GTID_SUBSET("$replica_uuid:1", @@global.gtid_executed)
+--source include/assert.inc
+
+--echo
+--echo # 7. Cleanup.
+--echo
+
+--let $debug_point=syncpoint_after_commit_order_thread_becomes_leader_100
+--source include/remove_debug_point.inc
+--let $debug_point=syncpoint_commit_order_leader_before_ha_flush_logs_100
+--source include/remove_debug_point.inc
+SET DEBUG_SYNC= "RESET";
+
+--source include/rpl/connection_source.inc
+DROP TABLE t1;
+DROP TABLE t2;
+--source include/rpl/sync_to_replica.inc
+
+# The replica wrote its own transaction, so the GTID sets differ.
+--source include/rpl/connection_replica.inc
+--source include/rpl/stop_replica.inc
+--disable_warnings
+SET GLOBAL replica_parallel_workers = @save_replica_parallel_workers;
+--enable_warnings
+SET GLOBAL replica_preserve_commit_order = @save_replica_preserve_commit_order;
+SET GLOBAL binlog_order_commits = @saved_binlog_order_commits;
+
+--let $rpl_only_running_threads = 1
+--let $rpl_skip_sync = 1
+--source include/rpl/deinit.inc
