@@ -1,0 +1,76 @@
+# ==== Purpose ====
+#
+# Check that refilling a forced AUTO_INCREMENT interval accounts for a
+# duplicate-key update according to the source's InnoDB allocation rules.
+#
+# ==== Implementation ====
+#
+# Test steps:
+#
+# 0. Use statement logging and one replica worker. Run with both servers
+#    in traditional lock mode (0), then in consecutive lock mode (1).
+# 1. Update a duplicate to a high ID, move past the initial reservation
+#    and check the next generated ID for the selected lock mode.
+# 2. Check reuse within the reservation and refill with a non-default
+#    increment after another transaction commits first.
+# 3. Check the partitioned table's counter in both lock modes.
+# 4. Compare the source and replica after each scenario.
+
+--source include/have_binlog_format_statement.inc
+--source include/rpl/init_source_replica.inc
+
+# A duplicate-key update advances InnoDB's counter to 1001. Traditional
+# locking reads it on refill. Consecutive locking continues from 101.
+CREATE TABLE t1 (id INT AUTO_INCREMENT, tag VARCHAR(8) PRIMARY KEY, KEY(id)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (-1, 'dup');
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (100, 'b'), (NULL, 'c')
+  ON DUPLICATE KEY UPDATE id=1000;
+--source include/rpl/sync_to_replica.inc
+--let $assert_text= On refill, mode 0 must use 1001 and mode 1 must use 101
+--let $assert_cond= id = IF(@@innodb_autoinc_lock_mode = 0, 1001, 101) FROM t1 WHERE tag="c"
+--source include/assert.inc
+--let $diff_tables= server_1:t1, server_2:t1
+--source include/diff_tables.inc
+
+# The next row still in the first reservation reuses its generated ID. A
+# later reservation must honor this statement's update and session increment
+# even if a transaction with a much larger ID is replayed first.
+--source include/rpl/connection_source.inc
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (-1, 'dup');
+SET SESSION auto_increment_increment=3, auto_increment_offset=2;
+START TRANSACTION;
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (NULL, 'reuse'), (100, 'b'), (NULL, 'c')
+  ON DUPLICATE KEY UPDATE id=1001;
+--source include/rpl/connection_source1.inc
+INSERT INTO t1 VALUES (2000, 'z');
+--source include/rpl/connection_source.inc
+COMMIT;
+--source include/rpl/sync_to_replica.inc
+--let $assert_text= The ID of the duplicate row must be available for reuse
+--let $assert_cond= id = 5 FROM t1 WHERE tag="reuse"
+--source include/assert.inc
+--let $assert_text= On refill, mode 0 must use 1004 and mode 1 must use 101
+--let $assert_cond= id = IF(@@innodb_autoinc_lock_mode = 0, 1004, 101) FROM t1 WHERE tag="c"
+--source include/assert.inc
+--let $diff_tables= server_1:t1, server_2:t1
+--source include/diff_tables.inc
+
+--source include/rpl/connection_source.inc
+# Partitioned InnoDB tables use their own counter in both lock modes.
+ALTER TABLE t1 PARTITION BY KEY(tag) PARTITIONS 2;
+TRUNCATE TABLE t1;
+INSERT INTO t1 VALUES (-1, 'dup');
+INSERT INTO t1 VALUES (NULL, 'a'), (NULL, 'dup'), (100, 'b'), (NULL, 'c')
+  ON DUPLICATE KEY UPDATE id=1001;
+--source include/rpl/sync_to_replica.inc
+--let $assert_text= The partitioned table must generate 1004 in both lock modes
+--let $assert_cond= id = 1004 FROM t1 WHERE tag="c"
+--source include/assert.inc
+--let $diff_tables= server_1:t1, server_2:t1
+--source include/diff_tables.inc
+
+--source include/rpl/connection_source.inc
+SET SESSION auto_increment_increment=1, auto_increment_offset=1;
+DROP TABLE t1;
+--source include/rpl/deinit.inc

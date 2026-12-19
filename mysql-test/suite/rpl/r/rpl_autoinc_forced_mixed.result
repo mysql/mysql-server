@@ -1,0 +1,91 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+SET SESSION sql_log_bin=0;
+CALL mtr.add_suppression('Unsafe statement written to the binary log using statement format');
+SET SESSION sql_log_bin=1;
+[connection slave]
+SET SESSION sql_log_bin=0;
+CALL mtr.add_suppression('Unsafe statement written to the binary log using statement format');
+SET SESSION sql_log_bin=1;
+[connection master]
+CREATE TABLE t1 (id INT AUTO_INCREMENT PRIMARY KEY, tag VARCHAR(8)) ENGINE=InnoDB;
+include/rpl/sync_to_replica.inc
+[connection master]
+START TRANSACTION;
+INSERT INTO t1 VALUES (NULL, 'a1'), (100, 'explicit'), (NULL, 'a2');
+[connection master1]
+INSERT INTO t1(tag) VALUES ('b');
+[connection master]
+COMMIT;
+include/rpl/sync_to_replica.inc
+include/assert.inc [The mixed insert must generate 101 even when 102 is replayed first]
+include/diff_tables.inc [server_1:t1, server_2:t1]
+[connection master]
+CREATE TABLE t2 (id INT AUTO_INCREMENT PRIMARY KEY, tag VARCHAR(8)) ENGINE=InnoDB;
+include/rpl/sync_to_replica.inc
+[connection master]
+SET SESSION auto_increment_increment=3, auto_increment_offset=2;
+START TRANSACTION;
+INSERT INTO t2 VALUES
+(NULL, 'a1'), (100, 'e1'), (NULL, 'a2'), (200, 'e2'), (NULL, 'a3');
+[connection master1]
+INSERT INTO t2(tag) VALUES ('b');
+[connection master]
+COMMIT;
+include/rpl/sync_to_replica.inc
+include/assert.inc [Both jumps must respect increment 3 and offset 2]
+include/diff_tables.inc [server_1:t2, server_2:t2]
+[connection master]
+SET SESSION auto_increment_increment=1, auto_increment_offset=1;
+CREATE TABLE t3 (
+id INT AUTO_INCREMENT PRIMARY KEY,
+tag VARCHAR(8) UNIQUE
+) ENGINE=InnoDB;
+INSERT INTO t3 VALUES (-1, 'dup'), (1000, 'b');
+include/rpl/sync_to_replica.inc
+[connection master]
+SET INSERT_ID=1;
+INSERT INTO t3 VALUES (NULL, 'a1'), (100, 'explicit'), (NULL, 'dup')
+ON DUPLICATE KEY UPDATE id=102;
+include/rpl/sync_to_replica.inc
+include/assert.inc [The update may use the excluded upper bound of the new reservation]
+include/diff_tables.inc [server_1:t3, server_2:t3]
+[connection master]
+CREATE TABLE t4 (
+id INT AUTO_INCREMENT PRIMARY KEY,
+tag VARCHAR(8) UNIQUE
+) ENGINE=InnoDB;
+INSERT INTO t4 VALUES (-1, 'dup'), (1000, 'b');
+include/rpl/sync_to_replica.inc
+[connection master]
+SET INSERT_ID=1;
+INSERT INTO t4 VALUES (NULL, 'a1'), (100, 'explicit'), (NULL, 'dup')
+ON DUPLICATE KEY UPDATE id=2;
+include/rpl/sync_to_replica.inc
+include/assert.inc [The update may reuse a value from the old reservation]
+include/diff_tables.inc [server_1:t4, server_2:t4]
+[connection master]
+CREATE TABLE t5 (
+id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+tag VARCHAR(8)
+) ENGINE=InnoDB AUTO_INCREMENT=18446744073709551595;
+include/rpl/sync_to_replica.inc
+[connection master]
+SET SESSION auto_increment_increment=3, auto_increment_offset=1;
+START TRANSACTION;
+INSERT INTO t5 VALUES
+(NULL, 'a1'), (18446744073709551610, 'explicit'), (NULL, 'a2');
+[connection master1]
+INSERT INTO t5 VALUES (18446744073709551614, 'b');
+[connection master]
+COMMIT;
+include/rpl/sync_to_replica.inc
+include/assert.inc [The last generated ID must fit when the new upper bound overflows]
+include/diff_tables.inc [server_1:t5, server_2:t5]
+[connection master]
+SET SESSION auto_increment_increment=1, auto_increment_offset=1;
+DROP TABLE t1, t2, t3, t4, t5;
+include/rpl/deinit.inc
