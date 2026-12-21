@@ -30,6 +30,7 @@
 
 #include "map_helpers.h"
 #include "my_dbug.h"
+#include "my_getopt.h"
 #include "my_list.h"
 #include "mysql/psi/mysql_mutex.h"
 #include "mysql/status_var.h"
@@ -421,6 +422,12 @@ bool sys_var_pluginvar::global_update(THD *thd, set_var *var) {
   return rc;
 }
 
+/*
+  The limits of a PLUGIN_VAR_DOUBLE are doubles. They are returned as
+  getopt_double2ulonglong() bit patterns, like the limits of Sys_var_double
+  and of a my_option, see OPTION_SET_LIMITS_DOUBLE() in sql_plugin_var.h.
+  Converting to longlong instead would truncate the value: 0.5 becomes 0.
+*/
 longlong sys_var_pluginvar::get_min_value() {
   switch (plugin_var->flags & (PLUGIN_VAR_TYPEMASK | PLUGIN_VAR_THDLOCAL)) {
     case PLUGIN_VAR_INT:
@@ -430,7 +437,8 @@ longlong sys_var_pluginvar::get_min_value() {
     case PLUGIN_VAR_LONGLONG:
       return ((sysvar_ulonglong_t *)plugin_var)->min_val;
     case PLUGIN_VAR_DOUBLE:
-      return ((sysvar_double_t *)plugin_var)->min_val;
+      return (longlong)getopt_double2ulonglong(
+          ((sysvar_double_t *)plugin_var)->min_val);
     case PLUGIN_VAR_INT | PLUGIN_VAR_THDLOCAL:
       return ((thdvar_uint_t *)plugin_var)->min_val;
     case PLUGIN_VAR_LONG | PLUGIN_VAR_THDLOCAL:
@@ -438,7 +446,8 @@ longlong sys_var_pluginvar::get_min_value() {
     case PLUGIN_VAR_LONGLONG | PLUGIN_VAR_THDLOCAL:
       return ((thdvar_ulonglong_t *)plugin_var)->min_val;
     case PLUGIN_VAR_DOUBLE | PLUGIN_VAR_THDLOCAL:
-      return ((thdvar_double_t *)plugin_var)->min_val;
+      return (longlong)getopt_double2ulonglong(
+          ((thdvar_double_t *)plugin_var)->min_val);
   }
   return 0;
 }
@@ -452,7 +461,7 @@ ulonglong sys_var_pluginvar::get_max_value() {
     case PLUGIN_VAR_LONGLONG:
       return ((sysvar_ulonglong_t *)plugin_var)->max_val;
     case PLUGIN_VAR_DOUBLE:
-      return ((sysvar_double_t *)plugin_var)->max_val;
+      return getopt_double2ulonglong(((sysvar_double_t *)plugin_var)->max_val);
     case PLUGIN_VAR_INT | PLUGIN_VAR_THDLOCAL:
       return ((thdvar_uint_t *)plugin_var)->max_val;
     case PLUGIN_VAR_LONG | PLUGIN_VAR_THDLOCAL:
@@ -460,7 +469,7 @@ ulonglong sys_var_pluginvar::get_max_value() {
     case PLUGIN_VAR_LONGLONG | PLUGIN_VAR_THDLOCAL:
       return ((thdvar_ulonglong_t *)plugin_var)->max_val;
     case PLUGIN_VAR_DOUBLE | PLUGIN_VAR_THDLOCAL:
-      return ((thdvar_double_t *)plugin_var)->max_val;
+      return getopt_double2ulonglong(((thdvar_double_t *)plugin_var)->max_val);
   }
   return 0;
 }
