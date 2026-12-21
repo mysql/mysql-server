@@ -1,0 +1,125 @@
+#
+# TempTable-to-InnoDB fallback at create time leaves stale handlers on
+# TABLE clones, so a multiply-referenced or recursive CTE fails with
+# ER_NO_SUCH_TABLE instead of spilling to disk.
+#
+# 'temptable_create_return_full' makes temptable::Handler::create()
+# return HA_ERR_RECORD_FILE_FULL, which is exactly what the TempTable
+# allocator does when the global temptable_max_ram + temptable_max_mmap
+# budget is exhausted. The server must then fall back to InnoDB for the
+# whole TABLE_SHARE, including every TABLE object referencing it.
+#
+SET @@internal_tmp_mem_storage_engine = TempTable;
+CREATE TABLE t (c INT);
+INSERT INTO t VALUES (1), (2), (3);
+ANALYZE TABLE t;
+Table	Op	Msg_type	Msg_text
+test.t	analyze	status	OK
+#
+# Case 1: derived table referenced once (single TABLE, no clone).
+# This works even without the fix; kept as a regression guard.
+#
+SET debug = '+d,temptable_create_return_full';
+SELECT * FROM (SELECT COUNT(*) AS cnt FROM t GROUP BY c) AS dt ORDER BY 1;
+cnt
+1
+1
+1
+SET debug = '-d,temptable_create_return_full';
+#
+# Case 2: non-recursive CTE referenced twice.
+# One TABLE_SHARE, two TABLE objects. Only the first calls
+# handler::create(); the second only calls open_tmp_table().
+# Without the fix the second TABLE still holds a TempTable handler,
+# its open() misses the TempTable key-value store and reports
+# HA_ERR_NO_SUCH_TABLE -> ER_NO_SUCH_TABLE.
+#
+SET debug = '+d,temptable_create_return_full';
+WITH cte AS (SELECT DISTINCT c FROM t)
+SELECT c1.c, c2.c FROM cte AS c1 JOIN cte AS c2 ON c1.c = c2.c ORDER BY 1;
+c	c
+1	1
+2	2
+3	3
+SET debug = '-d,temptable_create_return_full';
+#
+# Case 3: recursive CTE.
+# The recursive reference is opened much later, from
+# FollowTailIterator::Init(), and hits the very same stale handler.
+#
+SET debug = '+d,temptable_create_return_full';
+WITH RECURSIVE seq (n) AS (
+SELECT 1
+UNION ALL
+SELECT n + 1 FROM seq WHERE n < 5
+)
+SELECT * FROM seq ORDER BY n;
+n
+1
+2
+3
+4
+5
+SET debug = '-d,temptable_create_return_full';
+#
+# Case 4: recursive CTE referenced more than once, i.e. both a
+# recursive reference and an extra non-recursive clone.
+#
+SET debug = '+d,temptable_create_return_full';
+WITH RECURSIVE seq (n) AS (
+SELECT 1
+UNION ALL
+SELECT n + 1 FROM seq WHERE n < 4
+)
+SELECT s1.n, s2.n FROM seq AS s1 JOIN seq AS s2 ON s1.n = s2.n ORDER BY 1;
+n	n
+1	1
+2	2
+3	3
+4	4
+SET debug = '-d,temptable_create_return_full';
+#
+# Case 5: the fallback must be accounted for in
+# Created_tmp_disk_tables. Every materialization below ends up in
+# InnoDB, so the counter must grow.
+#
+SET debug = '+d,temptable_create_return_full';
+SELECT VARIABLE_VALUE INTO @before
+FROM performance_schema.session_status
+WHERE VARIABLE_NAME = 'Created_tmp_disk_tables';
+WITH cte AS (SELECT DISTINCT c FROM t)
+SELECT COUNT(*) FROM cte AS c1 JOIN cte AS c2 ON c1.c = c2.c;
+COUNT(*)
+3
+SELECT VARIABLE_VALUE INTO @after
+FROM performance_schema.session_status
+WHERE VARIABLE_NAME = 'Created_tmp_disk_tables';
+# Must report 1: the on-disk fallback was counted.
+SELECT (@after > @before) AS disk_table_counted;
+disk_table_counted
+1
+SET debug = '-d,temptable_create_return_full';
+#
+# Case 6: without the injection the same queries stay in TempTable
+# and must return identical results.
+#
+WITH cte AS (SELECT DISTINCT c FROM t)
+SELECT c1.c, c2.c FROM cte AS c1 JOIN cte AS c2 ON c1.c = c2.c ORDER BY 1;
+c	c
+1	1
+2	2
+3	3
+WITH RECURSIVE seq (n) AS (
+SELECT 1
+UNION ALL
+SELECT n + 1 FROM seq WHERE n < 5
+)
+SELECT * FROM seq ORDER BY n;
+n
+1
+2
+3
+4
+5
+DROP TABLE t;
+SET @@internal_tmp_mem_storage_engine = default;

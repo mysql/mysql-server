@@ -2282,6 +2282,9 @@ bool open_tmp_table(TABLE *table) {
          table->s->db_type() == temptable_hton ||
          table->s->db_type() == innodb_hton);
 
+  // The handler must match the engine currently recorded in the share.
+  assert(table->file->ht == table->s->db_type());
+
   int error;
   if ((error = table->file->ha_open(table, table->s->table_name.str, O_RDWR,
                                     HA_OPEN_TMP_TABLE | HA_OPEN_INTERNAL_TABLE,
@@ -2294,6 +2297,82 @@ bool open_tmp_table(TABLE *table) {
 
   table->s->tmp_open_count++;
   table->set_created();
+
+  return false;
+}
+
+/**
+  Switch a not-yet-instantiated internal temporary table from TempTable to
+  InnoDB, updating the TABLE_SHARE and the handler of every TABLE sharing it.
+
+  Replacing all handlers is what makes this correct: a multiply-referenced or
+  recursive CTE has several TABLE objects per TABLE_SHARE, and the ones that
+  are not the writer never call handler::create(), only open_tmp_table(). A
+  handler left over from TempTable would look the table up in the TempTable
+  key-value store, miss it, and report HA_ERR_NO_SUCH_TABLE.
+
+  This is the create-time counterpart of create_ondisk_from_heap(), but much
+  simpler: no clone is created or open yet, so there are no rows to migrate
+  and no cursors to reposition.
+
+  @param thd    Thread handler
+  @param table  Table being instantiated
+
+  @retval false OK, share and all clones now use InnoDB
+  @retval true  Error (an error has been reported)
+*/
+static bool switch_tmp_table_share_to_ondisk(THD *thd, TABLE *table) {
+  TABLE_SHARE *const share = table->s;
+
+  assert(share->db_type() == temptable_hton);
+  // Must only be called before the table is instantiated in any engine.
+  assert(share->tmp_open_count == 0);
+
+  const plugin_ref old_plugin = share->db_plugin;
+  share->db_plugin = ha_lock_engine(nullptr, innodb_hton);
+  if (share->db_plugin == nullptr) {
+    share->db_plugin = old_plugin;
+    return true; /* purecov: inspected */
+  }
+
+  auto switch_table = [&](TABLE *switched) -> bool {
+    // A clone without a handler yet will pick up the new engine on its own.
+    if (switched == nullptr || switched->file == nullptr) return false;
+    assert(!switched->is_created());
+
+    /*
+      The superseded handler is not destroyed: it lives on
+      TABLE_SHARE::alloc_for_tmp_file_handler and is reclaimed with that
+      MEM_ROOT, as in create_ondisk_from_heap().
+    */
+    switched->file = get_new_handler(
+        share, false, share->alloc_for_tmp_file_handler, innodb_hton);
+    if (switched->file == nullptr) return true; /* purecov: inspected */
+    if (switched->file->set_ha_share_ref(&share->ha_share))
+      return true; /* purecov: inspected */
+    switched->file->change_table_ptr(switched, share);
+    // Cost constants are per storage engine.
+    switched->init_cost_model(thd->cost_model());
+    return false;
+  };
+
+  bool table_switched = false;
+  if (table->pos_in_table_list != nullptr) {
+    // Possibly there are clones (multiply-referenced or recursive CTE).
+    Derived_refs_iterator ref_it(table->pos_in_table_list);
+    while (TABLE *t = ref_it.get_next()) {
+      if (switch_table(t)) return true; /* purecov: inspected */
+      if (t == table) table_switched = true;
+    }
+  }
+  // No clones, or 'table' is not among them: switch it explicitly.
+  if (!table_switched && switch_table(table))
+    return true; /* purecov: inspected */
+
+  plugin_unlock(nullptr, old_plugin);
+
+  // Row type may differ between the two engines, so re-evaluate it.
+  set_real_row_type(table);
 
   return false;
 }
@@ -2350,10 +2429,14 @@ static bool create_tmp_table_with_fallback(THD *thd, TABLE *table) {
       table->file->create(share->table_name.str, table, &create_info, nullptr);
   if (error == HA_ERR_RECORD_FILE_FULL &&
       table->s->db_type() == temptable_hton) {
-    table->file = get_new_handler(
-        table->s, false, share->alloc_for_tmp_file_handler, innodb_hton);
+    if (switch_tmp_table_share_to_ondisk(thd, table)) return true;
+
+    create_info.db_type = table->s->db_type();
+    create_info.row_type = table->s->row_type;
+
     error = table->file->create(share->table_name.str, table, &create_info,
                                 nullptr);
+    if (error == 0) empty_record(table);
   }
 
   if (error) {
