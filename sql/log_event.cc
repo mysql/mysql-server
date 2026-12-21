@@ -8592,7 +8592,74 @@ static uint search_key_in_table(TABLE *table, MY_BITMAP *bi_cols,
   return res;
 }
 
-void Rows_log_event::decide_row_lookup_algorithm_and_key() {
+/**
+  Collects all local base columns that can affect any unique constraint on the
+  table (including nullable, invisible, functional, and multi-valued unique
+  indexes). Generated columns are transitively expanded through
+  gcol_info->base_columns_map.
+
+  @retval false all unique-key dependencies were collected into @p key_cols
+  @retval true  some dependency could not be determined safely
+*/
+static bool collect_unique_key_columns(const TABLE *table,
+                                       MY_BITMAP *key_cols) {
+  DBUG_TRACE;
+  bitmap_clear_all(key_cols);
+
+  for (uint key = 0; key < table->s->keys; ++key) {
+    const KEY *keyinfo = table->key_info + key;
+    if (!(keyinfo->flags & HA_NOSAME)) continue;
+
+    for (uint i = 0; i < keyinfo->user_defined_key_parts; ++i) {
+      const Field *field = keyinfo->key_part[i].field;
+      if (field == nullptr) return true;
+
+      const uint field_index = field->field_index();
+      if (field_index >= key_cols->n_bits) return true;
+      bitmap_set_bit(key_cols, field_index);
+    }
+  }
+
+  my_bitmap_map
+      expanded_buf[bitmap_buffer_size(MAX_FIELDS) / sizeof(my_bitmap_map)];
+  MY_BITMAP expanded;
+  if (bitmap_init(&expanded, expanded_buf, key_cols->n_bits)) return true;
+  bitmap_clear_all(&expanded);
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (uint idx = bitmap_get_first_set(key_cols); idx != MY_BIT_NONE;
+         idx = bitmap_get_next_set(key_cols, idx)) {
+      const Field *field = table->field[idx];
+      if (!field->is_gcol()) continue;
+
+      if (field->gcol_info == nullptr ||
+          bitmap_is_clear_all(&field->gcol_info->base_columns_map)) {
+        return true;
+      }
+
+      bitmap_set_bit(&expanded, idx);
+      bitmap_clear_bit(key_cols, idx);
+
+      const MY_BITMAP *base = &field->gcol_info->base_columns_map;
+      for (uint base_idx = bitmap_get_first_set(base); base_idx != MY_BIT_NONE;
+           base_idx = bitmap_get_next_set(base, base_idx)) {
+        if (base_idx >= key_cols->n_bits) return true;
+        if (!bitmap_is_set(&expanded, base_idx) &&
+            !bitmap_is_set(key_cols, base_idx)) {
+          bitmap_set_bit(key_cols, base_idx);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+void Rows_log_event::decide_row_lookup_algorithm_and_key(
+    bool unique_key_may_change, uint preferred_uk_index) {
   DBUG_TRACE;
 
   /*
@@ -8600,6 +8667,10 @@ void Rows_log_event::decide_row_lookup_algorithm_and_key() {
     2. Otherwise, if there is any other index, use index hash scan
     3. Otherwise, use table hash scan.
     4. If the engine does not support hash scans, use table scan.
+    5. If an Update_rows event may change a unique key across multiple rows
+       (e.g. unique key rotation), apply rows in event order via INDEX_SCAN
+       (preferring a visible nullable unique index whose before-image values
+       were all non-NULL when available) or TABLE_SCAN.
   */
   TABLE *table = this->m_table;
   uint event_type = this->get_general_type_code();
@@ -8628,6 +8699,31 @@ void Rows_log_event::decide_row_lookup_algorithm_and_key() {
    */
   if (table->file->ha_table_flags() & HA_READ_OUT_OF_SYNC)
     goto TABLE_OR_INDEX_SCAN;
+
+  /*
+    HASH_SCAN applies rows in lookup-index / storage-engine order rather than
+    row-event order. When an Update_rows event can change any unique key across
+    multiple rows, apply the event row by row in event order to avoid transient
+    duplicate-key errors (e.g. unique key rotation).
+  */
+  if (event_type == mysql::binlog::event::UPDATE_ROWS_EVENT &&
+      unique_key_may_change) {
+    this->m_key_index =
+        (preferred_uk_index < MAX_KEY)
+            ? preferred_uk_index
+            : search_key_in_table(
+                  table, cols,
+                  (PRI_KEY_FLAG | UNIQUE_KEY_FLAG | MULTIPLE_KEY_FLAG));
+    this->m_rows_lookup_algorithm = (this->m_key_index < MAX_KEY)
+                                        ? ROW_LOOKUP_INDEX_SCAN
+                                        : ROW_LOOKUP_TABLE_SCAN;
+    DBUG_PRINT(
+        "info",
+        ("decide_row_lookup_algorithm_and_key: unique key may change - "
+         "%s (key=%u)",
+         m_key_index < MAX_KEY ? "INDEX_SCAN" : "TABLE_SCAN", m_key_index));
+    goto end;
+  }
 
   // search for a key to see if we can narrow the lookup domain further.
   // Even if no key is found, HASH SCAN is still the chosen algorithm
@@ -8690,9 +8786,43 @@ end:
   @ret value error code
              0 success
 */
-int Rows_log_event::row_operations_scan_and_key_setup() {
+int Rows_log_event::row_operations_scan_and_key_setup(
+    const Relay_log_info *rli) {
   int error = 0;
   DBUG_TRACE;
+
+  bool unique_key_may_change = false;
+  uint preferred_uk_index = MAX_KEY;
+
+  if (get_general_type_code() == mysql::binlog::event::UPDATE_ROWS_EVENT &&
+      !(m_table->file->ha_table_flags() & HA_READ_OUT_OF_SYNC) &&
+      search_key_in_table(m_table, &m_local_cols,
+                          (PRI_KEY_FLAG | UNIQUE_KEY_FLAG)) == MAX_KEY) {
+    my_bitmap_map
+        key_cols_buf[bitmap_buffer_size(MAX_FIELDS) / sizeof(my_bitmap_map)];
+    MY_BITMAP key_cols;
+    if (bitmap_init(&key_cols, key_cols_buf, m_table->s->fields))
+      return HA_ERR_OUT_OF_MEM;
+
+    if (collect_unique_key_columns(m_table, &key_cols)) {
+      unique_key_may_change = true;
+    } else {
+      bitmap_intersect(&key_cols, &m_local_cols_ai);
+      if (!bitmap_is_clear_all(&key_cols)) {
+        if (!bitmap_is_subset(&key_cols, &m_local_cols)) {
+          unique_key_may_change = true;
+        } else if (check_update_unique_key_changes(
+                       rli, m_table, m_width, m_curr_row, m_rows_end, &m_cols,
+                       &m_cols_ai, &m_local_cols, &key_cols,
+                       get_type_code() ==
+                           mysql::binlog::event::PARTIAL_UPDATE_ROWS_EVENT,
+                       &unique_key_may_change, &preferred_uk_index)) {
+          error = thd->get_stmt_da()->mysql_errno();
+          return error ? error : ER_REPLICA_CORRUPT_EVENT;
+        }
+      }
+    }
+  }
 
   /*
      Prepare memory structures for search operations. If
@@ -8702,7 +8832,8 @@ int Rows_log_event::row_operations_scan_and_key_setup() {
      2. using key => decide on key to use and allocate mem structures
      3. using table scan => do nothing
    */
-  decide_row_lookup_algorithm_and_key();
+  decide_row_lookup_algorithm_and_key(unique_key_may_change,
+                                      preferred_uk_index);
 
   switch (m_rows_lookup_algorithm) {
     case ROW_LOOKUP_HASH_SCAN: {
@@ -10267,6 +10398,8 @@ int Rows_log_event::do_apply_event(Relay_log_info const *rli) {
     const uchar *saved_m_curr_row = m_curr_row;
 
     int (Rows_log_event::*do_apply_row_ptr)(Relay_log_info const *) = nullptr;
+
+    if (error) goto AFTER_MAIN_EXEC_ROW_LOOP;
 
     /**
        Skip update rows events that don't have data for this slave's
@@ -12745,7 +12878,7 @@ void Delete_rows_log_event::claim_memory_ownership(bool claim) {
 #if defined(MYSQL_SERVER)
 
 int Delete_rows_log_event::do_before_row_operations(
-    const Relay_log_info *const) {
+    const Relay_log_info *const rli) {
   int error = 0;
   DBUG_TRACE;
   /*
@@ -12766,7 +12899,7 @@ int Delete_rows_log_event::do_before_row_operations(
   */
   thd->lex->sql_command = SQLCOM_DELETE;
 
-  error = row_operations_scan_and_key_setup();
+  error = row_operations_scan_and_key_setup(rli);
   return error;
 }
 
@@ -12904,7 +13037,7 @@ void Update_rows_log_event::claim_memory_ownership(bool claim) {
 #if defined(MYSQL_SERVER)
 
 int Update_rows_log_event::do_before_row_operations(
-    const Relay_log_info *const) {
+    const Relay_log_info *const rli) {
   int error = 0;
   DBUG_TRACE;
   /*
@@ -12925,7 +13058,7 @@ int Update_rows_log_event::do_before_row_operations(
    */
   thd->lex->sql_command = SQLCOM_UPDATE;
 
-  error = row_operations_scan_and_key_setup();
+  error = row_operations_scan_and_key_setup(rli);
   return error;
 }
 

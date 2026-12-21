@@ -3059,13 +3059,14 @@ class Rows_log_event : public virtual mysql::binlog::event::Rows_event,
     m_key_index with the key index to be used if the algorithm is dependent on
     an index.
    */
-  void decide_row_lookup_algorithm_and_key();
+  void decide_row_lookup_algorithm_and_key(bool unique_key_may_change = false,
+                                           uint preferred_uk_index = MAX_KEY);
 
   /*
     Encapsulates the  operations to be done before applying
     row event for update and delete.
    */
-  int row_operations_scan_and_key_setup();
+  int row_operations_scan_and_key_setup(const Relay_log_info *rli);
 
   /*
    Encapsulates the  operations to be done after applying

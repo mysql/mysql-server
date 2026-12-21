@@ -1,0 +1,329 @@
+include/rpl/init_source_replica.inc
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection master]
+[connection master]
+SET @old_binlog_row_image= @@session.binlog_row_image;
+SET @old_binlog_row_value_options= @@session.binlog_row_value_options;
+SET SESSION cte_max_recursion_depth = 5000;
+#
+# 1a. Issue #917 (FULL): two nullable UKs, uk_a all NULL, uk_b rotated.
+#     Must converge via INDEX_SCAN using uk_b (not uk_a).
+[connection master]
+SET SESSION binlog_row_image = 'FULL';
+CREATE TABLE t_nullable_uk_order (
+a INT NULL,
+b INT NULL,
+UNIQUE KEY uk_a(a),
+UNIQUE KEY uk_b(b)
+) ENGINE=InnoDB
+STATS_PERSISTENT=1
+STATS_AUTO_RECALC=0;
+INSERT INTO t_nullable_uk_order VALUES (NULL,101), (NULL,102);
+INSERT INTO t_nullable_uk_order(a,b)
+WITH RECURSIVE seq(n) AS (
+SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100
+)
+SELECT NULL, n FROM seq;
+include/rpl/sync_to_replica.inc
+ANALYZE LOCAL TABLE t_nullable_uk_order;
+Table	Op	Msg_type	Msg_text
+test.t_nullable_uk_order	analyze	status	OK
+TRUNCATE TABLE performance_schema.table_io_waits_summary_by_index_usage;
+[connection master]
+UPDATE t_nullable_uk_order SET b = b + 1 WHERE b IN (101,102) ORDER BY b DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_nullable_uk_order, slave:test.t_nullable_uk_order]
+[connection slave]
+SELECT INDEX_NAME, COUNT_READ > 0 AS was_read
+FROM performance_schema.table_io_waits_summary_by_index_usage
+WHERE OBJECT_SCHEMA = 'test' AND OBJECT_NAME = 't_nullable_uk_order'
+    AND INDEX_NAME IN ('uk_a', 'uk_b')
+ORDER BY INDEX_NAME;
+INDEX_NAME	was_read
+uk_a	0
+uk_b	1
+[connection master]
+DROP TABLE t_nullable_uk_order;
+#
+# 1b. Issue #917 (MINIMAL): same case under MINIMAL row image.
+SET SESSION binlog_row_image = 'MINIMAL';
+CREATE TABLE t_nullable_uk_order (
+a INT NULL,
+b INT NULL,
+UNIQUE KEY uk_a(a),
+UNIQUE KEY uk_b(b)
+) ENGINE=InnoDB
+STATS_PERSISTENT=1
+STATS_AUTO_RECALC=0;
+INSERT INTO t_nullable_uk_order VALUES (NULL,101), (NULL,102);
+INSERT INTO t_nullable_uk_order(a,b)
+WITH RECURSIVE seq(n) AS (
+SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100
+)
+SELECT NULL, n FROM seq;
+include/rpl/sync_to_replica.inc
+ANALYZE LOCAL TABLE t_nullable_uk_order;
+Table	Op	Msg_type	Msg_text
+test.t_nullable_uk_order	analyze	status	OK
+[connection master]
+UPDATE t_nullable_uk_order SET b = b + 1 WHERE b IN (101,102) ORDER BY b DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_nullable_uk_order, slave:test.t_nullable_uk_order]
+DROP TABLE t_nullable_uk_order;
+SET SESSION binlog_row_image = 'FULL';
+#
+# 2. Issue #918: invisible nullable unique index + visible nonunique index.
+CREATE TABLE t_invisible_uk (
+a INT NULL,
+b INT NOT NULL,
+UNIQUE KEY uk_a(a) INVISIBLE,
+KEY kb(b)
+) ENGINE=InnoDB;
+INSERT INTO t_invisible_uk VALUES (1,0),(2,0);
+UPDATE t_invisible_uk SET a = a + 1 WHERE a IN (1,2) ORDER BY a DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_invisible_uk, slave:test.t_invisible_uk]
+DROP TABLE t_invisible_uk;
+#
+# 3. Bug #121467 / PR #834: composite nullable UK rotation & interleaved NULLs.
+CREATE TABLE t1 (c1 INT NOT NULL, c2 INT DEFAULT NULL, UNIQUE KEY c1 (c1,c2)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1,NULL),(1,1),(2,NULL),(2,2);
+INSERT INTO t1 VALUES (1,NULL),(2,NULL);
+UPDATE t1 SET c1 = c1 + 100;
+INSERT INTO t1 VALUES (1,NULL),(1,1),(2,NULL),(2,2);
+INSERT INTO t1 VALUES (1,NULL),(2,NULL);
+UPDATE t1 SET c1 = c1 + 100;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t1, slave:test.t1]
+DROP TABLE t1;
+CREATE TABLE t1 (c1 INT NOT NULL, c2 INT NULL, id INT, UNIQUE KEY uk(c1,c2)) ENGINE=InnoDB;
+INSERT INTO t1 VALUES (1,NULL,1),(1,5,2),(1,NULL,3);
+UPDATE t1 SET c2 = CASE id WHEN 1 THEN 7 WHEN 2 THEN 8 WHEN 3 THEN 5 END;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t1, slave:test.t1]
+DROP TABLE t1;
+#
+# 4. Functional NOT NULL unique index: payload keeps HASH_SCAN, rotation uses TABLE_SCAN.
+CREATE TABLE t_func (
+a INT NOT NULL,
+b INT NOT NULL,
+payload INT,
+UNIQUE INDEX fi ((a + b))
+) ENGINE=InnoDB;
+INSERT INTO t_func VALUES (0,1,10),(1,1,20);
+UPDATE t_func SET payload = payload + 1;
+include/rpl/sync_to_replica.inc
+UPDATE t_func SET a = a + 1 ORDER BY a DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_func, slave:test.t_func]
+DROP TABLE t_func;
+#
+# 5. Multi-valued unique index: 1-row keeps HASH_SCAN, multi-row rotation uses TABLE_SCAN.
+CREATE TABLE t_mv (
+id INT,
+j JSON NOT NULL,
+UNIQUE INDEX i1 ((CAST(j AS UNSIGNED ARRAY)))
+) ENGINE=InnoDB;
+INSERT INTO t_mv VALUES (1, '[1]'), (2, '[2]');
+UPDATE t_mv SET j = '[3]' WHERE id = 2;
+include/rpl/sync_to_replica.inc
+UPDATE t_mv SET j = JSON_ARRAY(CAST(j->>'$[0]' AS UNSIGNED) + 1) ORDER BY id DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_mv, slave:test.t_mv]
+DROP TABLE t_mv;
+#
+# 6. Nested generated column unique key.
+CREATE TABLE t_nested (
+a INT NOT NULL,
+b INT NOT NULL,
+payload INT,
+g1 INT AS (a + 1) VIRTUAL,
+g2 INT AS (g1 + b) VIRTUAL,
+UNIQUE KEY uk(g2)
+) ENGINE=InnoDB;
+INSERT INTO t_nested(a,b,payload) VALUES (0,1,10),(1,1,20);
+UPDATE t_nested SET payload = payload + 1;
+include/rpl/sync_to_replica.inc
+UPDATE t_nested SET a = a + 1 ORDER BY a DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_nested, slave:test.t_nested]
+DROP TABLE t_nested;
+#
+# 7. Performance preservation (tiagoportelajorge case): FULL & MINIMAL payload-only updates keep HASH_SCAN.
+SET SESSION binlog_row_image = 'FULL';
+CREATE TABLE t_perf (
+c1 INT NOT NULL,
+c2 INT NULL,
+payload INT,
+UNIQUE KEY uk(c1, c2)
+) ENGINE=InnoDB;
+INSERT INTO t_perf(c1, c2, payload)
+WITH RECURSIVE seq(n) AS (
+SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 100
+)
+SELECT 1, NULL, n FROM seq;
+UPDATE t_perf SET payload = payload + 1000;
+include/rpl/sync_to_replica.inc
+SET SESSION binlog_row_image = 'MINIMAL';
+UPDATE t_perf SET payload = payload + 1000;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_perf, slave:test.t_perf]
+DROP TABLE t_perf;
+SET SESSION binlog_row_image = 'FULL';
+#
+# 8. MINIMAL + indexed generated column with omitted JSON input (Codex Bug 1).
+CREATE TABLE t_min_gcol (
+a INT UNIQUE,
+doc VARCHAR(100) NOT NULL DEFAULT '',
+g INT AS (JSON_EXTRACT(doc, '$.k')) VIRTUAL,
+KEY (g)
+) ENGINE=InnoDB;
+INSERT INTO t_min_gcol(a, doc) VALUES (1, '{"k":1}'), (2, '{"k":2}');
+SET SESSION binlog_row_image = 'MINIMAL';
+UPDATE t_min_gcol SET a = a + 1 ORDER BY a DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_min_gcol, slave:test.t_min_gcol]
+DROP TABLE t_min_gcol;
+SET SESSION binlog_row_image = 'FULL';
+#
+# 9. GEOMETRY input to generated unique key (Codex Bug 3).
+CREATE TABLE t_geom (
+p POINT NOT NULL,
+x DOUBLE AS (ST_X(p)) VIRTUAL,
+payload INT,
+UNIQUE KEY uk(x)
+) ENGINE=InnoDB;
+INSERT INTO t_geom(p, payload) VALUES (POINT(1, 0), 10), (POINT(2, 0), 20);
+UPDATE t_geom SET payload = payload + 1;
+include/rpl/sync_to_replica.inc
+UPDATE t_geom SET p = POINT(ST_X(p) + 1, ST_Y(p)) ORDER BY x DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_geom, slave:test.t_geom]
+DROP TABLE t_geom;
+#
+# 10. JSON numeric representation change (INTEGER/DOUBLE/DECIMAL) feeding UNIQUE(JSON_TYPE(j)) (Codex Bug 4).
+CREATE TABLE t_json_type (
+id INT NOT NULL,
+j JSON NOT NULL,
+next_j JSON NOT NULL,
+jt VARCHAR(32) AS (JSON_TYPE(j)) VIRTUAL,
+UNIQUE KEY uk(jt)
+) ENGINE=InnoDB;
+INSERT INTO t_json_type(id, j, next_j) VALUES
+(1, CAST(1 AS JSON), CAST(1.0 AS JSON)),
+(2, CAST(1.0 AS JSON), CAST(1e0 AS JSON)),
+(3, CAST(1e0 AS JSON), JSON_QUOTE('done'));
+UPDATE t_json_type SET j = next_j ORDER BY id DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_json_type, slave:test.t_json_type]
+DROP TABLE t_json_type;
+#
+# 11. PARTIAL_JSON precision: unrelated JSON keeps HASH_SCAN, key rotation falls back.
+SET SESSION binlog_row_value_options = 'PARTIAL_JSON';
+Warnings:
+Warning	3647	When binlog_row_image=FULL, the option binlog_row_value_options=PARTIAL_JSON will be used only for the after-image. Full values will be written in the before-image, so the saving in disk space due to binlog_row_value_options is limited to less than 50%.
+CREATE TABLE t_pjson (
+a INT,
+b JSON,
+payload INT,
+UNIQUE KEY uk(a)
+) ENGINE=InnoDB;
+INSERT INTO t_pjson VALUES
+(1, '{"x":1,"long":"a long string to make a partial update worthwhile"}', 0),
+(2, '{"x":1,"long":"a long string to make a partial update worthwhile"}', 0),
+(3, '{"x":1,"long":"a long string to make a partial update worthwhile"}', 0);
+UPDATE t_pjson SET b = JSON_SET(b, '$.x', 2);
+include/rpl/sync_to_replica.inc
+UPDATE t_pjson SET a = a + 1, b = JSON_SET(b, '$.x', 3) ORDER BY a DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_pjson, slave:test.t_pjson]
+DROP TABLE t_pjson;
+# 11b. PARTIAL_JSON modifying a JSON column that feeds a unique generated key.
+CREATE TABLE t_pjson_uk (
+j JSON NOT NULL,
+g INT AS (CAST(j->>'$.k' AS SIGNED)) VIRTUAL,
+UNIQUE KEY uk(g)
+) ENGINE=InnoDB;
+INSERT INTO t_pjson_uk(j) VALUES
+('{"k":1,"long":"a long string to make a partial update worthwhile"}'),
+('{"k":2,"long":"a long string to make a partial update worthwhile"}'),
+('{"k":3,"long":"a long string to make a partial update worthwhile"}');
+UPDATE t_pjson_uk SET j = JSON_SET(j, '$.k', g + 1) ORDER BY g DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_pjson_uk, slave:test.t_pjson_uk]
+DROP TABLE t_pjson_uk;
+SET SESSION binlog_row_value_options = @old_binlog_row_value_options;
+#
+# 12. Unchanged paths: DELETE, non-unique table, PK table, BLOB prefix UK, 1-row UK update.
+CREATE TABLE t_del (c1 INT NOT NULL, c2 INT NULL, UNIQUE KEY uk(c1,c2)) ENGINE=InnoDB;
+INSERT INTO t_del VALUES (1,NULL),(1,1),(2,NULL);
+DELETE FROM t_del;
+include/rpl/sync_to_replica.inc
+DROP TABLE t_del;
+CREATE TABLE t_nonuk (c1 INT, c2 INT, KEY k(c1)) ENGINE=InnoDB;
+INSERT INTO t_nonuk VALUES (1,1),(2,2),(3,3);
+UPDATE t_nonuk SET c1 = c1 + 1;
+include/rpl/sync_to_replica.inc
+DROP TABLE t_nonuk;
+CREATE TABLE t_pk (id INT PRIMARY KEY, c2 INT, UNIQUE KEY uk(c2)) ENGINE=InnoDB;
+INSERT INTO t_pk VALUES (1,1),(2,2),(3,3);
+UPDATE t_pk SET c2 = c2 + 1 ORDER BY c2 DESC;
+include/rpl/sync_to_replica.inc
+DROP TABLE t_pk;
+CREATE TABLE t_blob (b TEXT, c2 INT NULL, payload INT, UNIQUE KEY uk(b(10), c2)) ENGINE=InnoDB;
+INSERT INTO t_blob VALUES ('a',1,0),('b',1,0),('c',1,0);
+UPDATE t_blob SET payload = payload + 1;
+include/rpl/sync_to_replica.inc
+UPDATE t_blob SET b = CASE b WHEN 'a' THEN 'b' WHEN 'b' THEN 'c' WHEN 'c' THEN 'd' END ORDER BY b DESC;
+include/rpl/sync_to_replica.inc
+include/diff_tables.inc [master:test.t_blob, slave:test.t_blob]
+DROP TABLE t_blob;
+CREATE TABLE t_one (a INT NULL, b INT NULL, UNIQUE KEY uk_a(a)) ENGINE=InnoDB;
+INSERT INTO t_one VALUES (1, 1);
+UPDATE t_one SET a = 2 WHERE a = 1;
+include/rpl/sync_to_replica.inc
+DROP TABLE t_one;
+#
+# 13. Replica extra column and source extra column with nullable UK rotation.
+[connection master]
+SET SESSION sql_log_bin = 0;
+CREATE TABLE t_extra_rep (a INT NULL, b INT NULL, UNIQUE KEY uk_a(a), UNIQUE KEY uk_b(b)) ENGINE=InnoDB;
+SET SESSION sql_log_bin = 1;
+[connection slave]
+SET SESSION sql_log_bin = 0;
+CREATE TABLE t_extra_rep (a INT NULL, b INT NULL, extra INT DEFAULT 99, UNIQUE KEY uk_a(a), UNIQUE KEY uk_b(b)) ENGINE=InnoDB;
+SET SESSION sql_log_bin = 1;
+[connection master]
+INSERT INTO t_extra_rep VALUES (NULL, 101), (NULL, 102);
+UPDATE t_extra_rep SET b = b + 1 WHERE b IN (101, 102) ORDER BY b DESC;
+include/rpl/sync_to_replica.inc
+[connection slave]
+SELECT a, b, extra FROM t_extra_rep ORDER BY b;
+a	b	extra
+NULL	102	99
+NULL	103	99
+[connection master]
+DROP TABLE t_extra_rep;
+SET SESSION sql_log_bin = 0;
+CREATE TABLE t_extra_src (a INT NULL, b INT NULL, src_extra INT DEFAULT 42, UNIQUE KEY uk_a(a), UNIQUE KEY uk_b(b)) ENGINE=InnoDB;
+SET SESSION sql_log_bin = 1;
+[connection slave]
+SET SESSION sql_log_bin = 0;
+CREATE TABLE t_extra_src (a INT NULL, b INT NULL, UNIQUE KEY uk_a(a), UNIQUE KEY uk_b(b)) ENGINE=InnoDB;
+SET SESSION sql_log_bin = 1;
+[connection master]
+INSERT INTO t_extra_src VALUES (NULL, 101, 1), (NULL, 102, 2);
+UPDATE t_extra_src SET b = b + 1 WHERE b IN (101, 102) ORDER BY b DESC;
+include/rpl/sync_to_replica.inc
+[connection slave]
+SELECT a, b FROM t_extra_src ORDER BY b;
+a	b
+NULL	102
+NULL	103
+[connection master]
+DROP TABLE t_extra_src;
+SET SESSION binlog_row_image = @old_binlog_row_image;
+include/rpl/sync_to_replica.inc
+include/rpl/deinit.inc

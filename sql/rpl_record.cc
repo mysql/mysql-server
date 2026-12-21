@@ -25,6 +25,8 @@
 
 #include <stddef.h>
 #include <algorithm>
+#include <cstring>
+#include <vector>
 
 #include "field_types.h"
 #include "lex_string.h"
@@ -796,6 +798,307 @@ bool unpack_row(Relay_log_info const *rli, TABLE *table,
     }
   }
 
+  return false;
+}
+
+bool check_update_unique_key_changes(
+    Relay_log_info const *rli, TABLE *table, uint source_column_count,
+    uchar const *rows_start, uchar const *rows_end, MY_BITMAP const *bi_cols,
+    MY_BITMAP const *ai_cols, MY_BITMAP const *local_bi_cols,
+    MY_BITMAP const *key_cols, bool event_has_value_options,
+    bool *unique_key_may_change, uint *preferred_uk_index) {
+  DBUG_TRACE;
+  assert(rli != nullptr);
+  assert(table != nullptr);
+  assert(rows_start != nullptr);
+  assert(rows_end >= rows_start);
+  assert(bi_cols != nullptr && bi_cols->n_bits == source_column_count);
+  assert(ai_cols != nullptr && ai_cols->n_bits == source_column_count);
+  assert(local_bi_cols != nullptr);
+  assert(key_cols != nullptr);
+  assert(unique_key_may_change != nullptr);
+
+  *unique_key_may_change = false;
+  if (preferred_uk_index != nullptr) *preferred_uk_index = MAX_KEY;
+
+  table_def *tabledef = nullptr;
+  TABLE *conv_table = nullptr;
+  rli->get_table_data(table, &tabledef, &conv_table);
+  assert(tabledef != nullptr);
+
+  if (tabledef->size() != source_column_count) {
+    my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+    return true;
+  }
+
+  const uint bi_image_col_count = bitmap_bits_set(bi_cols);
+  const uint ai_image_col_count = bitmap_bits_set(ai_cols);
+  const bool source_has_gipk = tabledef->is_gipk_present_on_source_table();
+  const bool replica_has_gipk =
+      table_has_generated_invisible_primary_key(table);
+
+  std::unique_ptr<cs::util::ReplicatedColumnsView> fields =
+      cs::util::ReplicatedColumnsViewFactory::
+          get_columns_view_with_inbound_filters(rli->info_thd, table, tabledef);
+
+  std::vector<int> col_to_slot(table->s->fields, -1);
+  int num_key_cols = 0;
+  for (uint idx = bitmap_get_first_set(key_cols); idx != MY_BIT_NONE;
+       idx = bitmap_get_next_set(key_cols, idx)) {
+    if (idx < col_to_slot.size()) col_to_slot[idx] = num_key_cols++;
+  }
+
+  struct Raw_slice {
+    bool present{false};
+    bool is_null{false};
+    const uchar *ptr{nullptr};
+    uint32 len{0};
+  };
+  std::vector<Raw_slice> bi_slices(num_key_cols);
+
+  struct Candidate_uk {
+    uint key_index{MAX_KEY};
+    bool nonnull{true};
+    std::vector<uint> cols;
+  };
+  std::vector<Candidate_uk> candidates;
+  std::vector<bool> is_candidate_uk_col(table->s->fields, false);
+  if (preferred_uk_index != nullptr && table->s->keys > 0) {
+    const Key_map usable = table->s->usable_indexes(current_thd);
+    for (uint key = 0; key < table->s->keys; ++key) {
+      const KEY *keyinfo = table->key_info + key;
+      if (!usable.is_set(key) ||
+          (keyinfo->flags & (HA_NOSAME | HA_NULL_PART_KEY)) !=
+              (HA_NOSAME | HA_NULL_PART_KEY) ||
+          !(table->file->index_flags(key, 0, true) & HA_READ_NEXT) ||
+          key == table->s->primary_key || keyinfo->is_functional_index() ||
+          (keyinfo->flags & HA_MULTI_VALUED_KEY)) {
+        continue;
+      }
+      bool all_present = true;
+      Candidate_uk cand;
+      cand.key_index = key;
+      cand.cols.reserve(keyinfo->actual_key_parts);
+      for (uint i = 0; i < keyinfo->actual_key_parts; ++i) {
+        const uint fieldnr = keyinfo->key_part[i].fieldnr - 1;
+        if (fieldnr >= local_bi_cols->n_bits || fieldnr >= table->s->fields ||
+            !bitmap_is_set(local_bi_cols, fieldnr)) {
+          all_present = false;
+          break;
+        }
+        cand.cols.push_back(fieldnr);
+      }
+      if (!all_present) continue;
+      for (uint col_idx : cand.cols) is_candidate_uk_col[col_idx] = true;
+      candidates.push_back(std::move(cand));
+    }
+  }
+
+  auto pick_preferred_uk = [&]() -> uint {
+    for (const auto &cand : candidates) {
+      if (cand.nonnull) return cand.key_index;
+    }
+    return MAX_KEY;
+  };
+
+  auto skip_extra_fields = [&](const uchar *&ptr, Bit_reader &null_bits,
+                               MY_BITMAP const *img, size_t start_col,
+                               Bit_reader *partial_bits,
+                               ulonglong event_value_options) -> bool {
+    for (size_t col_i = start_col; col_i < source_column_count; ++col_i) {
+      if (partial_bits != nullptr &&
+          (event_value_options & PARTIAL_JSON_UPDATES) != 0 &&
+          tabledef->type(col_i) == MYSQL_TYPE_JSON) {
+        partial_bits->get();
+      }
+      if (!bitmap_is_set(img, col_i)) continue;
+      if (null_bits.get()) continue;
+      if (ptr > rows_end) {
+        my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+        return true;
+      }
+      uint32 len = 0;
+      if (tabledef->calc_field_size_checked(col_i, ptr, rows_end - ptr, &len) !=
+          CALC_FIELD_SIZE_OK) {
+        my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+        return true;
+      }
+      ptr += len;
+    }
+    return false;
+  };
+
+  const uchar *pack_ptr = rows_start;
+  size_t row_count = 0;
+  bool any_change = false;
+
+  while (pack_ptr < rows_end) {
+    ++row_count;
+    for (auto &slice : bi_slices) slice.present = false;
+
+    // --- Before-image pass ---
+    Bit_reader bi_null_bits(pack_ptr);
+    pack_ptr = translate_beginning_of_raw_data(
+        pack_ptr, rows_end, bi_cols, bi_image_col_count, bi_null_bits, tabledef,
+        source_has_gipk, replica_has_gipk);
+    if (pack_ptr == nullptr) return true;
+
+    size_t last_source_pos = 0;
+    bool saw_field = false;
+    for (auto it = fields->begin();
+         it != fields->end() && it.translated_pos() != source_column_count;
+         ++it) {
+      const size_t col_i = it.translated_pos();
+      const size_t abs_pos = it.absolute_pos();
+      last_source_pos = col_i;
+      saw_field = true;
+
+      if (!bitmap_is_set(bi_cols, col_i)) continue;
+
+      const bool is_null = bi_null_bits.get();
+      const int slot =
+          (abs_pos < col_to_slot.size()) ? col_to_slot[abs_pos] : -1;
+
+      if (is_null) {
+        if (abs_pos < is_candidate_uk_col.size() &&
+            is_candidate_uk_col[abs_pos]) {
+          for (auto &cand : candidates) {
+            if (!cand.nonnull) continue;
+            for (uint c : cand.cols) {
+              if (c == abs_pos) {
+                cand.nonnull = false;
+                break;
+              }
+            }
+          }
+        }
+        if (slot >= 0) bi_slices[slot] = {true, true, nullptr, 0};
+      } else {
+        if (pack_ptr > rows_end) {
+          my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+          return true;
+        }
+        uint32 len = 0;
+        if (tabledef->calc_field_size_checked(col_i, pack_ptr,
+                                              rows_end - pack_ptr,
+                                              &len) != CALC_FIELD_SIZE_OK) {
+          my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+          return true;
+        }
+        Field *conv_field = conv_table ? conv_table->field[abs_pos] : nullptr;
+        Field *const f = conv_field ? conv_field : *it;
+        if (len > f->max_packed_col_length()) {
+          my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+          return true;
+        }
+        if (slot >= 0) {
+          if (tabledef->type(col_i) == MYSQL_TYPE_DECIMAL) any_change = true;
+          bi_slices[slot] = {true, false, pack_ptr, len};
+        }
+        pack_ptr += len;
+      }
+    }
+
+    const size_t bi_extra_start =
+        saw_field ? (last_source_pos + 1)
+                  : ((source_has_gipk && !replica_has_gipk) ? 1 : 0);
+    if (skip_extra_fields(pack_ptr, bi_null_bits, bi_cols, bi_extra_start,
+                          nullptr, 0)) {
+      return true;
+    }
+    assert(bi_null_bits.tell() == bi_image_col_count);
+
+    // --- After-image pass ---
+    Bit_reader partial_bits;
+    ulonglong event_value_options = 0;
+    if (event_has_value_options) {
+      pack_ptr =
+          start_partial_bit_reader(pack_ptr, rows_end - pack_ptr, tabledef,
+                                   &partial_bits, &event_value_options);
+      if (pack_ptr == nullptr) return true;
+    }
+
+    Bit_reader ai_null_bits(pack_ptr);
+    pack_ptr = translate_beginning_of_raw_data(
+        pack_ptr, rows_end, ai_cols, ai_image_col_count, ai_null_bits, tabledef,
+        source_has_gipk, replica_has_gipk);
+    if (pack_ptr == nullptr) return true;
+
+    last_source_pos = 0;
+    saw_field = false;
+    for (auto it = fields->begin();
+         it != fields->end() && it.translated_pos() != source_column_count;
+         ++it) {
+      const size_t col_i = it.translated_pos();
+      const size_t abs_pos = it.absolute_pos();
+      last_source_pos = col_i;
+      saw_field = true;
+
+      bool is_partial_json = false;
+      if ((event_value_options & PARTIAL_JSON_UPDATES) != 0 &&
+          tabledef->type(col_i) == MYSQL_TYPE_JSON) {
+        is_partial_json = partial_bits.get();
+      }
+
+      if (!bitmap_is_set(ai_cols, col_i)) continue;
+
+      const bool is_null = ai_null_bits.get();
+      const int slot =
+          (abs_pos < col_to_slot.size()) ? col_to_slot[abs_pos] : -1;
+
+      if (is_null) {
+        if (slot >= 0 && (!bi_slices[slot].present || !bi_slices[slot].is_null))
+          any_change = true;
+      } else {
+        if (pack_ptr > rows_end) {
+          my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+          return true;
+        }
+        uint32 len = 0;
+        if (tabledef->calc_field_size_checked(col_i, pack_ptr,
+                                              rows_end - pack_ptr,
+                                              &len) != CALC_FIELD_SIZE_OK) {
+          my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+          return true;
+        }
+        Field *conv_field = conv_table ? conv_table->field[abs_pos] : nullptr;
+        Field *const f = conv_field ? conv_field : *it;
+        if (len > f->max_packed_col_length()) {
+          my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
+          return true;
+        }
+        if (slot >= 0 && !any_change) {
+          if (is_partial_json || !bi_slices[slot].present ||
+              bi_slices[slot].is_null || bi_slices[slot].len != len ||
+              std::memcmp(bi_slices[slot].ptr, pack_ptr, len) != 0) {
+            any_change = true;
+          }
+        }
+        pack_ptr += len;
+      }
+    }
+
+    const size_t ai_extra_start =
+        saw_field ? (last_source_pos + 1)
+                  : ((source_has_gipk && !replica_has_gipk) ? 1 : 0);
+    if (skip_extra_fields(pack_ptr, ai_null_bits, ai_cols, ai_extra_start,
+                          event_has_value_options ? &partial_bits : nullptr,
+                          event_value_options)) {
+      return true;
+    }
+    assert(ai_null_bits.tell() == ai_image_col_count);
+
+    if (any_change && (row_count >= 2 || pack_ptr < rows_end)) {
+      *unique_key_may_change = true;
+      if (preferred_uk_index != nullptr)
+        *preferred_uk_index = pick_preferred_uk();
+      return false;
+    }
+  }
+
+  *unique_key_may_change = (row_count >= 2) && any_change;
+  if (*unique_key_may_change && preferred_uk_index != nullptr)
+    *preferred_uk_index = pick_preferred_uk();
   return false;
 }
 
