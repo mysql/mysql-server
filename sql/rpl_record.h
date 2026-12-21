@@ -205,6 +205,40 @@ const uchar *translate_beginning_of_raw_data(
     MY_BITMAP const *column_image, size_t column_count, Bit_reader &null_bits,
     table_def *tabledef, bool source_has_gipk, bool replica_has_gipk);
 
+/**
+  Inspect raw packed before- and after-images of an UPDATE_ROWS_EVENT to check
+  whether any column that can affect a unique constraint changes across the
+  event, without unpacking fields or evaluating generated columns.
+
+  For single-row events, row reordering is impossible, so
+  *unique_key_may_change is left false. When multiple rows are present and a
+  unique key dependency may change, *preferred_uk_index (if non-null) is set
+  to the first usable visible nullable unique index whose before-image key
+  parts were all non-NULL in the scanned rows, or MAX_KEY if none qualifies.
+
+  @param[in]  rli                     Relay log info providing table metadata.
+  @param[in]  table                   Replica table being updated.
+  @param[in]  source_column_count     Number of columns in the source event.
+  @param[in]  rows_start              Start of packed (BI, AI) row pairs.
+  @param[in]  rows_end                End of the packed row buffer.
+  @param[in]  bi_cols                 Source before-image column bitmap.
+  @param[in]  ai_cols                 Source after-image column bitmap.
+  @param[in]  local_bi_cols           Local replica before-image column bitmap.
+  @param[in]  key_cols                Local columns that affect unique keys.
+  @param[in]  event_has_value_options True for PARTIAL_UPDATE_ROWS_EVENT.
+  @param[out] unique_key_may_change   Set true if event order must be kept.
+  @param[out] preferred_uk_index      Optional preferred fallback index.
+
+  @returns false on success, true on error (error already reported via
+  my_error).
+ */
+bool check_update_unique_key_changes(
+    Relay_log_info const *rli, TABLE *table, uint source_column_count,
+    uchar const *rows_start, uchar const *rows_end, MY_BITMAP const *bi_cols,
+    MY_BITMAP const *ai_cols, MY_BITMAP const *local_bi_cols,
+    MY_BITMAP const *key_cols, bool event_has_value_options,
+    bool *unique_key_may_change, uint *preferred_uk_index);
+
 // Fill table's record[0] with default values.
 int prepare_record(TABLE *const table, const MY_BITMAP *cols, const bool check);
 #endif
