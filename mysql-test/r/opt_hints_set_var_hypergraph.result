@@ -743,9 +743,9 @@ FLUSH STATUS;
 SELECT /*+ SET_VAR(tmp_table_size=1024) */ COUNT(DISTINCT a) FROM t1;
 COUNT(DISTINCT a)
 128
-SHOW STATUS LIKE 'Created_tmp_files';
+SHOW STATUS LIKE 'Created_tmp_disk_tables';
 Variable_name	Value
-Created_tmp_files	1
+Created_tmp_disk_tables	1
 DROP TABLE t1;
 CALL test_hint("SET_VAR(tmp_table_size=1024)", "tmp_table_size");
 VARIABLE_VALUE

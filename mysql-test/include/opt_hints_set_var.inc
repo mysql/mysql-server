@@ -425,7 +425,10 @@ CALL test_hint("SET_VAR(sql_select_limit=1)", "sql_select_limit");
 SELECT /*+ SET_VAR(timestamp=1322115328) */ CAST(UNIX_TIMESTAMP() AS TIME);
 
 # Testing tmp_table_size variable,
-# 'Created_tmp_files' status variable changes its value with the hint.
+# 'Created_tmp_disk_tables' status variable changes its value with the hint.
+# The hinted small tmp_table_size makes the temporary table created for
+# COUNT(DISTINCT) overflow, so it falls back to an on-disk InnoDB temporary
+# table. Without the hint the table stays in memory.
 CREATE TABLE t1 (a INT);
 INSERT INTO t1 VALUES (1),(2),(3),(4),(5),(6),(7),(8);
 INSERT INTO t1 SELECT a+8 FROM t1;
@@ -435,7 +438,7 @@ INSERT INTO t1 SELECT a+64 FROM t1;
 INSERT INTO t1 VALUE(NULL);
 FLUSH STATUS;
 SELECT /*+ SET_VAR(tmp_table_size=1024) */ COUNT(DISTINCT a) FROM t1;
-SHOW STATUS LIKE 'Created_tmp_files';
+SHOW STATUS LIKE 'Created_tmp_disk_tables';
 DROP TABLE t1;
 CALL test_hint("SET_VAR(tmp_table_size=1024)", "tmp_table_size");
 

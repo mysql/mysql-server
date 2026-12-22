@@ -76,9 +76,6 @@ while($counter < $max_counter){
   SELECT c1, COUNT(DISTINCT(c2)) FROM lob_table GROUP BY c1;
   --echo
 
-  if($counter > 1) {
-    --echo # Count of Created_tmp_disk_tables is not changed due to Bug#36845804
-  }
   CALL print_status_variables('session');
   if($counter > 1) {
     --echo # TempTable_count_hit_max_ram is 7 because statements to show these
@@ -180,7 +177,7 @@ while($counter < $max_counter){
   SELECT c1, COUNT(DISTINCT(c2)) FROM lob_table GROUP BY c1;
   --echo
 
-  --echo # Count of Created_tmp_disk_tables is not changed due to Bug#36845804
+  --echo # Created_tmp_disk_tables counts the on-disk InnoDB temporary table
   CALL print_status_variables('session');
   CALL print_status_variables('global');
   inc $counter;
@@ -215,7 +212,7 @@ SELECT c1, COUNT(DISTINCT(c2)) FROM lob_table GROUP BY c1;
 --echo # where table size exceeded the tmp_table_size
 
 --echo
---echo # Count of Created_tmp_disk_tables is not changed due to Bug#36845804
+--echo # Created_tmp_disk_tables counts the on-disk InnoDB temporary table
 CALL print_status_variables('session');
 # Test the PFS session status table as well
 # Hypergraph has a different plan for the performance schema query. It
