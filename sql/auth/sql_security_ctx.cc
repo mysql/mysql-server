@@ -595,8 +595,8 @@ Access_bitmask Security_context::procedure_acl(LEX_CSTRING db,
     append_identifier_with_backtick(&q_name, db.str, db.length);
     q_name.append(".");
     std::string name(procedure_name.str, procedure_name.length);
-    my_casedn_str(files_charset_info, &name[0]);
-    append_identifier_with_backtick(&q_name, name.c_str(), name.length());
+    const size_t name_length = my_casedn_str(files_charset_info, name.data());
+    append_identifier_with_backtick(&q_name, name.c_str(), name_length);
     it = m_acl_map->sp_acls()->find(q_name.c_ptr());
     if (it == m_acl_map->sp_acls()->end()) return 0;
     return filter_access(it->second, q_name.c_ptr());
@@ -612,8 +612,8 @@ Access_bitmask Security_context::function_acl(LEX_CSTRING db,
     append_identifier_with_backtick(&q_name, db.str, db.length);
     q_name.append(".");
     std::string name(func_name.str, func_name.length);
-    my_casedn_str(files_charset_info, &name[0]);
-    append_identifier_with_backtick(&q_name, name.c_str(), name.length());
+    const size_t name_length = my_casedn_str(files_charset_info, name.data());
+    append_identifier_with_backtick(&q_name, name.c_str(), name_length);
     SP_access_map::iterator it;
     it = m_acl_map->func_acls()->find(q_name.c_ptr());
     if (it == m_acl_map->func_acls()->end()) return 0;
@@ -628,8 +628,8 @@ Access_bitmask Security_context::library_acl(LEX_CSTRING db,
   append_identifier_with_backtick(&q_name, db.str, db.length);
   q_name.append(".");
   std::string name(lib_name.str, lib_name.length);
-  my_casedn_str(files_charset_info, &name[0]);
-  append_identifier_with_backtick(&q_name, name.c_str(), name.length());
+  const size_t name_length = my_casedn_str(files_charset_info, name.data());
+  append_identifier_with_backtick(&q_name, name.c_str(), name_length);
   SP_access_map::iterator it;
   it = m_acl_map->lib_acls()->find(q_name.c_ptr());
   if (it == m_acl_map->lib_acls()->end()) return 0;
