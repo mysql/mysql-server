@@ -488,7 +488,7 @@ void Security_context::get_active_roles(THD *thd, List<LEX_USER> &list) {
 
   Otherwise, we take a look at each db in second list
   and compare incoming database name against it.
-  If patial_revokes is OFF, use_pattern_scan flag is
+  If partial_revokes is OFF, db_is_pattern flag is
   passed to wild_compare. This would allow incoming
   database name like db1name to match against wild card
   db entry db_name/db%name.
@@ -496,14 +496,14 @@ void Security_context::get_active_roles(THD *thd, List<LEX_USER> &list) {
   @note  This function should not be used outside ACL subsystem code (sql/auth).
   Use check_db_level_access() instead.
 
-  @param [in] db               Name of the database
-  @param [in] use_pattern_scan Flag to treat database name as pattern
+  @param [in] db            Name of the database
+  @param [in] db_is_pattern Flag to treat database name as pattern
 
   @returns Access granted to user for given database
 */
 
 Access_bitmask Security_context::db_acl(LEX_CSTRING db,
-                                        bool use_pattern_scan) const {
+                                        bool db_is_pattern) const {
   DBUG_TRACE;
   if (m_acl_map == nullptr || db.length == 0) return 0;
 
@@ -521,7 +521,7 @@ Access_bitmask Security_context::db_acl(LEX_CSTRING db,
               ? (my_strcasecmp(system_charset_info, db.str,
                                it->first.c_str()) == 0)
               : (wild_compare(db.str, db.length, it->first.c_str(),
-                              it->first.size(), use_pattern_scan)) == 0) {
+                              it->first.size(), db_is_pattern)) == 0) {
         DBUG_PRINT("info", ("Found matching db pattern %s for key %s",
                             it->first.c_str(), key.c_str()));
         access |= it->second;
@@ -671,7 +671,7 @@ bool Security_context::has_with_admin_acl(const LEX_CSTRING &role_name,
 }
 
 bool Security_context::any_sp_acl(const LEX_CSTRING &db) {
-  if ((db_acl(db, true) & PROC_ACLS) != 0) return true;
+  if ((db_acl(db) & PROC_ACLS) != 0) return true;
   SP_access_map::iterator it = m_acl_map->sp_acls()->begin();
   for (; it != m_acl_map->sp_acls()->end(); ++it) {
     String id_db;
@@ -686,7 +686,7 @@ bool Security_context::any_sp_acl(const LEX_CSTRING &db) {
 }
 
 bool Security_context::any_table_acl(const LEX_CSTRING &db) {
-  if ((db_acl(db, true) & TABLE_ACLS) != 0) return true;
+  if ((db_acl(db) & TABLE_ACLS) != 0) return true;
   Table_access_map::iterator table_it = m_acl_map->table_acls()->begin();
   for (; table_it != m_acl_map->table_acls()->end(); ++table_it) {
     String id_db;
