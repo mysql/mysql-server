@@ -1,0 +1,29 @@
+CREATE TABLE t (id INT PRIMARY KEY, v INT) ENGINE=DuckDB;
+INSERT INTO t VALUES (1,10),(2,20);
+SET SESSION sql_safe_updates=ON;
+UPDATE t SET v=30;
+ERROR HY000: You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. MySQL cannot verify key access for a DuckDB update or delete.
+DELETE FROM t WHERE v=10;
+ERROR HY000: You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. MySQL cannot verify key access for a DuckDB update or delete.
+UPDATE t SET v=30 WHERE id=1;
+ERROR HY000: You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column. MySQL cannot verify key access for a DuckDB update or delete.
+UPDATE t SET v=30 LIMIT 1;
+ERROR HY000: [DuckDB] Parser Error: syntax error at or near "LIMIT"
+
+LINE 1: UPDATE t SET v=30 LIMIT 1
+                          ^.
+DELETE FROM t LIMIT 1;
+ERROR HY000: [DuckDB] Parser Error: syntax error at or near "LIMIT"
+
+LINE 1: DELETE FROM t LIMIT 1
+                      ^.
+SELECT id,v FROM t ORDER BY id;
+id	v
+1	10
+2	20
+SET SESSION sql_safe_updates=OFF;
+DELETE FROM t WHERE id=1;
+SELECT id,v FROM t;
+id	v
+2	20
+DROP TABLE t;

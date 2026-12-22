@@ -1,0 +1,14 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2),(3);
+PREPARE stmt FROM 'SELECT id FROM t ORDER BY id';
+PREPARE with_limit FROM 'SELECT id FROM t ORDER BY id LIMIT ? OFFSET ?';
+CREATE PROCEDURE list_all() SELECT id FROM t ORDER BY id;
+SET SESSION duckdb_sql_normalization=OFF;
+--source suite/duckdb/include/select_limit.inc
+SET SESSION duckdb_sql_normalization=ON;
+--source suite/duckdb/include/select_limit.inc
+SET SESSION sql_select_limit=DEFAULT;
+DEALLOCATE PREPARE stmt;
+DEALLOCATE PREPARE with_limit;
+DROP PROCEDURE list_all;
+DROP TABLE t;

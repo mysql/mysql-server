@@ -591,7 +591,11 @@ class String {
     m_length += arg_length;
     return false;
   }
+#ifdef HAVE_DUCKDB
+  void print(String *print, bool duckdb_rewrite = false) const;
+#else
   void print(String *print) const;
+#endif  // HAVE_DUCKDB
 
   /* Swap two string objects. Efficient way to exchange data without memcpy. */
   void swap(String &s) noexcept;

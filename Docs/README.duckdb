@@ -1,0 +1,102 @@
+DuckDB build configuration
+==========================
+
+WITH_DUCKDB_STORAGE_ENGINE defaults to OFF. Enable it for a Linux server with
+
+  cmake -S . -B build -DWITH_DUCKDB_STORAGE_ENGINE=ON
+
+CMake verifies the SHA-256 of extra/duckdb/duckdb-8a66223119.tar.xz, extracts
+it in the build directory and applies extra/duckdb/patches/*.patch in filename
+order using GNU patch. The archive contains the pinned AliSQL source tree,
+including its licenses. Docs/duckdb-port-audit.json records the source revision,
+tree and archive digest. Configuration and compilation use local sources.
+Changes to the archive or patches produce a new build-directory source tree.
+
+The server statically links DuckDB with core_functions, JSON, ICU and Parquet.
+External extension installation and loading are disabled. Set duckdb_mode=ON
+at server startup to use ENGINE=DuckDB tables. The setting defaults to NONE.
+An enabled build also provides CALL dbms_duckdb.query(sql).
+
+Native-only and client-only builds skip archive verification, extraction and
+linking. Native-only servers require a data directory whose tables can be
+opened with the compiled storage engines. mysqlbinlog can still read the
+DuckDB status metadata in logs from an enabled server.
+
+Transaction errors
+==================
+
+DuckDB does not implement statement-level undo. When the server rolls back a
+statement involving DuckDB inside a multi-statement transaction, it rolls back
+the complete transaction, including earlier statements, pending DuckDB batches,
+other transactional engines and the transaction's binlog cache. The original
+statement error is returned. Applications must retry the complete transaction.
+
+  duckdb.statement_rollback
+    Covers explicit transactions, autocommit disabled, autocommit errors and
+    connection reuse with batching and binary logging both enabled and disabled.
+
+The embedded DuckDB backend does not support savepoints. Once DuckDB has joined
+a transaction, SAVEPOINT returns ER_CHECK_NOT_IMPLEMENTED. It does not create a
+savepoint that silently ignores later ROLLBACK TO SAVEPOINT operations.
+
+A savepoint created before the transaction first uses DuckDB remains valid:
+MySQL rolls back all DuckDB work when rolling back to that earlier savepoint,
+and applies the existing savepoint normally to engines already participating.
+
+  duckdb.savepoint_unsupported
+    Checks explicit rejection, rollback to an earlier savepoint and native
+    InnoDB savepoints with DuckDB batching enabled and disabled.
+
+ALTER TABLE and implicit date defaults
+======================================
+
+Adding a DATE or DATETIME NOT NULL column without DEFAULT uses ALGORITHM=COPY.
+The SQL layer checks whether existing rows may receive implicit zero dates:
+non-strict mode permits them, while strict mode with NO_ZERO_DATE rejects the
+operation on a non-empty table. Empty tables can be altered in either mode.
+Explicit INSTANT or INPLACE requests for these operations report an unsupported
+algorithm error. Other eligible column operations can still use INSTANT.
+
+  duckdb.alter_temporal_default
+    Covers the original crash, strict-mode rejection, empty tables, explicit
+    algorithms and default-value parity with InnoDB.
+
+Initialization and regression coverage
+======================================
+
+DuckDB initialization is serialized by the manager mutex. The database object
+is published only after timezone mappings and MySQL UDF registration succeed.
+A failed initialization destroys its local database object before another
+connection can retry initialization.
+
+  duckdb.concurrent_initialization
+    Injects a failure before publication, then retries on the same connection
+    while a second connection waits. Both must see the registered JSON UDF.
+
+  main.duckdb_build_disabled
+    Runs in OFF builds. Checks the absent engine, variables and native
+    procedure, then exercises native InnoDB transactions and prepared queries.
+
+  duckdb.variables_catalog
+    Checks the exact public variable names supplied by the optional engine.
+    Generic help and variable-coverage tests exclude these optional entries;
+    the persisted-variable test keeps separate strict ON/OFF counts.
+
+Query execution
+===============
+
+DuckDB uses the effective MySQL SQL_SELECT_LIMIT for the outermost SELECT.
+An explicit LIMIT overrides the session setting. LIMIT 18446744073709551615
+keeps any OFFSET and allows all remaining rows.
+
+A DuckDB SELECT that requests row locks or an INTO destination returns
+ER_CHECK_NOT_IMPLEMENTED. Both SQL normalization settings apply this check.
+With sql_safe_updates enabled, MySQL rejects direct DuckDB UPDATE and DELETE
+without a LIMIT because there is no MySQL access plan to verify key use.
+A LIMIT remains subject to the backend's supported DML syntax.
+
+Direct UPDATE, DELETE and DuckDB-to-DuckDB INSERT ... SELECT reject a
+matching row trigger with ER_CHECK_NOT_IMPLEMENTED. MySQL still invokes
+triggers for row-by-row INSERT. Direct writes and the INSERT ... SELECT
+path for ALTER TABLE validate the affected-row count and check for a final
+fetch error before reporting success.

@@ -419,7 +419,14 @@ int Gtid_table_persistor::save(const Gtid_set *gtid_set, bool compress) {
   ret = error = save(table, gtid_set);
 
 end:
-  const int deinit_ret = table_access_ctx.deinit(thd, table, 0 != error, true);
+#ifdef HAVE_DUCKDB
+  // Persist batch GTIDs without committing the enclosing DuckDB transaction.
+  const bool need_commit = !thd->multi_trx_in_batch();
+#else
+  constexpr bool need_commit = true;
+#endif
+  const int deinit_ret =
+      table_access_ctx.deinit(thd, table, 0 != error, need_commit);
 
   if (!ret && deinit_ret) ret = -1;
 

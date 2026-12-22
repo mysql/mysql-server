@@ -1,0 +1,40 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -457,6 +457,9 @@
+ option(BUILD_SHELL "Build the DuckDB Shell and SQLite API Wrappers" TRUE)
+ option(DISABLE_THREADS "Disable support for multi-threading" FALSE)
+ option(DISABLE_EXTENSION_LOAD "Disable support for loading and installing extensions" FALSE)
++if(DISABLE_EXTENSION_LOAD)
++  add_compile_definitions(DUCKDB_DISABLE_EXTENSION_LOAD)
++endif()
+ option(DISABLE_STR_INLINE "Debug setting: disable inlining of strings" FALSE)
+ option(DISABLE_MEMORY_SAFETY "Debug setting: disable memory access checks at runtime" FALSE)
+ option(DISABLE_ASSERTIONS "Debug setting: disable assertions" FALSE)
+--- a/extension/CMakeLists.txt
++++ b/extension/CMakeLists.txt
+@@ -85,10 +85,6 @@
+   endif()
+ endforeach()
+ 
+-if(${DISABLE_EXTENSION_LOAD})
+-  add_definitions(-DDUCKDB_DISABLE_EXTENSION_LOAD)
+-endif()
+-
+ if(NOT ${EXT_TEST_PATH_LIST} STREQUAL "")
+   string(SUBSTRING ${EXT_TEST_PATH_LIST} 1 -1 EXT_TEST_PATH_INITIALIZER)
+ endif()
+--- a/src/main/http/http_util.cpp
++++ b/src/main/http/http_util.cpp
+@@ -10,11 +10,8 @@
+ #include "duckdb/main/database_file_opener.hpp"
+ #include "duckdb/main/settings.hpp"
+ 
+-#ifndef DISABLE_DUCKDB_REMOTE_INSTALL
+-#ifndef DUCKDB_DISABLE_EXTENSION_LOAD
++// HTTPUtil also uses httplib when loading external extensions is disabled.
+ #include "httplib.hpp"
+-#endif
+-#endif
+ #ifndef DUCKDB_NO_THREADS
+ #include <chrono>
+ #include <thread>

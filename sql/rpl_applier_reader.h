@@ -28,6 +28,10 @@
 #include "sql/binlog.h"
 #include "sql/binlog_reader.h"
 
+#ifdef HAVE_DUCKDB
+extern bool duckdb_commit_multi_trx_due_to_reader;
+#endif  // HAVE_DUCKDB
+
 class Relay_log_info;
 
 /**

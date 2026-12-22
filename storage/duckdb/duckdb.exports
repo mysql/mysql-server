@@ -1,0 +1,4 @@
+/* C++ instances emitted by the MySQL adapter can also contain DuckDB types. */
+{
+  local: _Z*6duckdb*;
+};

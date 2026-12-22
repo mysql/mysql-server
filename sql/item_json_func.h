@@ -264,8 +264,14 @@ bool json_value(Item *arg, Json_wrapper *result, bool *has_value);
   @param[out] wrapper       the JSON value wrapper
   @returns false if we found a value or NULL, true if not.
 */
+#ifdef HAVE_DUCKDB
+bool get_json_wrapper(Item **args, uint arg_idx, String *str,
+                      const char *func_name, Json_wrapper *wrapper,
+                      bool caller_is_duckdb = false);
+#else
 bool get_json_wrapper(Item **args, uint arg_idx, String *str,
                       const char *func_name, Json_wrapper *wrapper);
+#endif  // HAVE_DUCKDB
 
 /**
   Convert Json values or MySQL values to JSON.
@@ -557,6 +563,9 @@ class Item_func_json_depth final : public Item_int_func {
   }
 
   longlong val_int() override;
+#ifdef HAVE_DUCKDB
+  bool m_caller_is_duckdb = false;
+#endif  // HAVE_DUCKDB
 };
 
 /**
@@ -1001,6 +1010,11 @@ class Item_func_json_unquote : public Item_str_func {
   }
 
   String *val_str(String *str) override;
+#ifdef HAVE_DUCKDB
+  void print(const THD *thd, String *str,
+             enum_query_type query_type) const override;
+  bool m_caller_is_duckdb = false;
+#endif  // HAVE_DUCKDB
 };
 
 /**
@@ -1154,6 +1168,9 @@ class Item_func_json_overlaps : public Item_bool_func {
   enum_const_item_cache can_cache_json_arg(Item *arg) override {
     return (arg == args[0] || arg == args[1]) ? CACHE_JSON_VALUE : CACHE_NONE;
   }
+#ifdef HAVE_DUCKDB
+  bool m_caller_is_duckdb = false;
+#endif  // HAVE_DUCKDB
 };
 
 class Item_func_member_of : public Item_bool_func {

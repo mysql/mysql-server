@@ -31,6 +31,11 @@
 #include <string>
 #include <utility>
 
+#include "my_config.h"
+#ifdef HAVE_DUCKDB
+#include "sql/mysqld.h"
+#endif
+#include "mysql/strings/m_ctype.h"  // CHARSET_INFO.
 #include "sql/current_thd.h"
 #include "sql/regexp/errors.h"
 #include "sql/sql_class.h"  // THD
@@ -85,7 +90,11 @@ class Regexp_engine {
     ICU API docs for the definition of time limit.
   */
   Regexp_engine(const std::u16string &pattern, uint flags, int stack_limit,
+#ifdef HAVE_DUCKDB
+                int time_limit, bool caller_is_duckdb = false) {
+#else
                 int time_limit) {
+#endif  // HAVE_DUCKDB
     UParseError error;
     auto upattern = pattern.data();
     int length = pattern.size();
@@ -93,13 +102,22 @@ class Regexp_engine {
                        &error, &m_error_code);
     uregex_setStackLimit(m_re, stack_limit, &m_error_code);
     uregex_setTimeLimit(m_re, time_limit, &m_error_code);
+#ifdef HAVE_DUCKDB
+    // DuckDB workers may run without a MySQL THD for the ICU callback.
+    if (!caller_is_duckdb) {
+      uregex_setMatchCallback(m_re, QueryNotKilled, current_thd, &m_error_code);
+    }
+    m_caller_is_duckdb = caller_is_duckdb;
+    check_icu_status(m_error_code, &error, m_caller_is_duckdb);
+#else
     uregex_setMatchCallback(m_re, QueryNotKilled, current_thd, &m_error_code);
     check_icu_status(m_error_code, &error);
+#endif  // HAVE_DUCKDB
   }
 
   uint flags() {
     uint flags = uregex_flags(m_re, &m_error_code);
-    check_icu_status(m_error_code);
+    CheckError();
     return flags;
   }
 
@@ -169,7 +187,13 @@ class Regexp_engine {
     return U_SUCCESS(m_error_code) && m_error_code != U_ZERO_ERROR;
   }
   bool IsError() const { return U_FAILURE(m_error_code); }
+#ifdef HAVE_DUCKDB
+  bool CheckError() const {
+    return check_icu_status(m_error_code, nullptr, m_caller_is_duckdb);
+  }
+#else
   bool CheckError() const { return check_icu_status(m_error_code); }
+#endif  // HAVE_DUCKDB
 
   virtual ~Regexp_engine() { uregex_close(m_re); }
 
@@ -178,6 +202,11 @@ class Regexp_engine {
     beyond this size, and an error will be thrown if the limit is reached.
   */
   size_t HardLimit() {
+#ifdef HAVE_DUCKDB
+    if (m_caller_is_duckdb) {
+      return global_system_variables.max_allowed_packet / sizeof(UChar);
+    }
+#endif  // HAVE_DUCKDB
     return current_thd->variables.max_allowed_packet / sizeof(UChar);
   }
 
@@ -248,6 +277,10 @@ class Regexp_engine {
     data.
   */
   int m_replace_buffer_pos = 0;
+#ifdef HAVE_DUCKDB
+
+  bool m_caller_is_duckdb = false;
+#endif  // HAVE_DUCKDB
 };
 
 }  // namespace regexp

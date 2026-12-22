@@ -1,0 +1,15 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+SET @saved_value=42;
+SET SESSION duckdb_sql_normalization=OFF;
+SELECT id INTO @saved_value FROM t;
+ERROR 42000: The storage engine for the table doesn't support SELECT INTO on DuckDB tables
+SET SESSION duckdb_sql_normalization=ON;
+SELECT id FROM t INTO @saved_value;
+ERROR 42000: The storage engine for the table doesn't support SELECT INTO on DuckDB tables
+SELECT @saved_value;
+@saved_value
+42
+SELECT id FROM t INTO OUTFILE 'unused_duckdb_into.txt';
+ERROR 42000: The storage engine for the table doesn't support SELECT INTO on DuckDB tables
+DROP TABLE t;

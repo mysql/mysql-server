@@ -1,0 +1,27 @@
+--source include/have_debug.inc
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+BEGIN;
+SET SESSION debug='+d,duckdb_fail_begin';
+--error ER_DUCKDB_QUERY_ERROR
+INSERT INTO t VALUES (2);
+SET SESSION debug='-d,duckdb_fail_begin';
+ROLLBACK;
+BEGIN;
+INSERT INTO t VALUES (3);
+COMMIT;
+SELECT id FROM t ORDER BY id;
+DROP TABLE t;
+
+# An InnoDB-only transaction also records the binlog position in DuckDB.
+CREATE TABLE native_t (id INT PRIMARY KEY) ENGINE=InnoDB;
+BEGIN;
+INSERT INTO native_t VALUES (1);
+SET SESSION debug='+d,duckdb_fail_begin';
+--error ER_DUCKDB_QUERY_ERROR
+COMMIT;
+SET SESSION debug='-d,duckdb_fail_begin';
+SELECT COUNT(*) AS committed_rows FROM native_t;
+INSERT INTO native_t VALUES (2);
+SELECT id FROM native_t;
+DROP TABLE native_t;

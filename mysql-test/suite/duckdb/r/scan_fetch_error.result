@@ -1,0 +1,15 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2);
+SET SESSION duckdb_copy_data_between_tables_use_ins_sel=OFF;
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+ALTER TABLE t ADD COLUMN marker INT DEFAULT 3, ALGORITHM=COPY;
+ERROR HY000: [DuckDB] Execute sql failed. injected DuckDB fetch failure
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SHOW COLUMNS FROM t;
+Field	Type	Null	Key	Default	Extra
+id	int	NO	PRI	NULL	
+SELECT id FROM t ORDER BY id;
+id
+1
+2
+DROP TABLE t;

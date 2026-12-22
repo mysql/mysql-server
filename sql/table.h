@@ -1716,6 +1716,9 @@ struct TABLE {
 
   /* containers */
   MY_BITMAP def_read_set, def_write_set, tmp_set, pack_row_tmp_set;
+#ifdef HAVE_DUCKDB
+  MY_BITMAP duckdb_pk_set;
+#endif
   /*
     Bitmap of fields that one or more query condition refers to. Only
     used if optimizer_condition_fanout_filter is turned 'on'.

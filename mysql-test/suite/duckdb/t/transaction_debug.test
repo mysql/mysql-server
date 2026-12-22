@@ -1,0 +1,23 @@
+# Intersect with the test source UUID independently of the server UUID order.
+--let $test_gtid_set= '0ccccccc-cccc-cccc-cccc-cccccccccccc:1-9223372036854775806'
+--let $filter_test_gtids= SELECT GTID_SUBTRACT(@@global.gtid_executed, GTID_SUBTRACT(@@global.gtid_executed, $test_gtid_set)) AS filtered_gtid
+--source include/have_debug.inc
+--source include/have_binlog_format_row.inc
+
+--echo # -----------------------------------------------------------------
+--echo #
+--echo # 1. binlog on, check 2pc
+--echo #
+--source suite/duckdb/include/transaction_2pc_debug.inc
+
+
+--echo # -----------------------------------------------------------------
+--echo #
+--echo # 2. binlog off, check 2pc
+--echo #
+
+--let $restart_parameters = "restart: --skip-log-bin"
+--source include/restart_mysqld.inc
+
+--source suite/duckdb/include/transaction_2pc_debug_no_binlog.inc
+

@@ -1,0 +1,31 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -104,6 +104,28 @@
+ target_link_libraries(duckdb PUBLIC ${DUCKDB_SYSTEM_LIBS})
+ link_extension_libraries(duckdb PRIVATE)
+ 
++# The embedding server consumes a single archive. Export the actual static
++# inputs to the DuckDB link rather than searching the build directory.
++if(MYSQL_DUCKDB_BUNDLE_MANIFEST)
++  set(bundle_targets duckdb_static duckdb_generated_extension_loader)
++  get_target_property(link_inputs duckdb LINK_LIBRARIES)
++  foreach(input IN LISTS link_inputs)
++    if(TARGET "${input}")
++      get_target_property(input_type "${input}" TYPE)
++      if(input_type STREQUAL "STATIC_LIBRARY")
++        list(APPEND bundle_targets "${input}")
++      endif()
++    endif()
++  endforeach()
++  list(REMOVE_DUPLICATES bundle_targets)
++  set(bundle_files "")
++  foreach(input IN LISTS bundle_targets)
++    string(APPEND bundle_files "$<TARGET_FILE:${input}>\n")
++  endforeach()
++  file(GENERATE OUTPUT "${MYSQL_DUCKDB_BUNDLE_MANIFEST}-$<CONFIG>.list" CONTENT "${bundle_files}")
++  add_custom_target(mysql_duckdb_bundle_inputs DEPENDS ${bundle_targets})
++endif()
++
+ link_threads(duckdb PUBLIC)
+ 
+ if(SET_DUCKDB_LIBRARY_VERSION)

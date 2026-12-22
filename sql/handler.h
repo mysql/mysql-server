@@ -686,6 +686,7 @@ enum legacy_db_type {
   DB_TYPE_PERFORMANCE_SCHEMA,
   DB_TYPE_TEMPTABLE,
   DB_TYPE_FIRST_DYNAMIC = 42,
+  DB_TYPE_DUCKDB,
   DB_TYPE_DEFAULT = 127  // Must be last
 };
 
@@ -1519,6 +1520,10 @@ typedef bool (*log_ddl_drop_schema_t)(handlerton *hton,
 
 typedef bool (*log_ddl_create_schema_t)(handlerton *hton,
                                         const char *schema_name);
+
+#ifdef HAVE_DUCKDB
+typedef void (*create_database_t)(handlerton *hton, char *db);
+#endif  // HAVE_DUCKDB
 
 typedef int (*panic_t)(handlerton *hton, enum ha_panic_function flag);
 
@@ -2904,6 +2909,9 @@ struct handlerton {
   drop_database_t drop_database;
   log_ddl_drop_schema_t log_ddl_drop_schema;
   log_ddl_create_schema_t log_ddl_create_schema;
+#ifdef HAVE_DUCKDB
+  create_database_t create_database;
+#endif  // HAVE_DUCKDB
   panic_t panic;
   start_consistent_snapshot_t start_consistent_snapshot;
   flush_logs_t flush_logs;
@@ -5204,8 +5212,13 @@ class handler {
     std::numeric_limits<uint64_t>::max()
     @returns true if there is an error, false otherwise.
   */
+#ifdef HAVE_DUCKDB
+  using Load_cbk = std::function<bool(void *cookie, uint nrows, void *rowdata,
+                                      uint64_t partition_id, void *other)>;
+#else
   using Load_cbk = std::function<bool(void *cookie, uint nrows, void *rowdata,
                                       uint64_t partition_id)>;
+#endif  // HAVE_DUCKDB
 
   /**
     This callback is called by each parallel load thread when processing
@@ -7772,6 +7785,9 @@ bool ha_log_ddl_drop_schema(const char *schema_name);
 */
 bool ha_log_ddl_create_schema(const char *schema_name);
 
+#ifdef HAVE_DUCKDB
+void ha_create_database(char *db);
+#endif  // HAVE_DUCKDB
 int ha_create_table(THD *thd, const char *path, const char *db,
                     const char *table_name, HA_CREATE_INFO *create_info,
                     bool update_create_info, bool is_temp_table,

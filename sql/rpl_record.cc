@@ -39,7 +39,10 @@
 #include "sql/current_thd.h"
 #include "sql/debug_sync.h"
 #include "sql/derror.h"  // ER_THD
-#include "sql/field.h"   // Field
+#ifdef HAVE_DUCKDB
+#include "sql/duckdb/duckdb_table.h"  // is_duckdb_table
+#endif                                // HAVE_DUCKDB
+#include "sql/field.h"                // Field
 #include "sql/log_event.h"
 #include "sql/rpl_rli.h"      // Relay_log_info
 #include "sql/rpl_utility.h"  // table_def
@@ -184,7 +187,12 @@ static bool unpack_field(const uchar **pack_ptr, Field *field, uint metadata,
     function is not called when applying updated records in
     replication.
   */
+#ifdef HAVE_DUCKDB
+  if (field->is_flag_set(BLOB_FLAG) &&
+      (down_cast<Field_blob *>(field))->get_keep_old_value())
+#else
   if (field->handle_old_value())
+#endif  // HAVE_DUCKDB
     (down_cast<Field_blob *>(field))->keep_old_value();
 
   if (is_partial_column) {
@@ -675,6 +683,12 @@ bool unpack_row(Relay_log_info const *rli, TABLE *table,
           my_error(ER_REPLICA_CORRUPT_EVENT, MYF(0));
           return true;
         }
+#ifdef HAVE_DUCKDB
+        if (row_image_type == enum_row_image_type::UPDATE_AI &&
+            myduck::is_duckdb_table(table) && f->is_flag_set(BLOB_FLAG)) {
+          (down_cast<Field_blob *>(f))->set_keep_old_value(true);
+        }
+#endif  // HAVE_DUCKDB
         if (only_seek)
           pack_ptr += len;
         else if (unpack_field(&pack_ptr, f, metadata, row_image_type,

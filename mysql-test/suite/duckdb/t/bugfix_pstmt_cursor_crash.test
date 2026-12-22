@@ -1,0 +1,13 @@
+--echo # An empty DuckDB cursor result must leave the C client ready for its next query.
+SELECT @@GLOBAL.duckdb_mode;
+SET @saved_extra_eof = @@GLOBAL.duckdb_psmt_cursor_send_extra_eof;
+
+# Each client opens a new session and inherits the global setting. Neither
+# session should receive the extra EOF reserved for older Connector/J clients.
+SET GLOBAL duckdb_psmt_cursor_send_extra_eof = ON;
+--exec $MYSQL_CLIENT_TEST -d -u root test_duckdb_pstmt_cursor > $MYSQLTEST_VARDIR/log/test_duckdb_pstmt_cursor.out.log 2>&1
+SET GLOBAL duckdb_psmt_cursor_send_extra_eof = OFF;
+--exec $MYSQL_CLIENT_TEST -d -u root test_duckdb_pstmt_cursor >> $MYSQLTEST_VARDIR/log/test_duckdb_pstmt_cursor.out.log 2>&1
+
+SET GLOBAL duckdb_psmt_cursor_send_extra_eof = @saved_extra_eof;
+DROP DATABASE client_test_db;

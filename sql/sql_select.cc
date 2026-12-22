@@ -70,6 +70,9 @@
 #include "sql/auth/sql_security_ctx.h"
 #include "sql/current_thd.h"
 #include "sql/debug_sync.h"  // DEBUG_SYNC
+#ifdef HAVE_DUCKDB
+#include "sql/duckdb/duckdb_context.h"
+#endif
 #include "sql/enum_query_type.h"
 #include "sql/error_handler.h"  // Ignore_error_handler
 #include "sql/field.h"
@@ -99,6 +102,7 @@
 #include "sql/opt_trace.h"
 #include "sql/opt_trace_context.h"
 #include "sql/parse_tree_node_base.h"
+#include "sql/protocol.h"
 #include "sql/query_options.h"
 #include "sql/query_result.h"
 #include "sql/range_optimizer/path_helpers.h"
@@ -130,6 +134,11 @@
 #include "sql_string.h"
 #include "template_utils.h"
 #include "thr_lock.h"
+
+#ifdef HAVE_DUCKDB
+#include "sql/duckdb/duckdb_query.h"  // duckdb_query
+#include "sql/duckdb/duckdb_table.h"  // is_duckdb_table
+#endif
 
 using std::max;
 using std::min;
@@ -570,6 +579,49 @@ bool Sql_cmd_dml::prepare(THD *thd) {
   lex->set_using_hypergraph_optimizer(
       thd->optimizer_switch_flag(OPTIMIZER_SWITCH_HYPERGRAPH_OPTIMIZER));
 
+#ifdef HAVE_DUCKDB
+  if (lex->sql_command == SQLCOM_SELECT) {
+    bool exist_duckdb_table = false;
+    bool exist_other_table = false;
+    Table_ref *non_duckdb_table;
+    Table_ref *duckdb_table;
+    lex->check_table_engine_type(exist_duckdb_table, exist_other_table,
+                                 &non_duckdb_table, &duckdb_table);
+    if (exist_duckdb_table && exist_other_table) {
+      char ebuff[512];
+      snprintf(
+          ebuff, sizeof(ebuff),
+          "Does not support mixed queries of duckdb engine and other engines "
+          "in SELECT Statement. The table `%s` is a duckdb table. The "
+          "table `%s` is not a duckdb table",
+          duckdb_table->table_name, non_duckdb_table->table_name);
+      my_error(ER_DUCKDB_CLIENT, MYF(0), ebuff);
+      return true;
+    }
+
+    if (exist_duckdb_table) {
+      if (lex->result != nullptr) {
+        my_error(ER_CHECK_NOT_IMPLEMENTED, MYF(0),
+                 "SELECT INTO on DuckDB tables");
+        goto err;
+      }
+      for (const Table_ref *table = lex->query_tables; table;
+           table = table->next_global) {
+        const auto lock = table->lock_descriptor().type;
+        if (lock == TL_WRITE || lock == TL_READ_WITH_SHARED_LOCKS) {
+          my_error(ER_CHECK_NOT_IMPLEMENTED, MYF(0),
+                   "locking reads on DuckDB tables");
+          goto err;
+        }
+      }
+      lex->use_duckdb_computation_engine = true;
+      if (thd->variables.duckdb_sql_normalization) {
+        lex->optimizer_rewrite_enabled = false;
+      }
+    }
+  }
+#endif  // HAVE_DUCKDB
+
   if (thd->lex->validate_use_in_old_optimizer()) {
     return true;
   }
@@ -793,6 +845,16 @@ bool Sql_cmd_dml::execute(THD *thd) {
   if (!is_empty_query()) {
     if (lock_tables(thd, lex->query_tables, lex->table_count, 0)) goto err;
   }
+
+#ifdef HAVE_DUCKDB
+  if (!lex->is_explain() && (lex->sql_command == SQLCOM_UPDATE ||
+                             lex->sql_command == SQLCOM_DELETE)) {
+    const auto *target = lex->query_block->get_table_list();
+    if (target->is_updatable() && !target->is_multiple_tables() &&
+        myduck::check_duckdb_write(thd, target->updatable_base_table()->table))
+      goto err;
+  }
+#endif
 
   // Perform statement-specific execution
   if (execute_inner(thd)) goto err;
@@ -1123,6 +1185,179 @@ void notify_plugins_after_select(THD *thd, const Sql_cmd *cmd) {
 bool Sql_cmd_dml::execute_inner(THD *thd) {
   Query_expression *unit = lex->unit;
 
+#ifdef HAVE_DUCKDB
+  if (lex->sql_command == SQLCOM_SELECT && lex->use_duckdb_computation_engine) {
+    thd->status_var.com_duckdb_select++;
+    if (thd->variables.duckdb_sql_normalization) {
+      String str;
+      if (lex->is_explain()) {
+        str.append(STRING_WITH_LEN("EXPLAIN "));
+      }
+      if (lex->is_explain_analyze) {
+        str.append(STRING_WITH_LEN("ANALYZE "));
+      }
+      lex->unit->print(
+          thd, &str,
+          enum_query_type(QT_TO_SYSTEM_CHARSET | QT_WITHOUT_INTRODUCERS |
+                          QT_IGNORE_QB_NAME | QT_HIDE_ROLLUP_FUNCTIONS |
+                          QT_NO_DEFAULT_DB | QT_DUCKDB_REWRITE));
+      std::string query(str.ptr(), str.length());
+      return myduck::duckdb_query_and_send(thd, query, true, true);
+    } else {
+      std::string query(thd->query().str, thd->query().length);
+      return myduck::duckdb_query_and_send(thd, query, true, true);
+    }
+  } else if (lex->sql_command == SQLCOM_INSERT_SELECT) {
+    bool insert_duckdb_table = false;
+    bool exist_duckdb_table = false;
+    bool exist_other_table = false;
+    if (myduck::is_duckdb_table(lex->insert_table_leaf->table)) {
+      insert_duckdb_table = true;
+    }
+    lex->check_table_engine_type_in_select(exist_duckdb_table,
+                                           exist_other_table);
+    /**
+     Allow:
+      1. insert into duckdb select from duckdb
+      2. insert into duckdb select from other engine
+     Don't allow:
+      1. insert into other engine select from duckdb
+      2. insert into ... select from duckdb and other engine
+     */
+    if (exist_duckdb_table && exist_other_table) {
+      my_error(ER_DUCKDB_CLIENT, MYF(0),
+               "Does not support mixed queries of duckdb engine and other "
+               "engines in SELECT statement");
+      return true;
+    }
+    if (insert_duckdb_table) {
+      if (exist_duckdb_table) {
+        std::string query(thd->query().str, thd->query().length);
+
+        if (lex->is_explain() && !lex->is_explain_analyze) {
+          return myduck::duckdb_query_and_send(thd, query, true, true);
+        } else if (lex->is_explain() && lex->is_explain_analyze) {
+          /**
+           In MySQL, explain analyze UPDATE/DELETE statements do not modify data
+          or record binlogs. So, we disable EXPLAIN ANALYZE INSERT ... SELECT
+          ... here.
+          */
+          my_error(ER_DUCKDB_CLIENT, MYF(0),
+                   "Does not support EXPLAIN ANALYZE INSERT ... SELECT ... "
+                   "statement");
+          return true;
+        }
+        if (myduck::check_duckdb_write(thd, lex->insert_table_leaf->table))
+          return true;
+        thd->status_var.com_duckdb_insert_select++;
+        ha_rows affected_rows;
+        if (myduck::execute_duckdb_dml(thd, query, &affected_rows,
+                                       ER_DUCKDB_CLIENT))
+          return true;
+        if (mysql_bin_log.is_open() &&
+            thd->binlog_query(THD::ROW_QUERY_TYPE, thd->query().str,
+                              thd->query().length, true, false, false, 0))
+          return true;
+        my_ok(thd, affected_rows);
+        return false;
+      }
+    } else if (exist_duckdb_table) {
+      my_error(ER_DUCKDB_CLIENT, MYF(0),
+               "Does not support SELECT from duckdb table and insert into "
+               "other engines");
+      return true;
+    }
+  } else if (lex->sql_command == SQLCOM_UPDATE_MULTI ||
+             lex->sql_command == SQLCOM_DELETE_MULTI ||
+             lex->sql_command == SQLCOM_REPLACE_SELECT) {
+    bool exist_duckdb_table = false;
+    bool exist_other_table = false;
+
+    Table_ref *non_duckdb_table;
+    Table_ref *duckdb_table;
+    lex->check_table_engine_type(exist_duckdb_table, exist_other_table,
+                                 &non_duckdb_table, &duckdb_table);
+    if (exist_duckdb_table) {
+      char ebuff[MYSQL_ERRMSG_SIZE];
+      if (lex->sql_command == SQLCOM_REPLACE_SELECT) {
+        snprintf(ebuff, sizeof(ebuff),
+                 "Does not support duckdb engine in REPLACE statement. "
+                 "The table `%s` is a duckdb table",
+                 duckdb_table->table_name);
+      } else {
+        snprintf(ebuff, sizeof(ebuff),
+                 "Does not support duckdb engine in multi-table UPDATE/DELETE "
+                 "statement. "
+                 "The table `%s` is a duckdb table",
+                 duckdb_table->table_name);
+      }
+      my_error(ER_DUCKDB_CLIENT, MYF(0), ebuff);
+      return true;
+    }
+  } else if (lex->sql_command == SQLCOM_DELETE ||
+             lex->sql_command == SQLCOM_UPDATE) {
+    // A subquery may route a single-table write through the join executor.
+    bool has_duckdb = false;
+    bool has_other = false;
+    Table_ref *other_table;
+    Table_ref *duckdb_table;
+    lex->check_table_engine_type(has_duckdb, has_other, &other_table,
+                                 &duckdb_table);
+    const bool is_update = lex->sql_command == SQLCOM_UPDATE;
+    if (has_duckdb && has_other) {
+      char message[MYSQL_ERRMSG_SIZE];
+      snprintf(message, sizeof(message),
+               "Does not support mixed queries of duckdb engine and other "
+               "engines in %s Statement. The table `%s` is a duckdb table. "
+               "The table `%s` is not a duckdb table",
+               is_update ? "UPDATE" : "DELETE", duckdb_table->table_name,
+               other_table->table_name);
+      my_error(ER_DUCKDB_CLIENT, MYF(0), message);
+      return true;
+    }
+    if (has_duckdb) {
+      const std::string query(thd->query().str, thd->query().length);
+      if (lex->is_explain_analyze) {
+        my_error(ER_DUCKDB_CLIENT, MYF(0),
+                 "Does not support EXPLAIN ANALYZE UPDATE/DELETE statement");
+        return true;
+      }
+      if (lex->is_explain())
+        return myduck::duckdb_query_and_send(thd, query, true, true);
+
+      if (thd->variables.duckdb_data_import_mode) {
+        my_error(ER_DUCKDB_DATA_IMPORT_MODE, MYF(0),
+                 is_update ? "update is not allowed"
+                           : "delete with a subquery is not allowed");
+        return true;
+      }
+      if (is_update)
+        ++thd->status_var.com_duckdb_update;
+      else
+        ++thd->status_var.com_duckdb_delete;
+
+      ha_rows affected_rows;
+      if (myduck::execute_duckdb_dml(thd, query, &affected_rows,
+                                     ER_DUCKDB_CLIENT))
+        return true;
+      if (mysql_bin_log.is_open() &&
+          thd->binlog_query(THD::ROW_QUERY_TYPE, thd->query().str,
+                            thd->query().length, true, false, false, 0))
+        return true;
+      if (is_update) {
+        char message[MYSQL_ERRMSG_SIZE];
+        snprintf(message, sizeof(message), ER_THD(thd, ER_UPDATE_INFO),
+                 (long)affected_rows, (long)affected_rows,
+                 (long)thd->get_stmt_da()->current_statement_cond_count());
+        my_ok(thd, affected_rows, 0, message);
+      } else {
+        my_ok(thd, affected_rows);
+      }
+      return false;
+    }
+  }
+
+#endif  // HAVE_DUCKDB
   if (unit->optimize(thd, /*materialize_destination=*/nullptr,
                      /*finalize_access_paths=*/true))
     return true;

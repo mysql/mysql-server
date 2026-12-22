@@ -46,6 +46,7 @@
 #include "m_string.h"
 #include "my_byteorder.h"
 #include "my_compiler.h"
+#include "my_config.h"
 #include "my_dbug.h"
 #include "my_double2ulonglong.h"
 #include "my_inttypes.h"
@@ -24331,6 +24332,41 @@ static void test_version_with_update_client_api() {
   DIE_UNLESS(mysql_get_client_version() == MYSQL_VERSION_ID);
 }
 
+#ifdef HAVE_DUCKDB
+static void test_duckdb_pstmt_cursor() {
+  MYSQL_STMT *stmt;
+  int rc;
+  DBUG_TRACE;
+  myheader("test_duckdb_pstmt_cursor");
+
+  // The normal client test run also connects to native-only servers.
+  rc = mysql_query(mysql,
+                   "SHOW GLOBAL VARIABLES WHERE Variable_name = 'duckdb_mode'");
+  myquery(rc);
+  MYSQL_RES *res = mysql_store_result(mysql);
+  DIE_UNLESS(res);
+  MYSQL_ROW row = mysql_fetch_row(res);
+  const bool enabled = row && row[1] && strcmp(row[1], "ON") == 0;
+  mysql_free_result(res);
+  if (!enabled) return;
+
+  rc = mysql_query(mysql, "drop table if exists t_duckdb");
+  myquery(rc);
+  rc = mysql_query(mysql,
+                   "create table t_duckdb (id int primary key) engine=duckdb");
+  myquery(rc);
+
+  const char *query = "select id from t_duckdb";
+  stmt = open_cursor(query);
+  rc = mysql_stmt_execute(stmt);
+  check_execute(stmt, rc);
+  mysql_stmt_close(stmt);
+
+  rc = mysql_query(mysql, "drop table t_duckdb");
+  myquery(rc);
+}
+#endif  // HAVE_DUCKDB
+
 static struct my_tests_st my_tests[] = {
     {"test_temporal_param", test_temporal_param},
     {"disable_query_logs", disable_query_logs},
@@ -24652,6 +24688,9 @@ static struct my_tests_st my_tests[] = {
     {"test_bug36686351", test_bug36686351},
     {"test_version_with_update_client_api",
      test_version_with_update_client_api},
+#ifdef HAVE_DUCKDB
+    {"test_duckdb_pstmt_cursor", test_duckdb_pstmt_cursor},
+#endif  // HAVE_DUCKDB
     {nullptr, nullptr}};
 
 static struct my_tests_st *get_my_tests() { return my_tests; }

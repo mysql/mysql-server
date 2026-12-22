@@ -1,0 +1,16 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+--disable_result_log
+CALL dbms_duckdb.query('ALTER TABLE test.t RENAME TO t_backing');
+CALL dbms_duckdb.query('CREATE VIEW test.t AS SELECT * FROM test.t_backing');
+--enable_result_log
+--error ER_DUCKDB_QUERY_ERROR
+DROP TABLE t;
+SELECT TABLE_NAME, ENGINE FROM information_schema.tables
+  WHERE table_schema='test' AND table_name='t';
+--disable_result_log
+CALL dbms_duckdb.query('DROP VIEW test.t');
+CALL dbms_duckdb.query('ALTER TABLE test.t_backing RENAME TO t');
+--enable_result_log
+SELECT id FROM t;
+DROP TABLE t;

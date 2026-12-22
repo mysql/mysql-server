@@ -1,0 +1,20 @@
+--source include/have_debug.inc
+--source include/have_log_bin.inc
+CALL mtr.add_suppression("Could not truncate the binary log after a DuckDB commit failure");
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1);
+SET GLOBAL binlog_error_action=IGNORE_ERROR;
+BEGIN;
+INSERT INTO t VALUES (2);
+SET SESSION debug='+d,simulate_duckdb_commit_failed,duckdb_fail_binlog_truncate';
+--error ER_DUCKDB_COMMIT_ERROR
+COMMIT;
+SET SESSION debug='-d,simulate_duckdb_commit_failed,duckdb_fail_binlog_truncate';
+SELECT id FROM t;
+--error ER_NO_BINARY_LOGGING
+SHOW BINARY LOGS;
+--source include/restart_mysqld.inc
+SELECT id FROM t;
+INSERT INTO t VALUES (3);
+SELECT id FROM t ORDER BY id;
+DROP TABLE t;

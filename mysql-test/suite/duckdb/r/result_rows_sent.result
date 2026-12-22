@@ -1,0 +1,18 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2);
+SET @saved_consumer=(SELECT enabled FROM performance_schema.setup_consumers
+WHERE name='events_statements_history');
+UPDATE performance_schema.setup_consumers SET ENABLED='YES'
+ WHERE NAME='events_statements_history';
+SELECT id FROM t ORDER BY id;
+id
+1
+2
+SELECT rows_sent FROM performance_schema.events_statements_history
+WHERE thread_id=PS_CURRENT_THREAD_ID() AND sql_text='SELECT id FROM t ORDER BY id'
+ ORDER BY event_id DESC LIMIT 1;
+rows_sent
+2
+UPDATE performance_schema.setup_consumers SET enabled=@saved_consumer
+WHERE name='events_statements_history';
+DROP TABLE t;

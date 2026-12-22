@@ -81,6 +81,14 @@ struct LEX_SOURCE_INFO;
 
 extern uint sql_replica_skip_counter;
 
+#ifdef HAVE_DUCKDB
+extern bool duckdb_multi_trx_in_batch;
+extern ulonglong duckdb_multi_trx_timeout;
+extern ulonglong duckdb_multi_trx_max_batch_length;
+extern bool duckdb_commit_multi_trx_due_to_rotate;
+extern uint duckdb_commit_multi_trx_due_to_rotate_frequency;
+#endif
+
 typedef Prealloced_array<Slave_worker *, 4> Slave_worker_array;
 
 typedef struct slave_job_item {
@@ -674,6 +682,36 @@ class Relay_log_info : public Rpl_info {
   */
   bool is_applier_source_position_info_invalid() const;
 
+#ifdef HAVE_DUCKDB
+  void set_global_duckdb_idempotent_flag(bool duckdb_idempotent_flag) {
+    m_global_duckdb_idempotent_flag = duckdb_idempotent_flag;
+  }
+
+  bool get_global_duckdb_idempotent_flag() const {
+    return m_global_duckdb_idempotent_flag;
+  }
+
+  void set_local_duckdb_idempotent_flag(bool duckdb_idempotent_flag) {
+    m_local_duckdb_idempotent_flag = duckdb_idempotent_flag;
+  }
+
+  bool get_local_duckdb_idempotent_flag() const {
+    return m_local_duckdb_idempotent_flag;
+  }
+
+  void set_duckdb_insert_only_flag(bool duckdb_insert_only_flag) {
+    m_duckdb_insert_only_flag = duckdb_insert_only_flag;
+  }
+
+  bool get_duckdb_insert_only_flag() const { return m_duckdb_insert_only_flag; }
+
+  void set_transaction_length(ulonglong transaction_length) {
+    m_transaction_length = transaction_length;
+  }
+
+  ulonglong get_transaction_length() const { return m_transaction_length; }
+#endif  // HAVE_DUCKDB
+
   /*
     Let's call a group (of events) :
       - a transaction
@@ -761,6 +799,7 @@ class Relay_log_info : public Rpl_info {
 
  private:
   Gtid_set *gtid_set;
+  Gtid_set *tcle_gtid_set;
   /*
     Identifies when this object belongs to the SQL thread and was not
     created for a client thread or some other purpose including
@@ -844,7 +883,19 @@ class Relay_log_info : public Rpl_info {
   */
   bool m_is_applier_source_position_info_invalid;
 
+#ifdef HAVE_DUCKDB
+  // The coordinator requests idempotent replay until the next source rotate.
+  bool m_global_duckdb_idempotent_flag{false};
+  bool m_local_duckdb_idempotent_flag{false};
+  bool m_duckdb_insert_only_flag{false};
+  ulonglong m_transaction_length{0};
+#endif
+
  public:
+#ifdef HAVE_DUCKDB
+  uint m_duckdb_skip_commit_due_to_rotate_cnt{0};
+#endif
+
   bool is_relay_log_truncated() { return m_relay_log_truncated; }
 
   Tsid_map *get_tsid_map() { return gtid_set->get_tsid_map(); }
@@ -868,6 +919,16 @@ class Relay_log_info : public Rpl_info {
   enum_return_status add_gtid_set(const Gtid_set *gtid_set);
 
   const Gtid_set *get_gtid_set() const { return gtid_set; }
+
+  enum_return_status add_tcle_gtid_set(const Gtid_set *gtid_set);
+
+  const Gtid_set *get_tcle_gtid_set() const { return tcle_gtid_set; }
+
+  void clear_tcle_gtid_set() {
+    get_tsid_lock()->wrlock();
+    tcle_gtid_set->clear();
+    get_tsid_lock()->unlock();
+  }
 
   bool reinit_sql_thread_io_cache(const char *log, bool need_data_lock);
 

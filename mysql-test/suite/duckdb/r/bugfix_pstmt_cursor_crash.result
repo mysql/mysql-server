@@ -1,0 +1,9 @@
+# An empty DuckDB cursor result must leave the C client ready for its next query.
+SELECT @@GLOBAL.duckdb_mode;
+@@GLOBAL.duckdb_mode
+ON
+SET @saved_extra_eof = @@GLOBAL.duckdb_psmt_cursor_send_extra_eof;
+SET GLOBAL duckdb_psmt_cursor_send_extra_eof = ON;
+SET GLOBAL duckdb_psmt_cursor_send_extra_eof = OFF;
+SET GLOBAL duckdb_psmt_cursor_send_extra_eof = @saved_extra_eof;
+DROP DATABASE client_test_db;

@@ -1,0 +1,11 @@
+CREATE TABLE t (id INT PRIMARY KEY) ENGINE=DuckDB;
+INSERT INTO t VALUES (1),(2);
+SET SESSION debug='+d,duckdb_fail_send_row';
+SELECT id FROM t ORDER BY id;
+ERROR 08S01: Got an error writing communication packets
+SET SESSION debug='-d,duckdb_fail_send_row';
+SELECT id FROM t ORDER BY id;
+id
+1
+2
+DROP TABLE t;

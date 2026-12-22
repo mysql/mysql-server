@@ -1,0 +1,40 @@
+CREATE TABLE src (id INT PRIMARY KEY, v INT) ENGINE=DuckDB;
+CREATE TABLE dst LIKE src;
+INSERT INTO src VALUES (1,10),(2,20);
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+UPDATE src SET v=30 WHERE id=1;
+ERROR HY000: [DuckDB] injected DuckDB fetch failure.
+DELETE FROM src WHERE id=2;
+ERROR HY000: [DuckDB] injected DuckDB fetch failure.
+INSERT INTO dst SELECT * FROM src;
+ERROR HY000: [DuckDB] injected DuckDB fetch failure.
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SELECT * FROM src ORDER BY id;
+id	v
+1	10
+2	20
+SELECT COUNT(*) FROM dst;
+COUNT(*)
+0
+SET SESSION duckdb_copy_data_between_tables_use_ins_sel=ON;
+SET SESSION debug='+d,duckdb_fail_final_fetch';
+ALTER TABLE src ADD COLUMN marker INT DEFAULT 3, ALGORITHM=COPY;
+ERROR HY000: [DuckDB] Execute sql failed. injected DuckDB fetch failure
+SET SESSION debug='-d,duckdb_fail_final_fetch';
+SELECT * FROM src ORDER BY id;
+id	v
+1	10
+2	20
+BEGIN;
+INSERT INTO src VALUES (3,30);
+INSERT INTO dst SELECT * FROM src;
+SELECT ROW_COUNT() AS copied;
+copied
+3
+COMMIT;
+SELECT * FROM dst ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+DROP TABLE dst, src;

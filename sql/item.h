@@ -1488,6 +1488,29 @@ class Item : public Parse_tree_node {
     return static_cast<enum_field_types>(m_data_type);
   }
 
+#ifdef HAVE_DUCKDB
+  /**
+    Check whether this Item can be treated as a string type in DuckDB context.
+    Returns true for string types whose character set is not binary.
+  */
+  bool is_duckdb_string_type() const {
+    const enum_field_types dt = data_type();
+    switch (dt) {
+      case MYSQL_TYPE_VAR_STRING:
+      case MYSQL_TYPE_STRING:
+      case MYSQL_TYPE_VARCHAR:
+      case MYSQL_TYPE_JSON:
+      case MYSQL_TYPE_BLOB:
+      case MYSQL_TYPE_TINY_BLOB:
+      case MYSQL_TYPE_MEDIUM_BLOB:
+      case MYSQL_TYPE_LONG_BLOB:
+        return collation.collation != &my_charset_bin;
+      default:
+        return false;
+    }
+  }
+#endif  // HAVE_DUCKDB
+
   /**
     Retrieve actual data type for an item. Equal to data_type() for
     all items, except parameters.
@@ -7551,8 +7574,13 @@ extern int stored_field_cmp_to_item(THD *thd, Field *field, Item *item);
 extern bool is_null_on_empty_table(THD *thd, Item_field *i);
 
 extern const String my_null_string;
+#ifdef HAVE_DUCKDB
+void convert_and_print(const String *from_str, String *to_str,
+                       const CHARSET_INFO *to_cs, bool duckdb_rewrite = false);
+#else
 void convert_and_print(const String *from_str, String *to_str,
                        const CHARSET_INFO *to_cs);
+#endif  // HAVE_DUCKDB
 
 std::string ItemToString(const Item *item, enum_query_type q_type);
 std::string ItemToString(const Item *item);

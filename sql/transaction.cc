@@ -334,10 +334,16 @@ bool trans_commit_implicit(THD *thd, bool ignore_global_read_lock) {
     /* Safety if one did "drop table" on locked tables */
     if (!thd->locked_tables_mode)
       thd->variables.option_bits &= ~OPTION_TABLE_LOCK;
+#ifdef HAVE_DUCKDB
+    // DuckDB may register an engine transaction while committing the binlog.
+    res = ha_commit_trans(thd, true, ignore_global_read_lock);
+#endif
     thd->server_status &=
         ~(SERVER_STATUS_IN_TRANS | SERVER_STATUS_IN_TRANS_READONLY);
     DBUG_PRINT("info", ("clearing SERVER_STATUS_IN_TRANS"));
+#ifndef HAVE_DUCKDB
     res = ha_commit_trans(thd, true, ignore_global_read_lock);
+#endif
   } else if (tc_log)
     res = tc_log->commit(thd, true);
 

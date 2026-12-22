@@ -1,0 +1,4 @@
+CALL dbms_duckdb.query('SELECT regexp_full_match(platform, ''linux_[a-z0-9_]+'' ) AS has_platform FROM pragma_platform()');
+CALL dbms_duckdb.query('SELECT json_valid(''[1,2]'') AS valid_json, year(timezone(''UTC'', timestamptz ''2001-01-01 00:00:00+00'')) AS utc_year');
+CALL dbms_duckdb.query('INSTALL mysql_test_unavailable');
+CALL dbms_duckdb.query('LOAD mysql_test_unavailable');
