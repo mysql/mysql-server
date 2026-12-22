@@ -4100,7 +4100,8 @@ int mysql_execute_command(THD *thd, bool first_level) {
           dynamic privileges we perform check_access on GRANT_OPTION based on
           static global privilege level and set the DA accordingly.
         */
-        if (lex->grant > 0 || lex->dynamic_privileges.elements == 0) {
+        if (lex->grant > 0 || lex->dynamic_privileges.elements == 0 ||
+            query_block->db != nullptr) {
           /*
             check_access sets DA error message based on GRANT arguments.
           */

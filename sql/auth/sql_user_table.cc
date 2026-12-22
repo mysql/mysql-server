@@ -1060,6 +1060,7 @@ int replace_db_table(THD *thd, TABLE *table, const char *db,
         if (store_rights == 0) return 0;
       }
     }
+    if (!old_row_exists || store_rights == 0) return 0;
   } else {
     if (nonexisting_rights == 0 && store_rights != 0) {
       /* trying to grant already existing privileges */
@@ -1097,6 +1098,7 @@ int replace_db_table(THD *thd, TABLE *table, const char *db,
       if (error) goto table_error; /* purecov: deadcode */
     }
   } else if (rights) {
+    assert(!revoke_grant);
     /* add a row */
     error = table->file->ha_write_row(table->record[0]);
     assert(error != HA_ERR_FOUND_DUPP_KEY);
@@ -1112,8 +1114,10 @@ int replace_db_table(THD *thd, TABLE *table, const char *db,
   clear_and_init_db_cache();  // Clear privilege cache
   if (old_rights != 0)
     acl_update_db(combo.user.str, combo.host.str, db, rights);
-  else if (rights)
+  else if (rights) {
+    assert(!revoke_grant);
     acl_insert_db(combo.user.str, combo.host.str, db, rights);
+  }
   return 0;
 
 table_error:
