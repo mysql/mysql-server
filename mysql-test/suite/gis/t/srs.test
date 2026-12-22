@@ -2289,3 +2289,45 @@ SHOW GRANTS FOR u1;
 DROP USER u1;
 
 --echo # End of tests for WL#16547
+
+--echo #
+--echo # Issue#960: Angles 40 arc-seconds off in predefined SRSs
+--echo #
+--echo # EPSG gives these angles in sexagesimal degrees (DDD.MMSSsss). Values
+--echo # with whole minutes were read as one minute less plus 100 seconds.
+
+SELECT srs_id,
+  REGEXP_SUBSTR(definition, 'PARAMETER\\["Latitude of natural origin",[^,]*') AS lat0,
+  REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS
+WHERE srs_id IN (2447, 26965) ORDER BY srs_id;
+
+SELECT srs_id, REGEXP_SUBSTR(definition, 'PRIMEM\\["Ferro",[^,]*') AS primem
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 4805;
+
+--echo # The natural origin of SRID 2447 (36N 134 20E) projects to (0 0).
+SELECT ROUND(ST_DISTANCE(
+  ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(36 134.33333333333334)', 4612), 2447),
+  ST_GEOMFROMTEXT('POINT(0 0)', 2447)), 3) AS distance_from_origin;
+
+--echo # Upgrade replaces the old definition with the corrected one.
+--let $old_2447 = `SELECT REPLACE(definition, '134.333333333333', '134.344444444444') FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447`
+--disable_query_log
+--disable_warnings
+eval CREATE OR REPLACE SPATIAL REFERENCE SYSTEM 2447
+  NAME 'JGD2000 / Japan Plane Rectangular CS V' ORGANIZATION 'EPSG'
+  IDENTIFIED BY 2447 DEFINITION '$old_2447';
+--enable_warnings
+--enable_query_log
+SELECT REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447;
+
+--let $restart_parameters = restart:--upgrade=FORCE --log-error=$test_error_log
+--let $wait_counter= 10000
+--replace_result $test_error_log test_error_log
+--source include/restart_mysqld.inc
+
+SELECT REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447;
+
+--echo # End of tests for Issue#960

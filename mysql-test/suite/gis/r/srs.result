@@ -1788,3 +1788,37 @@ GRANT SUPER ON *.* TO `u1`@`%`
 # Cleaning up
 DROP USER u1;
 # End of tests for WL#16547
+#
+# Issue#960: Angles 40 arc-seconds off in predefined SRSs
+#
+# EPSG gives these angles in sexagesimal degrees (DDD.MMSSsss). Values
+# with whole minutes were read as one minute less plus 100 seconds.
+SELECT srs_id,
+REGEXP_SUBSTR(definition, 'PARAMETER\\["Latitude of natural origin",[^,]*') AS lat0,
+REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS
+WHERE srs_id IN (2447, 26965) ORDER BY srs_id;
+SRS_ID	lat0	lon0
+2447	PARAMETER["Latitude of natural origin",36	PARAMETER["Longitude of natural origin",134.333333333333
+26965	PARAMETER["Latitude of natural origin",21.6666666666667	PARAMETER["Longitude of natural origin",-160.166666666667
+SELECT srs_id, REGEXP_SUBSTR(definition, 'PRIMEM\\["Ferro",[^,]*') AS primem
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 4805;
+SRS_ID	primem
+4805	PRIMEM["Ferro",-17.666666666666668
+# The natural origin of SRID 2447 (36N 134 20E) projects to (0 0).
+SELECT ROUND(ST_DISTANCE(
+ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(36 134.33333333333334)', 4612), 2447),
+ST_GEOMFROMTEXT('POINT(0 0)', 2447)), 3) AS distance_from_origin;
+distance_from_origin
+0
+# Upgrade replaces the old definition with the corrected one.
+SELECT REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447;
+lon0
+PARAMETER["Longitude of natural origin",134.344444444444
+# restart:--upgrade=FORCE --log-error=test_error_log
+SELECT REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
+FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447;
+lon0
+PARAMETER["Longitude of natural origin",134.333333333333
+# End of tests for Issue#960
