@@ -577,6 +577,15 @@ bool Projected_srs::init(gis::srid_t srid,
   return res;
 }
 
+std::string Projected_srs::partial_proj4_parameters() const {
+  // Return the result in the units of the SRS. The unit needs full precision:
+  // a US survey foot is 0.30480060960121924 metre, not 0.304801.
+  std::stringstream proj4;
+  proj4 << m_geographic_srs.partial_proj4_parameters();
+  push_fp_to_string(proj4, " +to_meter=", linear_unit());
+  return proj4.str();
+}
+
 bool Unknown_projected_srs::init(gis::srid_t srid,
                                  gis::srs::wkt_parser::Projected_cs *p) {
   return Projected_srs::init(srid, p);

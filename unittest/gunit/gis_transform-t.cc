@@ -1017,7 +1017,7 @@ TEST(TransformTest, GeogcsProjcsCombinations) {
   check_transform(
       wgs84, epsg6201,
       gis::Geographic_point{-83.166666653 * to_rad, 43.750000014 * to_rad},
-      gis::Cartesian_point{2308321.22103756, 156019.767239717});
+      gis::Cartesian_point{2308324.1776123056, 156019.96707506324});
 
   // EPSG 1052
   check_transform(
@@ -1035,7 +1035,7 @@ TEST(TransformTest, GeogcsProjcsCombinations) {
   check_transform(
       wgs84, epsg32040,
       gis::Geographic_point{-95.99999989 * to_rad, 28.500000182 * to_rad},
-      gis::Cartesian_point{2963639.1656968565658, 254577.3224964972178});
+      gis::Cartesian_point{2963642.961624688, 254577.64856761805});
 
   // EPSG 9803
   check_transform(
@@ -1059,7 +1059,7 @@ TEST(TransformTest, GeogcsProjcsCombinations) {
   check_transform(
       wgs84, epsg30200,
       gis::Geographic_point{-62.000000216 * to_rad, 10.000000275 * to_rad},
-      gis::Cartesian_point{66247.6252721806, 80477.5039249589});
+      gis::Cartesian_point{66247.561001150825, 80477.425848665502});
 
   // EPSG 9807	Transverse Mercator
   check_transform(

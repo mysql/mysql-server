@@ -543,3 +543,19 @@ DO ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(0 0)', 33001), 4326);
 DROP SPATIAL REFERENCE SYSTEM 33001;
 --error ER_TRANSFORM_SOURCE_SRS_NOT_SUPPORTED
 DO ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(0 0)', 2218), 4326);
+
+--echo #
+--echo # Bug#122401: ST_Transform scales results in non-metric linear units
+--echo #
+--echo # The linear unit was passed to the projection rounded to 6 decimals,
+--echo # 0.304801 instead of 0.30480060960121924 metre for a US survey foot.
+
+--echo # US survey foot. PostGIS 3.6.1 (PROJ 9.6.0): 1715284.579 19776077.095
+SELECT ROUND(ST_X(p), 3) AS x, ROUND(ST_Y(p), 3) AS y
+FROM (SELECT ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(35 -116.416666666667)', 4759), 3608) AS p) AS t;
+
+--echo # Clarke's link. PostGIS 3.6.1 (PROJ 9.6.0): 565960.233 462509.464
+SELECT ROUND(ST_X(p), 3) AS x, ROUND(ST_Y(p), 3) AS y
+FROM (SELECT ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(10.691666666667 -61.083333333333)', 4302), 30200) AS p) AS t;
+
+--echo # End of tests for Bug#122401

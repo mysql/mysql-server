@@ -126,7 +126,7 @@ TEST(SrsTest, ProjcsProj4Parameters) {
   EXPECT_STREQ(
       srs->proj4_parameters().c_str(),
       "+proj=webmerc +a=6378137 +rf=298.257223563 +towgs84=0,0,0,0,0,0,0 "
-      "+no_defs +to_meter=1.000000 +lon_0=0 +x_0=0 +y_0=0");
+      "+no_defs +to_meter=1 +lon_0=0 +x_0=0 +y_0=0");
 
   delete srs;
 }

@@ -358,11 +358,7 @@ class Projected_srs : public Spatial_reference_system {
     return m_geographic_srs.is_wgs84_based();
   }
 
-  std::string partial_proj4_parameters() const {
-    // return the result in the units of the srs
-    return m_geographic_srs.partial_proj4_parameters() +
-           " +to_meter=" + std::to_string(linear_unit());
-  }
+  std::string partial_proj4_parameters() const;
 };
 
 /// A projected SRS of an unknown projection type.
