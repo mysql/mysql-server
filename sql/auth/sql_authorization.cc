@@ -466,6 +466,36 @@ bool Grant_validator::validate_dynamic_privileges() {
     }
   }
 
+  if (!m_db && m_thd->lex->grant_privilege &&
+      check_access(m_thd, UPDATE_ACL, consts::mysql.c_str(), nullptr, nullptr,
+                   true, true)) {
+    Security_context *sctx = m_thd->security_context();
+    User_to_dynamic_privileges_map *dyn_map = get_dynamic_privileges_map();
+    if (dyn_map != nullptr) {
+      List_iterator<LEX_USER> str_list(
+          const_cast<List<LEX_USER> &>(m_user_list));
+      LEX_USER *user, *target_user;
+      while ((target_user = str_list++)) {
+        if (!(user = get_current_user(m_thd, target_user))) {
+          my_error(ER_OUTOFMEMORY, MYF(0), sizeof(LEX_USER));
+          return true;
+        }
+        const Role_id id(user->user, user->host);
+        const auto range = dyn_map->equal_range(id);
+        for (auto it = range.first; it != range.second; ++it) {
+          const bool has_wgo = it->second.second;
+          if (has_wgo != !m_revoke &&
+              !sctx->has_global_grant(it->second.first.c_str(),
+                                      it->second.first.length())
+                   .second) {
+            my_error(ER_SPECIFIC_ACCESS_DENIED_ERROR, MYF(0), "GRANT OPTION");
+            return true;
+          }
+        }
+      }
+    }
+  }
+
   return false;
 }
 
@@ -3669,18 +3699,15 @@ bool mysql_grant(THD *thd, const char *db, List<LEX_USER> &list,
           }
         }
       }
-      if (!db && grant_option) {
-        bool dynamic_privileges_error = false;
+      if (!error && !db && grant_option) {
         Update_dynamic_privilege_table update_table(thd, dynpriv_table);
         if (!revoke_grant)
-          dynamic_privileges_error =
-              grant_grant_option_for_all_dynamic_privileges(
-                  user->user, user->host, update_table);
+          error = grant_grant_option_for_all_dynamic_privileges(
+              user->user, user->host, update_table);
         else
-          dynamic_privileges_error =
-              revoke_grant_option_for_all_dynamic_privileges(
-                  user->user, user->host, update_table);
-        if (dynamic_privileges_error) {
+          error = revoke_grant_option_for_all_dynamic_privileges(
+              user->user, user->host, update_table);
+        if (error) {
           if (!thd->get_stmt_da()->is_error())
             my_error(ER_SYNTAX_ERROR, MYF(0));
         }
@@ -6974,28 +7001,28 @@ bool grant_grant_option_for_all_dynamic_privileges(
       grant with grant option.
     */
     auto range = g_dynamic_privileges_map->equal_range(id);
-    std::vector<std::string> priv_list;
+    std::vector<decltype(range.first)> updated_iters;
     for (auto it = range.first; it != range.second; ++it) {
-      std::string priv(it->second.first);
+      const std::string &priv = it->second.first;
       if (it->second.second != true) {
         /*
-          if with grant option is not set reovke this privilege and
+          If with grant option is not set revoke this privilege and
           later update the privilege along with "WITH GRANT OPTION".
         */
-        update_table(priv, {str_user, str_host}, false,
-                     Update_dynamic_privilege_table::REVOKE);
+        if (update_table(priv, {str_user, str_host}, false,
+                         Update_dynamic_privilege_table::REVOKE))
+          return true;
       } else
         continue;
 
       if (update_table(priv, {str_user, str_host}, true,
                        Update_dynamic_privilege_table::GRANT))
         return true;
-      /* keep track of privileges, later used to update cache */
-      priv_list.push_back(priv);
+      /* Keep track of entries, later used to update cache in place */
+      updated_iters.push_back(it);
     }
-    for (auto it = priv_list.begin(); it != priv_list.end(); ++it) {
-      g_dynamic_privileges_map->insert(
-          std::make_pair(id, std::make_pair(*it, true)));
+    for (auto &it : updated_iters) {
+      it->second.second = true;
     }
   } catch (...) {
     return true;
@@ -7024,9 +7051,9 @@ bool revoke_grant_option_for_all_dynamic_privileges(
       revoke with grant option.
     */
     auto range = g_dynamic_privileges_map->equal_range(id);
-    std::vector<std::string> priv_list;
+    std::vector<decltype(range.first)> updated_iters;
     for (auto it = range.first; it != range.second; ++it) {
-      std::string priv(it->second.first);
+      const std::string &priv = it->second.first;
       if (it->second.second == true) {
         if (update_table(priv, {str_user, str_host}, true,
                          Update_dynamic_privilege_table::REVOKE))
@@ -7037,12 +7064,11 @@ bool revoke_grant_option_for_all_dynamic_privileges(
       if (update_table(priv, {str_user, str_host}, false,
                        Update_dynamic_privilege_table::GRANT))
         return true;
-      /* keep track of privileges, later used to update cache */
-      priv_list.push_back(priv);
+      /* Keep track of entries, later used to update cache in place */
+      updated_iters.push_back(it);
     }
-    for (auto it = priv_list.begin(); it != priv_list.end(); ++it) {
-      g_dynamic_privileges_map->insert(
-          std::make_pair(id, std::make_pair(*it, false)));
+    for (auto &it : updated_iters) {
+      it->second.second = false;
     }
   } catch (...) {
     return true;
