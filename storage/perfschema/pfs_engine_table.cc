@@ -1024,7 +1024,8 @@ static bool allow_drop_table_privilege() {
     - DROP TABLE
     - ALTER TABLE
     Here, we want to prevent DROP / ALTER  while allowing TRUNCATE.
-    Note that we must also allow GRANT to transfer the truncate privilege.
+    Note that we must also allow GRANT and REVOKE to transfer the truncate
+    privilege.
   */
   const THD *thd = current_thd;
   if (thd == nullptr) {
@@ -1033,7 +1034,8 @@ static bool allow_drop_table_privilege() {
 
   assert(thd->lex != nullptr);
   return ((thd->lex->sql_command == SQLCOM_TRUNCATE) ||
-          (thd->lex->sql_command == SQLCOM_GRANT));
+          (thd->lex->sql_command == SQLCOM_GRANT) ||
+          (thd->lex->sql_command == SQLCOM_REVOKE));
 }
 
 PFS_readonly_acl pfs_readonly_acl;
