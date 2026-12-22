@@ -90,7 +90,7 @@ class Security_context {
   size_t get_num_active_roles() const;
   void get_active_roles(THD *, List<LEX_USER> &);
   void checkout_access_maps(void);
-  Access_bitmask db_acl(LEX_CSTRING db, bool use_pattern_scan = true) const;
+  Access_bitmask db_acl(LEX_CSTRING db, bool db_is_pattern = false) const;
   static Access_bitmask check_db_level_access(THD *thd,
                                               const Security_context *sctx,
                                               const char *host, const char *ip,
