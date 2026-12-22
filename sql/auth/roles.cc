@@ -41,6 +41,27 @@ extern Role_index_map *g_authid_to_vertex;
 namespace Roles {
 
 /**
+  Update security context access maps, master access, and DB restrictions after
+  modifying active roles. Caller must hold ACL cache read lock.
+
+  @param [in,out] sctx  Security context handle
+*/
+static void apply_active_roles(Security_context *sctx) {
+  if (sctx->get_num_active_roles() == 0) {
+    sctx->clear_db_restrictions();
+    sctx->checkout_access_maps();
+    ACL_USER *user =
+        find_acl_user(sctx->priv_host().str, sctx->priv_user().str, true);
+    if (user) {
+      sctx->set_master_access(user->access,
+                              acl_restrictions->find_restrictions(user));
+    }
+  } else {
+    sctx->checkout_access_maps();
+  }
+}
+
+/**
   Constructor.
 
   @param [in] thd         THD handle
@@ -89,6 +110,18 @@ bool Role_activation::activate() {
     default:
       set_role_status = activate_role_none();
   }
+  if (!set_role_status) {
+    /*
+      Refresh cached current-DB access after ACL cache read lock is released so
+      acl_get() can safely insert into db_cache when no roles are active.
+    */
+    const LEX_CSTRING db = m_thd->db();
+    const Access_bitmask new_db_access =
+        db.length == 0
+            ? 0
+            : m_sctx->check_db_level_access(m_thd, db.str, db.length, false);
+    m_sctx->cache_current_db_access(new_db_access);
+  }
   return set_role_status;
 }
 
@@ -101,26 +134,10 @@ bool Role_activation::activate() {
 */
 bool Role_activation::activate_role_none() {
   DBUG_TRACE;
-  m_sctx->clear_active_roles();
-  m_sctx->clear_db_restrictions();
-  m_sctx->checkout_access_maps();
   Acl_cache_lock_guard acl_cache_lock(m_thd, Acl_cache_lock_mode::READ_MODE);
   if (!acl_cache_lock.lock(m_raise_error)) return true;
-  ACL_USER *user =
-      find_acl_user(m_sctx->priv_host().str, m_sctx->priv_user().str, true);
-  if (user) {
-    m_sctx->set_master_access(user->access,
-                              acl_restrictions->find_restrictions(user));
-  }
-  acl_cache_lock.unlock();
-  /**
-    No roles are active now,
-    checking if user is granted access to current db directly
-  */
-  const Access_bitmask new_db_access =
-      acl_get(m_thd, m_sctx->host().str, m_sctx->ip().str,
-              m_sctx->priv_user().str, m_thd->db().str, false);
-  m_sctx->cache_current_db_access(new_db_access);
+  m_sctx->clear_active_roles();
+  apply_active_roles(m_sctx);
   return false;
 }
 
@@ -134,7 +151,6 @@ bool Role_activation::activate_role_none() {
 bool Role_activation::activate_role_default() {
   DBUG_TRACE;
   bool ret = false;
-  Access_bitmask new_db_access;
   Acl_cache_lock_guard acl_cache_lock(m_thd, Acl_cache_lock_mode::READ_MODE);
   if (!acl_cache_lock.lock(m_raise_error)) return true;
   List_of_auth_id_refs *active_list = m_sctx->get_active_roles();
@@ -168,10 +184,7 @@ bool Role_activation::activate_role_default() {
                  current_user_authid.first.str, current_user_authid.second.str);
       }
     }
-    if (ret == 0) {
-      m_sctx->checkout_access_maps();
-      new_db_access = m_sctx->db_acl(m_thd->db(), false);
-    } else {
+    if (ret != 0) {
       /*
         Failing to activate all roles will rollback the statement and reset
         the previous roles.
@@ -183,13 +196,8 @@ bool Role_activation::activate_role_default() {
                 std::back_inserter(*active_list));
       return true;
     }
-  } else {
-    m_sctx->checkout_access_maps();
-    acl_cache_lock.unlock();
-    new_db_access = acl_get(m_thd, m_sctx->host().str, m_sctx->ip().str,
-                            m_sctx->priv_user().str, m_thd->db().str, false);
   }
-  m_sctx->cache_current_db_access(new_db_access);
+  apply_active_roles(m_sctx);
   /* Old memory in the backup list must now be freed. */
   for (auto &&role : backup_active_list) {
     my_free(const_cast<char *>(role.first.str));
@@ -217,7 +225,6 @@ bool Role_activation::activate_role_all() {
             std::back_inserter(backup_active_list));
   m_sctx->get_active_roles()->clear();
 
-  m_sctx->clear_active_roles();
   bool ret = false;
   LEX_USER *current_user = create_default_definer(m_thd);
   std::string authid = create_authid_str_from(current_user);
@@ -255,36 +262,37 @@ bool Role_activation::activate_role_all() {
               {role_it->first.user().c_str(), role_it->first.user().length()},
               {role_it->first.host().c_str(), role_it->first.host().length()},
               true);
-          if (ret != 0 && m_raise_error) {
-            my_error(ER_ROLE_NOT_GRANTED, MYF(0), role_it->first.user().c_str(),
-                     role_it->first.host().c_str(), current_user->user.str,
-                     current_user->host.str);
+          if (ret != 0) {
+            if (m_raise_error) {
+              my_error(ER_ROLE_NOT_GRANTED, MYF(0),
+                       role_it->first.user().c_str(),
+                       role_it->first.host().c_str(), current_user->user.str,
+                       current_user->host.str);
+            }
             break;
           }
         }
       }
-      if (ret == 0) {
-        m_sctx->checkout_access_maps();
-        const Access_bitmask new_db_access = m_sctx->db_acl(m_thd->db(), false);
-        m_sctx->cache_current_db_access(new_db_access);
-        /* Drop backup */
-        for (auto &&ref : backup_active_list) {
-          my_free(const_cast<char *>(ref.first.str));
-          my_free(const_cast<char *>(ref.second.str));
-        }
-      } else {
-        /*
-          Failing to activate all roles will rollback the statement and reset
-          the previous roles.
-          1. Remove any newly activated roles and deallocate memory
-          2. Copy the backup elements to the active_list (shallow copy)
-        */
-        m_sctx->clear_active_roles();
-        std::copy(backup_active_list.begin(), backup_active_list.end(),
-                  std::back_inserter(*active_list));
-        return true;
-      }
     }
+  }
+  if (ret == 0) {
+    apply_active_roles(m_sctx);
+    /* Drop backup */
+    for (auto &&ref : backup_active_list) {
+      my_free(const_cast<char *>(ref.first.str));
+      my_free(const_cast<char *>(ref.second.str));
+    }
+  } else {
+    /*
+      Failing to activate all roles will rollback the statement and reset
+      the previous roles.
+      1. Remove any newly activated roles and deallocate memory
+      2. Copy the backup elements to the active_list (shallow copy)
+    */
+    m_sctx->clear_active_roles();
+    std::copy(backup_active_list.begin(), backup_active_list.end(),
+              std::back_inserter(*active_list));
+    return true;
   }
   return false;
 }
@@ -315,9 +323,7 @@ bool Role_activation::activate_role_name() {
   }
 
   if (ret == 0) {
-    m_sctx->checkout_access_maps();
-    const Access_bitmask new_db_access = m_sctx->db_acl(m_thd->db(), false);
-    m_sctx->cache_current_db_access(new_db_access);
+    apply_active_roles(m_sctx);
     /* Drop backup */
     for (auto &&ref : backup_active_list) {
       my_free(const_cast<char *>(ref.first.str));
