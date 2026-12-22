@@ -2494,7 +2494,7 @@ bool is_granted_table_access(THD *thd, Access_bitmask required_acl,
 
     const Grant_table_aggregate aggr =
         thd->security_context()->table_and_column_acls(
-            {table_name, strlen(table_name)}, {db_name, strlen(db_name)});
+            {db_name, strlen(db_name)}, {table_name, strlen(table_name)});
     if (((aggr.table_access | db_acl) & required_acl) == required_acl) {
       DBUG_PRINT("info", ("Access granted for %s.%s by table privileges",
                           db_name, table_name));
@@ -4184,23 +4184,28 @@ bool check_grant_all_columns(THD *thd, Access_bitmask want_access_arg,
         const LEX_CSTRING str_table_name = {table_name, strlen(table_name)};
         aggr = thd->security_context()->table_and_column_acls(str_db_name,
                                                               str_table_name);
-        /* Update it to reflect current role privileges */
-        grant->privilege = aggr.table_access;
+        /* Add table-level role privileges without wiping schema/global ones */
+        grant->privilege |= aggr.table_access;
         /* Reduce remaining privilege requirements */
         want_access = want_access_arg & ~grant->privilege;
-        /* Does any of the columns have the access we need? */
-        if (aggr.cols & want_access) {
-          /* Find our column */
-          const std::string q_name(field_name);
-          Column_map::iterator it = aggr.columns.find(q_name);
-          if (it != aggr.columns.end()) using_column_privileges = true;
-          if (it == aggr.columns.end() || (~(it->second) & want_access)) {
-            DBUG_PRINT("info", ("No column privileges found for %s.%s.%s",
-                                db_name, table_name, field_name));
+        if (want_access) {
+          /* Does any of the columns have the access we need? */
+          if (aggr.cols & want_access) {
+            /* Find our column */
+            const std::string q_name(field_name);
+            Column_map::iterator it = aggr.columns.find(q_name);
+            if (it != aggr.columns.end()) using_column_privileges = true;
+            if (it == aggr.columns.end() || (~(it->second) & want_access)) {
+              DBUG_PRINT("info", ("No column privileges found for %s.%s.%s",
+                                  db_name, table_name, field_name));
+              goto err;
+            }
+            DBUG_PRINT("info",
+                       ("Sufficient column privileges found for %s.%s.%s",
+                        db_name, table_name, field_name));
+          } else {
             goto err;
           }
-          DBUG_PRINT("info", ("Sufficient column privileges found for %s.%s.%s",
-                              db_name, table_name, field_name));
         }
       } else {
         /* reload table if someone has modified any grants */
