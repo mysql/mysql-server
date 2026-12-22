@@ -1132,21 +1132,8 @@ DB_restrictions_aggregator_global_revoke::validate() {
       revoke from grantee.
     */
     return (m_status = Status::No_op);
-  } else if (!m_grantee_rl.is_empty()) {
-    return validate_if_grantee_rl_not_empty();
-  } else if (!m_grantor_rl.is_empty()) {
-    for (auto &itr : m_grantor_rl.get()) {
-      /*
-        Grantor cannot revoke the privileges from grantee which are in
-        former's restriction list.
-      */
-      if (test_all_bits(itr.second, m_requested_access)) {
-        my_error(ER_DB_ACCESS_DENIED, MYF(0), m_grantor.user().c_str(),
-                 m_grantor.host().c_str(),
-                 m_grantor_rl.get().begin()->first.c_str());
-        return (m_status = Status::Error);
-      }
-    }
+  } else if (!m_grantee_rl.is_empty() || !m_grantor_rl.is_empty()) {
+    return validate_restrictions();
   }
   return (m_status = Status::Validated);
 }
@@ -1183,7 +1170,7 @@ void DB_restrictions_aggregator_global_revoke::aggregate(
                     - Error, if an error encountered
 */
 Restrictions_aggregator::Status
-DB_restrictions_aggregator_global_revoke::validate_if_grantee_rl_not_empty() {
+DB_restrictions_aggregator_global_revoke::validate_restrictions() {
   /*
      Grantor cannot revoke the requested privileges from grantee which are
      in grantor restriction list but not grantees restriction list.
@@ -1222,13 +1209,15 @@ DB_restrictions_aggregator_global_revoke::validate_if_grantee_rl_not_empty() {
     Enforce that grantee does not have both, restrictions and DB level
     grants involving same set of privileges for any given database.
   */
-  for (auto &grantee_rl_itr : m_grantee_rl.get()) {
-    Access_bitmask grantee_db_access =
-        get_grantee_db_access(grantee_rl_itr.first.c_str());
-    if (check_db_access_and_restrictions_collision(
-            grantee_db_access, grantee_rl_itr.second,
-            grantee_rl_itr.first.c_str())) {
-      return (m_status = Status::Error);
+  if (!m_grantee_rl.is_empty()) {
+    for (auto &grantee_rl_itr : m_grantee_rl.get()) {
+      Access_bitmask grantee_db_access =
+          get_grantee_db_access(grantee_rl_itr.first.c_str());
+      if (check_db_access_and_restrictions_collision(
+              grantee_db_access, grantee_rl_itr.second,
+              grantee_rl_itr.first.c_str())) {
+        return (m_status = Status::Error);
+      }
     }
   }
   return (m_status = Status::Validated);
@@ -1264,21 +1253,8 @@ Restrictions_aggregator::Status
 DB_restrictions_aggregator_global_revoke_all::validate() {
   if (m_grantor_rl == m_grantee_rl) {
     return (m_status = Status::No_op);
-  } else if (!m_grantee_rl.is_empty()) {
-    return validate_if_grantee_rl_not_empty();
-  } else if (!m_grantor_rl.is_empty()) {
-    for (auto &itr : m_grantor_rl.get()) {
-      /*
-        Grantor cannot revoke the privileges from grantee which are in
-        former's restriction list.
-      */
-      if (test_all_bits(m_requested_access, itr.second)) {
-        my_error(ER_DB_ACCESS_DENIED, MYF(0), m_grantor.user().c_str(),
-                 m_grantor.host().c_str(),
-                 m_grantor_rl.get().begin()->first.c_str());
-        return (m_status = Status::Error);
-      }
-    }
+  } else if (!m_grantee_rl.is_empty() || !m_grantor_rl.is_empty()) {
+    return validate_restrictions();
   }
   return (m_status = Status::Validated);
 }

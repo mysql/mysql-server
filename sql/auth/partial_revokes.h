@@ -377,7 +377,7 @@ class DB_restrictions_aggregator_global_revoke
       const DB_restrictions &grantor_restrictions,
       const DB_restrictions &grantee_restrictions,
       const Access_bitmask requested_access, const Security_context *sctx);
-  Status validate_if_grantee_rl_not_empty();
+  Status validate_restrictions();
 
  private:
   Status validate() override;
