@@ -4184,8 +4184,8 @@ bool check_grant_all_columns(THD *thd, Access_bitmask want_access_arg,
         const LEX_CSTRING str_table_name = {table_name, strlen(table_name)};
         aggr = thd->security_context()->table_and_column_acls(str_db_name,
                                                               str_table_name);
-        /* Update it to reflect current role privileges */
-        grant->privilege = aggr.table_access;
+        /* Add table-level role privileges without wiping schema/global ones */
+        grant->privilege |= aggr.table_access;
         /* Reduce remaining privilege requirements */
         want_access = want_access_arg & ~grant->privilege;
         /* Does any of the columns have the access we need? */
