@@ -26,6 +26,7 @@
 #include <stdarg.h>
 #include <boost/graph/properties.hpp>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <new>
 
@@ -167,9 +168,6 @@ bool acl_cache_initialized = false;
 bool allow_all_hosts = true;
 uint grant_version = 0; /* Version of priv tables */
 bool validate_user_plugins = true;
-
-#define IP_ADDR_STRLEN (3 + 1 + 3 + 1 + 3 + 1 + 3)
-#define ACL_KEY_LENGTH (IP_ADDR_STRLEN + 1 + NAME_LEN + 1 + USERNAME_LENGTH + 1)
 
 /**
  * Returns a non-owning raw pointer of either func_priv_hash, proc_priv_hash or
@@ -1378,32 +1376,39 @@ static void insert_entry_in_db_cache(THD *thd, acl_entry *entry) {
 Access_bitmask acl_get(THD *thd, const char *host, const char *ip,
                        const char *user, const char *db, bool db_is_pattern) {
   Access_bitmask host_access = ~(Access_bitmask)0, db_access = 0;
-  size_t key_length, copy_length;
-  char key[ACL_KEY_LENGTH], *tmp_db, *end;
   acl_entry *entry;
   DBUG_TRACE;
 
-  copy_length =
-      (strlen(ip ? ip : "") + strlen(user ? user : "") + strlen(db ? db : "")) +
-      2; /* Added 2 at the end to avoid
-            buffer overflow at strmov()*/
-  /*
-    Make sure that my_stpcpy() operations do not result in buffer overflow.
-  */
-  if (copy_length >= ACL_KEY_LENGTH) return 0;
+  const char *const host_str = host ? host : "";
+  const char *const ip_str = ip ? ip : "";
+  const char *const user_str = user ? user : "";
+  std::string db_lower;
+  if (lower_case_table_names && db != nullptr) {
+    db_lower = db;
+    db_lower.resize(my_casedn_str(files_charset_info, db_lower.data()));
+    db = db_lower.c_str();
+  }
+  const char *const db_str = db ? db : "";
+
+  const size_t host_len = strlen(host_str);
+  const size_t ip_len = strlen(ip_str);
+  const size_t user_len = strlen(user_str);
+  const size_t db_len = strlen(db_str);
+  std::string cache_key;
+  cache_key.reserve(host_len + 1 + ip_len + 1 + user_len + 1 + db_len);
+  cache_key.append(host_str, host_len);
+  cache_key.push_back('\0');
+  cache_key.append(ip_str, ip_len);
+  cache_key.push_back('\0');
+  cache_key.append(user_str, user_len);
+  cache_key.push_back('\0');
+  cache_key.append(db_str, db_len);
+
   Acl_cache_lock_guard acl_cache_lock(thd, Acl_cache_lock_mode::READ_MODE);
   if (!acl_cache_lock.lock(false)) return db_access;
 
-  end = my_stpcpy(
-      (tmp_db = my_stpcpy(my_stpcpy(key, ip ? ip : "") + 1, user) + 1),
-      db ? db : "");
-  if (lower_case_table_names) {
-    my_casedn_str(files_charset_info, tmp_db);
-    db = tmp_db;
-  }
-  key_length = (size_t)(end - key);
   if (!db_is_pattern) {
-    const auto it = db_cache.find(std::string(key, key_length));
+    const auto it = db_cache.find(cache_key);
     if (it != db_cache.end()) {
       db_access = it->second->access;
       DBUG_PRINT("exit", ("access: 0x%" PRIx32, db_access));
@@ -1415,18 +1420,17 @@ Access_bitmask acl_get(THD *thd, const char *host, const char *ip,
     Check if there are some access rights for database and user
   */
   for (ACL_DB *acl_db = acl_dbs->begin(); acl_db != acl_dbs->end(); ++acl_db) {
-    if (!acl_db->user || !strcmp(user, acl_db->user)) {
+    if (!acl_db->user || !strcmp(user_str, acl_db->user)) {
       if (acl_db->host.compare_hostname(host, ip)) {
         /*
           Do the usual string comparison if partial_revokes is ON,
           otherwise do the wildcard grant comparison
         */
-        if (!acl_db->db ||
-            (db &&
-             (mysqld_partial_revokes()
-                  ? (!strcmp(db, acl_db->db))
-                  : (!wild_compare(db, strlen(db), acl_db->db,
-                                   strlen(acl_db->db), db_is_pattern))))) {
+        if (!acl_db->db || (db && (mysqld_partial_revokes()
+                                       ? (!strcmp(db, acl_db->db))
+                                       : (!wild_compare(db, db_len, acl_db->db,
+                                                        strlen(acl_db->db),
+                                                        db_is_pattern))))) {
           db_access = acl_db->access;
           if (acl_db->host.get_host()) goto exit;  // Fully specified. Take it
           break;                                   /* purecov: tested */
@@ -1439,11 +1443,14 @@ Access_bitmask acl_get(THD *thd, const char *host, const char *ip,
 exit:
   /* Save entry in cache for quick retrieval */
   if (!db_is_pattern &&
-      (entry = (acl_entry *)my_malloc(
-           key_memory_acl_cache, sizeof(acl_entry) + key_length, MYF(0)))) {
+      cache_key.size() <=
+          std::numeric_limits<decltype(acl_entry::length)>::max() &&
+      (entry = (acl_entry *)my_malloc(key_memory_acl_cache,
+                                      sizeof(acl_entry) + cache_key.size(),
+                                      MYF(0)))) {
     entry->access = (db_access & host_access);
-    entry->length = key_length;
-    memcpy((uchar *)entry->key, key, key_length);
+    entry->length = static_cast<decltype(acl_entry::length)>(cache_key.size());
+    memcpy((uchar *)entry->key, cache_key.data(), cache_key.size());
     acl_cache_lock.unlock();
     insert_entry_in_db_cache(thd, entry);
   }
