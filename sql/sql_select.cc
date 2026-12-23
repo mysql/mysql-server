@@ -77,8 +77,10 @@
 #include "sql/handler.h"
 #include "sql/intrusive_list_iterator.h"
 #include "sql/item.h"
+#include "sql/item_cmpfunc.h"
 #include "sql/item_func.h"
 #include "sql/item_json_func.h"
+#include "sql/item_strfunc.h"
 #include "sql/item_subselect.h"
 #include "sql/item_sum.h"  // Item_sum
 #include "sql/iterators/row_iterator.h"
@@ -2891,6 +2893,59 @@ bool and_conditions(Item **e1, Item *e2) {
   return false;
 }
 
+/**
+  Derive a necessary (not sufficient) condition for InnoDB ICP when
+  a non-leading key part stores just a prefix of a VARCHAR or VARBINARY.
+  Keep the original equality for the full row, including under OR.
+  With linguistic collations, equal strings can have unequal prefixes
+  (e.g. contractions or expansions), so require a binary comparison.
+*/
+static Item *make_prefix_index_cond(Item *cond, TABLE *table, uint keyno) {
+  if (table->s->db_type() != innodb_hton || cond->type() != Item::FUNC_ITEM ||
+      down_cast<Item_func *>(cond)->functype() != Item_func::EQ_FUNC)
+    return nullptr;
+
+  auto *eq = down_cast<Item_func_eq *>(cond);
+  Item *column = eq->arguments()[0];
+  Item *literal = eq->arguments()[1];
+  if (column->type() == Item::STRING_ITEM) std::swap(column, literal);
+  if (column->type() != Item::FIELD_ITEM ||
+      literal->type() != Item::STRING_ITEM)
+    return nullptr;
+
+  const Field *field = down_cast<Item_field *>(column)->field;
+  if (field->table != table || field->type() != MYSQL_TYPE_VARCHAR ||
+      !field->part_of_prefixkey.is_set(keyno))
+    return nullptr;
+
+  const CHARSET_INFO *cs = field->charset();
+  if ((cs != &my_charset_bin && cs != &my_charset_utf8mb4_bin &&
+       cs != &my_charset_utf8mb4_0900_bin) ||
+      eq->compare_collation() != cs ||
+      !my_charset_same(cs, literal->collation.collation))
+    return nullptr;
+
+  const KEY &key = table->key_info[keyno];
+  for (uint i = 1; i < key.user_defined_key_parts; ++i) {
+    const KEY_PART_INFO &part = key.key_part[i];
+    if (part.fieldnr != field->field_index() + 1) continue;
+
+    // Key part length is in bytes; LEFT() takes a character count.
+    const int chars = part.length / cs->mbmaxlen;
+    const String *value = literal->val_str(nullptr);
+    if (value == nullptr) return nullptr;
+    const size_t bytes = std::min(value->length(), value->charpos(chars));
+    auto *root = current_thd->mem_root;
+    auto *prefix =
+        new (root) Item_func_left(POS(), column, new (root) Item_int(chars));
+    Item *filter = new (root)
+        Item_func_eq(prefix, new (root) Item_string(value->ptr(), bytes, cs));
+    if (filter->fix_fields(current_thd, &filter)) return nullptr;
+    return filter;
+  }
+  return nullptr;
+}
+
 /*
   Get a part of the condition that can be checked using only index fields
 
@@ -2979,7 +3034,7 @@ static Item *make_cond_for_index(Item *cond, TABLE *table, uint keyno,
       condition for multiple tables.
     */
     cond->marker = Item::MARKER_NONE;
-    return nullptr;
+    return make_prefix_index_cond(cond, table, keyno);
   }
   cond->marker = Item::MARKER_ICP_COND_USES_INDEX_ONLY;
   return cond;

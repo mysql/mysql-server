@@ -1,0 +1,46 @@
+CREATE TABLE t (
+id INT PRIMARY KEY, n INT, s VARBINARY(32), payload INT,
+KEY k (n, s(3))
+) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,1,'abcdef',10),(2,2,'abcxyz',20),(3,3,'def',30),
+(4,4,'ab',40),(5,5,NULL,50),(6,6,'',60);
+SET GLOBAL innodb_monitor_enable = 'module_icp';
+SELECT `COUNT` INTO @before FROM information_schema.innodb_metrics
+WHERE name='icp_no_match';
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='abcdef';
+payload
+10
+SELECT `COUNT` - @before AS rejected FROM information_schema.innodb_metrics
+WHERE name='icp_no_match';
+rejected
+4
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND 'ab'=s;
+payload
+40
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='';
+payload
+60
+SELECT payload FROM t FORCE INDEX(k)
+WHERE n>0 AND (s='abcdef' OR s='def') ORDER BY id;
+payload
+10
+30
+SET GLOBAL innodb_monitor_disable = 'module_icp';
+SET GLOBAL innodb_monitor_disable = DEFAULT;
+SET GLOBAL innodb_monitor_enable = DEFAULT;
+DROP TABLE t;
+SET NAMES utf8mb4;
+CREATE TABLE t (
+id INT PRIMARY KEY, n INT, s VARCHAR(32) COLLATE utf8mb4_0900_bin,
+payload INT, KEY k(n, s(2))
+) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,1,'中文甲',10),(2,2,'中文乙',20),(3,3,'其它',30);
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='中文乙';
+payload
+20
+ALTER TABLE t MODIFY s VARCHAR(32) COLLATE utf8mb4_0900_ai_ci;
+INSERT INTO t VALUES (4,4,'ßa',40);
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='ssa';
+payload
+40
+DROP TABLE t;
