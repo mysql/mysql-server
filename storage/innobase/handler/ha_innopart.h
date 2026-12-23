@@ -687,6 +687,9 @@ class ha_innopart : public ha_innobase,
   /** Clear the blob heaps for all partitions */
   void clear_blob_heaps();
 
+  /** Empty the per-statement heaps of update vectors for all partitions */
+  void clear_per_stmt_heaps();
+
   /** Reset state of file to after 'open'. This function is called
   after every statement for all tables used by that statement. */
   int reset() override;

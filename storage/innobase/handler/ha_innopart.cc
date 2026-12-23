@@ -4242,12 +4242,30 @@ void ha_innopart::clear_blob_heaps() {
   m_prebuilt->blob_heap = nullptr;
 }
 
+void ha_innopart::clear_per_stmt_heaps() {
+  DBUG_TRACE;
+  if (m_parts == nullptr) {
+    return;
+  }
+
+  /* ha_innobase::end_stmt() empties only the heap of the last active
+  partition (m_prebuilt->upd_node), so empty the others used by the
+  statement here. */
+  for (uint i = 0; i < m_tot_parts; i++) {
+    upd_node_t *upd = m_parts[i].m_upd_node;
+    if (upd != nullptr && upd->update != nullptr) {
+      upd->update->empty_per_stmt_heap();
+    }
+  }
+}
+
 /** Reset state of file to after 'open'. This function is called
 after every statement for all tables used by that statement. */
 int ha_innopart::reset() {
   DBUG_TRACE;
 
   clear_blob_heaps();
+  clear_per_stmt_heaps();
 
   return ha_innobase::reset();
 }
