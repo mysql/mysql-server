@@ -1097,6 +1097,7 @@ func_exit:
   }
 
   cascade->update->table = table;
+  cascade->update->old_vrow = nullptr;
 
   /* We do not allow cyclic cascaded updating (DELETE is allowed,
   but not UPDATE) of the same table, as this can lead to an infinite
