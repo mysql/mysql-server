@@ -1,4 +1,3 @@
---source include/have_perfschema.inc
 --source include/no_valgrind_without_big.inc
 
 --echo #
@@ -64,7 +63,6 @@ while ($pass < 3)
   SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
   FLUSH TABLES t1;
   SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
-  # Without the fix the handle keeps ~120 bytes per updated row (>= ~120 KB here)
   SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
 
   DROP TABLE t1;

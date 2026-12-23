@@ -4244,29 +4244,23 @@ void ha_innopart::clear_blob_heaps() {
   m_prebuilt->blob_heap = nullptr;
 }
 
-void ha_innopart::clear_per_stmt_heaps() {
-  DBUG_TRACE;
-  if (m_parts == nullptr) {
-    return;
-  }
-
-  for (uint i = 0; i < m_tot_parts; i++) {
-    for (upd_node_t *u = m_parts[i].m_upd_node; u != nullptr;
-         u = u->cascade_node) {
-      if (u->update != nullptr) {
-        u->update->empty_per_stmt_heap();
-      }
-    }
-  }
-}
-
 /** Reset state of file to after 'open'. This function is called
 after every statement for all tables used by that statement. */
 int ha_innopart::reset() {
   DBUG_TRACE;
 
   clear_blob_heaps();
-  clear_per_stmt_heaps();
+
+  if (m_parts != nullptr) {
+    for (uint i = 0; i < m_tot_parts; i++) {
+      for (upd_node_t *u = m_parts[i].m_upd_node; u != nullptr;
+           u = u->cascade_node) {
+        if (u->update != nullptr) {
+          u->update->empty_per_stmt_heap();
+        }
+      }
+    }
+  }
 
   return ha_innobase::reset();
 }
