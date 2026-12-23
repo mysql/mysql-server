@@ -926,9 +926,11 @@ static void row_ins_foreign_fill_virtual(upd_node_t *cascade, const rec_t *rec,
   ulint offsets_[REC_OFFS_NORMAL_SIZE];
   mem_heap_t *v_heap = nullptr;
   upd_t *const update = cascade->update;
+  ut_ad(update->per_stmt_heap != nullptr);
   rec_offs_init(offsets_);
-  const ulint *const offsets = rec_get_offsets(
-      rec, index, offsets_, ULINT_UNDEFINED, UT_LOCATION_HERE, &update->heap);
+  const ulint *const offsets =
+      rec_get_offsets(rec, index, offsets_, ULINT_UNDEFINED, UT_LOCATION_HERE,
+                      &update->per_stmt_heap);
   dict_table_t *const table = index->table;
   const ulint n_v_fld = table->n_v_def;
   ulint n_diff;
@@ -936,7 +938,7 @@ static void row_ins_foreign_fill_virtual(upd_node_t *cascade, const rec_t *rec,
   const dict_vcol_set *const v_cols = foreign->v_cols;
 
   update->old_vrow = row_build(ROW_COPY_POINTERS, index, rec, offsets, table,
-                               nullptr, nullptr, &ext, update->heap);
+                               nullptr, nullptr, &ext, update->per_stmt_heap);
 
   n_diff = update->n_fields;
 
@@ -956,8 +958,9 @@ static void row_ins_foreign_fill_virtual(upd_node_t *cascade, const rec_t *rec,
       continue;
     }
 
-    const dfield_t *const vfield = innobase_get_computed_value(
-        update->old_vrow, col, table, &v_heap, update->heap, thd, nullptr);
+    const dfield_t *const vfield =
+        innobase_get_computed_value(update->old_vrow, col, table, &v_heap,
+                                    update->per_stmt_heap, thd, nullptr);
 
     if (vfield == nullptr) {
       *err = DB_COMPUTE_VALUE_FAILED;
@@ -967,7 +970,7 @@ static void row_ins_foreign_fill_virtual(upd_node_t *cascade, const rec_t *rec,
     upd_field = upd_get_nth_field(update, n_diff);
 
     upd_field->old_v_val = static_cast<dfield_t *>(
-        mem_heap_alloc(update->heap, sizeof *upd_field->old_v_val));
+        mem_heap_alloc(update->per_stmt_heap, sizeof *upd_field->old_v_val));
 
     dfield_copy(upd_field->old_v_val, vfield);
 
@@ -979,8 +982,8 @@ static void row_ins_foreign_fill_virtual(upd_node_t *cascade, const rec_t *rec,
       dfield_copy(&(upd_field->new_val), vfield);
     } else {
       const dfield_t *const new_vfield = innobase_get_computed_value(
-          update->old_vrow, col, table, &v_heap, update->heap, thd, nullptr,
-          nullptr, nullptr, update);
+          update->old_vrow, col, table, &v_heap, update->per_stmt_heap, thd,
+          nullptr, nullptr, nullptr, update);
 
       if (new_vfield == nullptr) {
         *err = DB_COMPUTE_VALUE_FAILED;
