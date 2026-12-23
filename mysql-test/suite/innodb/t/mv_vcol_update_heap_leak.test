@@ -1,0 +1,111 @@
+--source include/have_perfschema.inc
+--source include/no_valgrind_without_big.inc
+
+--echo #
+--echo # Bug #121976: UPDATE of a multi-valued index value while another indexed
+--echo # virtual column is NULL must not grow memory held by the table handle
+--echo #
+
+let $rows = 1000;
+let $pass = 0;
+while ($pass < 3)
+{
+  let $multi_row_update = 0;
+  if ($pass == 0)
+  {
+    let $table_options = ENGINE=InnoDB;
+  }
+  if ($pass == 1)
+  {
+    --echo # Partitioned table: each partition has its own update node
+    let $table_options = ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 4;
+  }
+  if ($pass == 2)
+  {
+    --echo # Partitioned table, each UPDATE touches all partitions: per-statement
+    --echo # memory of every partition, not only the last one, must be released
+    let $table_options = ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 4;
+    let $multi_row_update = 1;
+  }
+
+  eval CREATE TABLE t1 (id INT PRIMARY KEY, j JSON, b VARCHAR(64) GENERATED ALWAYS AS (j->>'\$.b') VIRTUAL, KEY k_b (b), KEY k_mv ((CAST(j->'\$.a' AS CHAR(64) ARRAY)))) $table_options;
+
+  --disable_query_log
+  let $i = 0;
+  while ($i < $rows)
+  {
+    eval INSERT INTO t1 (id, j) VALUES ($i, '{"a": ["x"]}');
+    inc $i;
+  }
+  FLUSH TABLES t1;
+  if (!$multi_row_update)
+  {
+    let $i = 0;
+    while ($i < $rows)
+    {
+      eval UPDATE t1 SET j = '{"a": ["y", "z"]}' WHERE id = $i;
+      inc $i;
+    }
+  }
+  if ($multi_row_update)
+  {
+    let $i = 0;
+    while ($i < 5)
+    {
+      UPDATE t1 SET j = '{"a": ["y", "z"]}';
+      UPDATE t1 SET j = '{"a": ["x"]}';
+      inc $i;
+    }
+  }
+  --enable_query_log
+
+  # FLUSH TABLES frees the handle in this thread; per-thread accounting is not
+  # affected by allocations of InnoDB background threads (purge, stats, ...)
+  SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+  FLUSH TABLES t1;
+  SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+  # Without the fix the handle keeps ~120 bytes per updated row (>= ~120 KB here)
+  SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
+
+  DROP TABLE t1;
+  inc $pass;
+}
+
+--echo # Cascading update: parent UPDATE cascades into child with indexed
+--echo # NULL virtual column, FK-dependent virtual column, and multi-valued index
+CREATE TABLE parent (id INT PRIMARY KEY) ENGINE=InnoDB;
+CREATE TABLE child (
+  id INT PRIMARY KEY,
+  parent_id INT NOT NULL,
+  j JSON,
+  b VARCHAR(64) GENERATED ALWAYS AS (j->>'$.b') VIRTUAL,
+  c INT GENERATED ALWAYS AS (parent_id + 1) VIRTUAL,
+  KEY k_b (b),
+  KEY k_c (c),
+  KEY k_mv ((CAST(j->'$.a' AS CHAR(64) ARRAY))),
+  FOREIGN KEY (parent_id) REFERENCES parent(id) ON UPDATE CASCADE
+) ENGINE=InnoDB;
+
+--disable_query_log
+let $i = 0;
+while ($i < $rows)
+{
+  eval INSERT INTO parent VALUES ($i);
+  eval INSERT INTO child (id, parent_id, j) VALUES ($i, $i, '{"a": ["x"]}');
+  inc $i;
+}
+FLUSH TABLES parent, child;
+let $i = 0;
+while ($i < $rows)
+{
+  eval UPDATE parent SET id = id + $rows WHERE id = $i;
+  inc $i;
+}
+--enable_query_log
+
+SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+FLUSH TABLES parent, child;
+SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
+
+DROP TABLE child, parent;
