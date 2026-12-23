@@ -1806,7 +1806,6 @@ static inline void row_upd_eval_new_vals(
 static void row_upd_dup_v_new_vals(upd_t *update) {
   ut_ad(update != nullptr);
 
-  /* update->heap lives as long as the table handle; the copies are per row */
   mem_heap_t *heap =
       update->per_stmt_heap != nullptr ? update->per_stmt_heap : update->heap;
 
