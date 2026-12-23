@@ -443,3 +443,19 @@ ERROR 22S00: Transformation from SRID 33001 is not supported.
 DROP SPATIAL REFERENCE SYSTEM 33001;
 DO ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(0 0)', 2218), 4326);
 ERROR 22S00: Transformation from SRID 2218 is not supported.
+#
+# Bug#122401: ST_Transform scales results in non-metric linear units
+#
+# The linear unit was passed to the projection rounded to 6 decimals,
+# 0.304801 instead of 0.30480060960121924 metre for a US survey foot.
+# US survey foot. PostGIS 3.6.1 (PROJ 9.6.0): 1715284.579 19776077.095
+SELECT ROUND(ST_X(p), 3) AS x, ROUND(ST_Y(p), 3) AS y
+FROM (SELECT ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(35 -116.416666666667)', 4759), 3608) AS p) AS t;
+x	y
+1715284.579	19776077.095
+# Clarke's link. PostGIS 3.6.1 (PROJ 9.6.0): 565960.233 462509.464
+SELECT ROUND(ST_X(p), 3) AS x, ROUND(ST_Y(p), 3) AS y
+FROM (SELECT ST_TRANSFORM(ST_GEOMFROMTEXT('POINT(10.691666666667 -61.083333333333)', 4302), 30200) AS p) AS t;
+x	y
+565960.233	462509.464
+# End of tests for Bug#122401
