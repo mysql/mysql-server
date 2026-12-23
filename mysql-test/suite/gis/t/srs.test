@@ -2291,7 +2291,7 @@ DROP USER u1;
 --echo # End of tests for WL#16547
 
 --echo #
---echo # Issue#960: Angles 40 arc-seconds off in predefined SRSs
+--echo # Bug#122400: Angles 40 arc-seconds off in predefined SRSs
 --echo #
 --echo # EPSG gives these angles in sexagesimal degrees (DDD.MMSSsss). Values
 --echo # with whole minutes were read as one minute less plus 100 seconds.
@@ -2330,4 +2330,4 @@ FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447;
 SELECT REGEXP_SUBSTR(definition, 'PARAMETER\\["Longitude of natural origin",[^,]*') AS lon0
 FROM INFORMATION_SCHEMA.ST_SPATIAL_REFERENCE_SYSTEMS WHERE srs_id = 2447;
 
---echo # End of tests for Issue#960
+--echo # End of tests for Bug#122400
