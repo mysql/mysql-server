@@ -1084,8 +1084,11 @@ func_exit:
 
     if (foreign->n_fields > cascade->update_n_fields) {
       /* We have to make the update vector longer */
-
+      if (cascade->update != nullptr) {
+        cascade->update->free_per_stmt_heap();
+      }
       cascade->update = upd_create(foreign->n_fields, node->cascade_heap);
+      cascade->update->per_stmt_heap = mem_heap_create(128, UT_LOCATION_HERE);
       cascade->update_n_fields = foreign->n_fields;
     }
   }

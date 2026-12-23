@@ -1805,9 +1805,9 @@ static inline void row_upd_eval_new_vals(
 @param[in,out]  update          an update vector */
 static void row_upd_dup_v_new_vals(upd_t *update) {
   ut_ad(update != nullptr);
+  ut_ad(update->per_stmt_heap != nullptr);
 
-  mem_heap_t *heap =
-      update->per_stmt_heap != nullptr ? update->per_stmt_heap : update->heap;
+  mem_heap_t *heap = update->per_stmt_heap;
 
   for (ulint j = 0; j < upd_get_n_fields(update); j++) {
     upd_field_t *upd_field = upd_get_nth_field(update, j);
