@@ -4252,7 +4252,7 @@ int ha_innopart::reset() {
   clear_blob_heaps();
 
   if (m_parts != nullptr) {
-    for (uint i = 0; i < m_tot_parts; i++) {
+    for (size_t i = 0; i < m_tot_parts; i++) {
       for (upd_node_t *u = m_parts[i].m_upd_node; u != nullptr;
            u = u->cascade_node) {
         if (u->update != nullptr) {
