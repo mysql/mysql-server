@@ -2936,11 +2936,15 @@ static Item *make_prefix_index_cond(Item *cond, TABLE *table, uint keyno) {
     if (value == nullptr) return nullptr;
     const size_t bytes = std::min(value->length(), value->charpos(chars));
     auto *root = current_thd->mem_root;
-    auto *prefix =
-        new (root) Item_func_left(POS(), column, new (root) Item_int(chars));
-    Item *filter = new (root)
-        Item_func_eq(prefix, new (root) Item_string(value->ptr(), bytes, cs));
-    if (filter->fix_fields(current_thd, &filter)) return nullptr;
+    auto *prefix_length = new (root) Item_int(chars);
+    if (prefix_length == nullptr) return nullptr;
+    auto *prefix = new (root) Item_func_left(POS(), column, prefix_length);
+    if (prefix == nullptr) return nullptr;
+    auto *literal_prefix = new (root) Item_string(value->ptr(), bytes, cs);
+    if (literal_prefix == nullptr) return nullptr;
+    Item *filter = new (root) Item_func_eq(prefix, literal_prefix);
+    if (filter == nullptr || filter->fix_fields(current_thd, &filter))
+      return nullptr;
     return filter;
   }
   return nullptr;
