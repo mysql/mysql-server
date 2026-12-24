@@ -1755,6 +1755,7 @@ upd_node_t *row_create_update_node_for_mysql(
 
   node->update =
       upd_create(table->get_n_cols() + dict_table_get_n_v_cols(table), heap);
+  node->update->per_stmt_heap = mem_heap_create(128, UT_LOCATION_HERE);
 
   node->update->table = table;
 
@@ -1794,8 +1795,6 @@ upd_t *row_get_prebuilt_update_vector(
     node = row_create_update_node_for_mysql(table, prebuilt->heap);
 
     prebuilt->upd_node = node;
-    prebuilt->upd_node->update->per_stmt_heap =
-        mem_heap_create(128, UT_LOCATION_HERE);
 
     prebuilt->upd_graph = static_cast<que_fork_t *>(que_node_get_parent(
         pars_complete_graph_for_exec(static_cast<upd_node_t *>(node),
@@ -4808,7 +4807,9 @@ bool row_prebuilt_t::skip_concurrency_ticket() const {
 /** Inside this function perform activity that needs to be done at the
 end of statement.  */
 void row_prebuilt_t::end_stmt() {
-  if (upd_node && upd_node->update) {
-    upd_node->update->empty_per_stmt_heap();
+  for (upd_node_t *u = upd_node; u != nullptr; u = u->cascade_node) {
+    if (u->update != nullptr) {
+      u->update->empty_per_stmt_heap();
+    }
   }
 }

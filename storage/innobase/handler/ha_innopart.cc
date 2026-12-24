@@ -1190,8 +1190,10 @@ void ha_innopart::clear_ins_upd_nodes() {
       /* Free memory from update nodes. */
       if (part.m_upd_node != nullptr) {
         upd_node_t *upd = part.m_upd_node;
-        if (upd->update) {
-          upd->update->free_per_stmt_heap();
+        for (upd_node_t *u = upd; u != nullptr; u = u->cascade_node) {
+          if (u->update != nullptr) {
+            u->update->free_per_stmt_heap();
+          }
         }
         if (upd->cascade_heap) {
           mem_heap_free(upd->cascade_heap);
@@ -4248,6 +4250,17 @@ int ha_innopart::reset() {
   DBUG_TRACE;
 
   clear_blob_heaps();
+
+  if (m_parts != nullptr) {
+    for (size_t i = 0; i < m_tot_parts; i++) {
+      for (upd_node_t *u = m_parts[i].m_upd_node; u != nullptr;
+           u = u->cascade_node) {
+        if (u->update != nullptr) {
+          u->update->empty_per_stmt_heap();
+        }
+      }
+    }
+  }
 
   return ha_innobase::reset();
 }

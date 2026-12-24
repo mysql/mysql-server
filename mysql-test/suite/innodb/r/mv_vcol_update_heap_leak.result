@@ -1,0 +1,52 @@
+#
+# Bug #121976: UPDATE of a multi-valued index value while another indexed
+# virtual column is NULL must not grow memory held by the table handle
+#
+CREATE TABLE t1 (id INT PRIMARY KEY, j JSON, b VARCHAR(64) GENERATED ALWAYS AS (j->>'$.b') VIRTUAL, KEY k_b (b), KEY k_mv ((CAST(j->'$.a' AS CHAR(64) ARRAY)))) ENGINE=InnoDB;
+SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+FLUSH TABLES t1;
+SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
+handle_memory_bounded
+1
+DROP TABLE t1;
+# Partitioned table: each partition has its own update node
+CREATE TABLE t1 (id INT PRIMARY KEY, j JSON, b VARCHAR(64) GENERATED ALWAYS AS (j->>'$.b') VIRTUAL, KEY k_b (b), KEY k_mv ((CAST(j->'$.a' AS CHAR(64) ARRAY)))) ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 4;
+SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+FLUSH TABLES t1;
+SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
+handle_memory_bounded
+1
+DROP TABLE t1;
+# Partitioned table, each UPDATE touches all partitions: per-statement
+# memory of every partition, not only the last one, must be released
+CREATE TABLE t1 (id INT PRIMARY KEY, j JSON, b VARCHAR(64) GENERATED ALWAYS AS (j->>'$.b') VIRTUAL, KEY k_b (b), KEY k_mv ((CAST(j->'$.a' AS CHAR(64) ARRAY)))) ENGINE=InnoDB PARTITION BY HASH(id) PARTITIONS 4;
+SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+FLUSH TABLES t1;
+SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
+handle_memory_bounded
+1
+DROP TABLE t1;
+# Cascading update: parent UPDATE cascades into child with indexed
+# NULL virtual column, FK-dependent virtual column, and multi-valued index
+CREATE TABLE parent (id INT PRIMARY KEY) ENGINE=InnoDB;
+CREATE TABLE child (
+id INT PRIMARY KEY,
+parent_id INT NOT NULL,
+j JSON,
+b VARCHAR(64) GENERATED ALWAYS AS (j->>'$.b') VIRTUAL,
+c INT GENERATED ALWAYS AS (parent_id + 1) VIRTUAL,
+KEY k_b (b),
+KEY k_c (c),
+KEY k_mv ((CAST(j->'$.a' AS CHAR(64) ARRAY))),
+FOREIGN KEY (parent_id) REFERENCES parent(id) ON UPDATE CASCADE
+) ENGINE=InnoDB;
+SET @before = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+FLUSH TABLES parent, child;
+SET @after = (SELECT current_number_of_bytes_used FROM performance_schema.memory_summary_by_thread_by_event_name WHERE thread_id = PS_CURRENT_THREAD_ID() AND event_name = 'memory/innodb/memory');
+SELECT @before - @after < 64 * 1024 AS handle_memory_bounded;
+handle_memory_bounded
+1
+DROP TABLE child, parent;

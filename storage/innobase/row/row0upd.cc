@@ -1805,14 +1805,15 @@ static inline void row_upd_eval_new_vals(
 @param[in,out]  update          an update vector */
 static void row_upd_dup_v_new_vals(upd_t *update) {
   ut_ad(update != nullptr);
+  ut_ad(update->per_stmt_heap != nullptr);
 
   for (ulint j = 0; j < upd_get_n_fields(update); j++) {
     upd_field_t *upd_field = upd_get_nth_field(update, j);
     if (upd_field->new_val.type.is_virtual()) {
       if (dfield_is_multi_value(&upd_field->new_val)) {
-        dfield_multi_value_dup(&upd_field->new_val, update->heap);
+        dfield_multi_value_dup(&upd_field->new_val, update->per_stmt_heap);
       } else {
-        dfield_dup(&upd_field->new_val, update->heap);
+        dfield_dup(&upd_field->new_val, update->per_stmt_heap);
       }
     }
   }
