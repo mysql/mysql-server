@@ -2930,6 +2930,13 @@ static Item *make_prefix_index_cond(Item *cond, TABLE *table, uint keyno) {
     const KEY_PART_INFO &part = key.key_part[i];
     if (part.fieldnr != field->field_index() + 1) continue;
 
+    // A ref lookup already fixes the prefix for each key part it uses.
+    // Keep the full equality to distinguish rows with the same prefix.
+    const QEP_TAB *tab = table->reginfo.qep_tab;
+    if (tab != nullptr && (tab->type() == JT_REF || tab->type() == JT_EQ_REF) &&
+        tab->ref().key == static_cast<int>(keyno) && i < tab->ref().key_parts)
+      return nullptr;
+
     // Key part length is in bytes; LEFT() takes a character count.
     const int chars = part.length / cs->mbmaxlen;
     const String *value = literal->val_str(nullptr);
