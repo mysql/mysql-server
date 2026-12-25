@@ -1,0 +1,51 @@
+# Only the prefix is available before fetching the clustered row. Two
+# records share that prefix, so the full equality must still be evaluated.
+CREATE TABLE t (
+  id INT PRIMARY KEY, n INT, s VARBINARY(32), payload INT,
+  KEY k (n, s(3)), KEY k_gap (n, id, s(3))
+) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,1,'abcdef',10),(2,2,'abcxyz',20),(3,3,'def',30),
+                     (4,4,'ab',40),(5,5,NULL,50),(6,6,'',60);
+SET GLOBAL innodb_monitor_enable = 'module_icp';
+SELECT `COUNT` INTO @before FROM information_schema.innodb_metrics
+  WHERE name='icp_no_match';
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='abcdef';
+SELECT `COUNT` - @before AS rejected FROM information_schema.innodb_metrics
+  WHERE name='icp_no_match';
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND 'ab'=s;
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='';
+SELECT payload FROM t FORCE INDEX(k)
+  WHERE n>0 AND (s='abcdef' OR s='def') ORDER BY id;
+# A lookup on both parts of k fixes the prefix. The full comparison must
+# still reject the other row with the same prefix.
+INSERT INTO t VALUES (7,1,'abcxyz',70),(8,1,'defghi',80);
+SELECT `COUNT` INTO @before FROM information_schema.innodb_metrics
+  WHERE name='icp_attempts';
+SELECT payload FROM t FORCE INDEX(k) WHERE n=1 AND s='abcdef';
+SELECT `COUNT` - @before AS attempts FROM information_schema.innodb_metrics
+  WHERE name='icp_attempts';
+# On k_gap the lookup only fixes n. The prefix can still reject row 8.
+SELECT `COUNT` INTO @before FROM information_schema.innodb_metrics
+  WHERE name='icp_no_match';
+SELECT payload FROM t FORCE INDEX(k_gap) WHERE n=1 AND s='abcdef';
+SELECT `COUNT` - @before AS rejected FROM information_schema.innodb_metrics
+  WHERE name='icp_no_match';
+SET GLOBAL innodb_monitor_disable = 'module_icp';
+--disable_warnings
+SET GLOBAL innodb_monitor_disable = DEFAULT;
+SET GLOBAL innodb_monitor_enable = DEFAULT;
+--enable_warnings
+DROP TABLE t;
+
+SET NAMES utf8mb4;
+CREATE TABLE t (
+  id INT PRIMARY KEY, n INT, s VARCHAR(32) COLLATE utf8mb4_0900_bin,
+  payload INT, KEY k(n, s(2))
+) ENGINE=InnoDB;
+INSERT INTO t VALUES (1,1,'中文甲',10),(2,2,'中文乙',20),(3,3,'其它',30);
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='中文乙';
+# A linguistic comparison can match strings with different prefixes.
+ALTER TABLE t MODIFY s VARCHAR(32) COLLATE utf8mb4_0900_ai_ci;
+INSERT INTO t VALUES (4,4,'ßa',40);
+SELECT payload FROM t FORCE INDEX(k) WHERE n>0 AND s='ssa';
+DROP TABLE t;
