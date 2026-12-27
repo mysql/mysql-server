@@ -1,0 +1,209 @@
+DROP TABLE IF EXISTS t_dt0, t_dt3, t_dt6, t_ts3, tc_lead, tc_trail;
+SET time_zone='+00:00';
+CREATE TABLE t_dt0 (id INT PRIMARY KEY, d DATETIME(0) NULL, KEY idx_d(d)) ENGINE=InnoDB;
+INSERT INTO t_dt0 VALUES (1,'2020-01-01 00:00:00'),(2,'2020-01-01 00:00:01'),
+(3,'2020-01-01 00:00:02'),(4,NULL);
+CREATE TABLE t_dt3 (id INT PRIMARY KEY, d DATETIME(3) NULL, KEY idx_d(d)) ENGINE=InnoDB;
+INSERT INTO t_dt3 VALUES (1,'2020-01-01 00:00:00.000'),(2,'2020-01-01 00:00:00.123'),
+(3,'2020-01-01 00:00:00.124'),(4,NULL);
+CREATE TABLE t_dt6 (id INT PRIMARY KEY, d DATETIME(6) NULL, KEY idx_d(d)) ENGINE=InnoDB;
+INSERT INTO t_dt6 VALUES (1,'2020-01-01 00:00:00.000000'),(2,'2020-01-01 00:00:00.123456'),
+(3,'2020-01-01 00:00:00.123457'),(4,NULL),(5,'2020-01-01 00:00:00.123450');
+CREATE TABLE t_ts3 (id INT PRIMARY KEY, d TIMESTAMP(3) NULL, KEY idx_d(d)) ENGINE=InnoDB;
+INSERT INTO t_ts3 VALUES (1,'2020-01-01 00:00:00.000'),(2,'2020-01-01 00:00:00.123'),
+(3,'2020-01-01 00:00:00.124'),(4,NULL);
+CREATE TABLE tc_lead (id INT PRIMARY KEY, a INT NULL, d DATETIME(3) NULL,
+KEY idx_da(d,a)) ENGINE=InnoDB;
+INSERT INTO tc_lead VALUES (1,10,'2020-01-01 00:00:00.123'),(2,10,'2020-01-01 00:00:00.124'),
+(3,20,'2020-01-01 00:00:00.124'),(4,10,NULL),(5,20,'2020-01-01 00:00:00.123');
+CREATE TABLE tc_trail (id INT PRIMARY KEY, a INT NULL, d DATETIME(3) NULL,
+KEY idx_ad(a,d)) ENGINE=InnoDB;
+INSERT INTO tc_trail VALUES (1,10,'2020-01-01 00:00:00.123'),(2,10,'2020-01-01 00:00:00.124'),
+(3,20,'2020-01-01 00:00:00.124'),(4,10,NULL),(5,20,'2020-01-01 00:00:00.123');
+#
+# 1. Literal equality: extra non-zero fractional digits must not be removed
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.5' ORDER BY id;
+id
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1' ORDER BY id;
+id
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1235' ORDER BY id;
+id
+SELECT id FROM t_ts3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+#
+# 2. Trailing zeros / exact precision still match
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.0' ORDER BY id;
+id
+1
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1230' ORDER BY id;
+id
+2
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.123' ORDER BY id;
+id
+2
+SELECT id FROM t_dt6 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.123450' ORDER BY id;
+id
+5
+SELECT id FROM t_dt6 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.12345' ORDER BY id;
+id
+5
+SELECT id FROM t_ts3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.123' ORDER BY id;
+id
+2
+#
+# 3. Predicate retention in EXPLAIN FORMAT=TREE
+EXPLAIN FORMAT=TREE SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.5';
+EXPLAIN
+-> Filter: (t_dt0.d = TIMESTAMP'2020-01-01 00:00:00.5')  (cost=0.35 rows=1)
+    -> Covering index lookup on t_dt0 using idx_d (d = TIMESTAMP'2020-01-01 00:00:00.5')  (cost=0.35 rows=1)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t_dt0`.`id` AS `id` from `test`.`t_dt0` FORCE INDEX (`idx_d`) where (`test`.`t_dt0`.`d` = TIMESTAMP'2020-01-01 00:00:00.5')
+EXPLAIN FORMAT=TREE SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.0';
+EXPLAIN
+-> Covering index lookup on t_dt0 using idx_d (d = TIMESTAMP'2020-01-01 00:00:00')  (cost=0.35 rows=1)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t_dt0`.`id` AS `id` from `test`.`t_dt0` FORCE INDEX (`idx_d`) where (`test`.`t_dt0`.`d` = TIMESTAMP'2020-01-01 00:00:00')
+EXPLAIN FORMAT=TREE SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1234';
+EXPLAIN
+-> Filter: (t_dt3.d = TIMESTAMP'2020-01-01 00:00:00.1234')  (cost=0.35 rows=1)
+    -> Covering index lookup on t_dt3 using idx_d (d = TIMESTAMP'2020-01-01 00:00:00.1234')  (cost=0.35 rows=1)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t_dt3`.`id` AS `id` from `test`.`t_dt3` FORCE INDEX (`idx_d`) where (`test`.`t_dt3`.`d` = TIMESTAMP'2020-01-01 00:00:00.1234')
+EXPLAIN FORMAT=TREE SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1230';
+EXPLAIN
+-> Covering index lookup on t_dt3 using idx_d (d = TIMESTAMP'2020-01-01 00:00:00.123')  (cost=0.35 rows=1)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t_dt3`.`id` AS `id` from `test`.`t_dt3` FORCE INDEX (`idx_d`) where (`test`.`t_dt3`.`d` = TIMESTAMP'2020-01-01 00:00:00.123')
+#
+# 4. Single-element IN
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d IN ('2020-01-01 00:00:00.5') ORDER BY id;
+id
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d IN ('2020-01-01 00:00:00.0') ORDER BY id;
+id
+1
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d IN ('2020-01-01 00:00:00.1234') ORDER BY id;
+id
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d IN ('2020-01-01 00:00:00.123') ORDER BY id;
+id
+2
+SELECT id FROM t_ts3 FORCE INDEX(idx_d) WHERE d IN ('2020-01-01 00:00:00.1234') ORDER BY id;
+id
+#
+# 5. BETWEEN with equal endpoints (literal)
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d BETWEEN '2020-01-01 00:00:00.5' AND '2020-01-01 00:00:00.5' ORDER BY id;
+id
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d BETWEEN '2020-01-01 00:00:00.0' AND '2020-01-01 00:00:00.0' ORDER BY id;
+id
+1
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d BETWEEN '2020-01-01 00:00:00.1234' AND '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d BETWEEN '2020-01-01 00:00:00.123' AND '2020-01-01 00:00:00.123' ORDER BY id;
+id
+2
+SELECT id FROM t_ts3 FORCE INDEX(idx_d) WHERE d BETWEEN '2020-01-01 00:00:00.1234' AND '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+#
+# 6. Composite indexes (leading and trailing temporal key part)
+SELECT id FROM tc_lead FORCE INDEX(idx_da) WHERE a = 10 AND d = '2020-01-01 00:00:00.123' ORDER BY id;
+id
+1
+SELECT id FROM tc_lead FORCE INDEX(idx_da) WHERE a = 10 AND d = '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+SELECT id FROM tc_lead FORCE INDEX(idx_da) WHERE a = 10 AND d BETWEEN '2020-01-01 00:00:00.1235' AND '2020-01-01 00:00:00.1235' ORDER BY id;
+id
+SELECT id FROM tc_lead FORCE INDEX(idx_da) WHERE d = '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+SELECT id FROM tc_lead FORCE INDEX(idx_da) WHERE d = '2020-01-01 00:00:00.123' ORDER BY id;
+id
+1
+5
+SELECT id FROM tc_trail FORCE INDEX(idx_ad) WHERE a = 10 AND d = '2020-01-01 00:00:00.123' ORDER BY id;
+id
+1
+SELECT id FROM tc_trail FORCE INDEX(idx_ad) WHERE a = 10 AND d = '2020-01-01 00:00:00.1234' ORDER BY id;
+id
+SELECT id FROM tc_trail FORCE INDEX(idx_ad) WHERE a = 10 AND d IN ('2020-01-01 00:00:00.1234') ORDER BY id;
+id
+SELECT id FROM tc_trail FORCE INDEX(idx_ad) WHERE a = 10 AND d BETWEEN '2020-01-01 00:00:00.123' AND '2020-01-01 00:00:00.123' ORDER BY id;
+id
+1
+#
+# 7. SQL PREPARE/EXECUTE: same statement, varying parameter precision
+PREPARE p_eq FROM 'SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = ? ORDER BY id';
+SET @p = '2020-01-01 00:00:00.5';
+EXECUTE p_eq USING @p;
+id
+SET @p = '2020-01-01 00:00:00.0';
+EXECUTE p_eq USING @p;
+id
+1
+SET @p = '2020-01-01 00:00:00.1';
+EXECUTE p_eq USING @p;
+id
+PREPARE p_eq3 FROM 'SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = ? ORDER BY id';
+SET @p = '2020-01-01 00:00:00.1234';
+EXECUTE p_eq3 USING @p;
+id
+SET @p = '2020-01-01 00:00:00.1230';
+EXECUTE p_eq3 USING @p;
+id
+2
+SET @p = '2020-01-01 00:00:00.123';
+EXECUTE p_eq3 USING @p;
+id
+2
+PREPARE p_in FROM 'SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d IN (?) ORDER BY id';
+SET @p = '2020-01-01 00:00:00.1234';
+EXECUTE p_in USING @p;
+id
+SET @p = '2020-01-01 00:00:00.123';
+EXECUTE p_in USING @p;
+id
+2
+DEALLOCATE PREPARE p_eq;
+DEALLOCATE PREPARE p_eq3;
+DEALLOCATE PREPARE p_in;
+#
+# 8. Prepared EXPLAIN retains predicate for higher-precision parameter
+PREPARE p_exp FROM 'EXPLAIN FORMAT=TREE SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = ?';
+SET @p = '2020-01-01 00:00:00.5';
+EXECUTE p_exp USING @p;
+EXPLAIN
+-> Filter: (t_dt0.d = TIMESTAMP'2020-01-01 00:00:00.5')  (cost=0.35 rows=1)
+    -> Covering index lookup on t_dt0 using idx_d (d = TIMESTAMP'2020-01-01 00:00:00.5')  (cost=0.35 rows=1)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t_dt0`.`id` AS `id` from `test`.`t_dt0` FORCE INDEX (`idx_d`) where (`test`.`t_dt0`.`d` = TIMESTAMP'2020-01-01 00:00:00.5')
+SET @p = '2020-01-01 00:00:00.0';
+EXECUTE p_exp USING @p;
+EXPLAIN
+-> Covering index lookup on t_dt0 using idx_d (d = TIMESTAMP'2020-01-01 00:00:00')  (cost=0.35 rows=1)
+
+Warnings:
+Note	1003	/* select#1 */ select `test`.`t_dt0`.`id` AS `id` from `test`.`t_dt0` FORCE INDEX (`idx_d`) where (`test`.`t_dt0`.`d` = TIMESTAMP'2020-01-01 00:00:00')
+DEALLOCATE PREPARE p_exp;
+#
+# 9. TIME_TRUNCATE_FRACTIONAL mode
+SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',TIME_TRUNCATE_FRACTIONAL');
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.5' ORDER BY id;
+id
+SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.9' ORDER BY id;
+id
+SELECT id FROM t_dt3 FORCE INDEX(idx_d) WHERE d = '2020-01-01 00:00:00.1239' ORDER BY id;
+id
+SELECT id FROM tc_lead FORCE INDEX(idx_da) WHERE a = 10 AND d = '2020-01-01 00:00:00.1239' ORDER BY id;
+id
+SET @p = '2020-01-01 00:00:00.5';
+PREPARE p_eq_t FROM 'SELECT id FROM t_dt0 FORCE INDEX(idx_d) WHERE d = ? ORDER BY id';
+EXECUTE p_eq_t USING @p;
+id
+DEALLOCATE PREPARE p_eq_t;
+SET SESSION sql_mode = REPLACE(@@SESSION.sql_mode, ',TIME_TRUNCATE_FRACTIONAL', '');
+DROP TABLE t_dt0, t_dt3, t_dt6, t_ts3, tc_lead, tc_trail;
+SET time_zone = DEFAULT;
