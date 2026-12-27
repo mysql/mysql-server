@@ -9180,6 +9180,13 @@ bool ref_lookup_subsumes_comparison(THD *thd, Field *field, Item *right_item,
           field->binary()) &&
         !(field->type() == MYSQL_TYPE_FLOAT && field->decimals() > 0))  // 2
     {
+      if ((field->type() == MYSQL_TYPE_DATETIME ||
+           field->type() == MYSQL_TYPE_TIMESTAMP) &&
+          right_item->result_type() == STRING_RESULT) {
+        const uint fsp = right_item->datetime_precision();
+        if (thd->is_error()) return true;
+        if (fsp > field->decimals()) return false;
+      }
       *subsumes = save_in_field_check_truncation(right_item, field) == TYPE_OK;
       if (thd->is_error()) return true;
     }
