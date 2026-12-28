@@ -293,14 +293,8 @@ sub new {
 # and add option if defined.
 sub insert {
   my ($self, $group_name, $option, $value, $if_not_exist) = @_;
-  my $group;
-
-  # Create empty array for the group if it doesn't exist
-  if (!$self->group_exists($group_name)) {
-    $group = $self->_group_insert($group_name);
-  } else {
-    $group = $self->group($group_name);
-  }
+  my $group = $self->group($group_name);
+  $group = $self->_group_insert($group_name) unless defined($group);
 
   if (defined $option) {
     # Add the option to the group
