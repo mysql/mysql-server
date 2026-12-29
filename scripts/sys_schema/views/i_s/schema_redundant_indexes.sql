@@ -81,14 +81,21 @@ VIEW schema_redundant_indexes (
     USING (TABLE_SCHEMA, TABLE_NAME)
   WHERE
     redundant_keys.index_name != dominant_keys.index_name
+    /* An invisible index cannot replace a visible index. */
+    AND (dominant_keys.is_visible = 'YES' OR redundant_keys.is_visible = 'NO')
     AND (
       ( 
         /* Identical columns */
         (redundant_keys.index_columns = dominant_keys.index_columns)
         AND (
           (redundant_keys.non_unique > dominant_keys.non_unique)
-          OR (redundant_keys.non_unique = dominant_keys.non_unique 
-          	AND IF(redundant_keys.index_name='PRIMARY', '', redundant_keys.index_name) > IF(dominant_keys.index_name='PRIMARY', '', dominant_keys.index_name)
+          OR (redundant_keys.non_unique = dominant_keys.non_unique
+            /* Prefer the visible index before breaking ties by name. */
+            AND (
+              redundant_keys.is_visible != dominant_keys.is_visible
+              OR IF(redundant_keys.index_name='PRIMARY', '', redundant_keys.index_name)
+                 > IF(dominant_keys.index_name='PRIMARY', '', dominant_keys.index_name)
+            )
           )
         )
       )

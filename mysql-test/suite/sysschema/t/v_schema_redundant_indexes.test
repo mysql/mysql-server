@@ -41,4 +41,24 @@ CREATE TABLE rkey.rkey (
 
  SELECT * FROM sys.schema_redundant_indexes ORDER BY table_name, dominant_index_name;
 
+# An invisible index must not displace a visible one, whether the
+# columns match exactly or one index is a prefix of the other.
+--disable_warnings ER_DUP_INDEX ONCE
+CREATE TABLE rkey.visibility (
+  id INT PRIMARY KEY,
+  a INT, b INT, c INT,
+  KEY a_hidden (a) INVISIBLE,
+  KEY a_visible (a),
+  KEY b_visible (b),
+  KEY bc_hidden (b, c) INVISIBLE,
+  UNIQUE KEY c_hidden (c) INVISIBLE,
+  KEY c_visible (c),
+  KEY ca_visible (c, a)
+);
+
+SELECT redundant_index_name, dominant_index_name
+FROM sys.schema_redundant_indexes
+WHERE table_schema = 'rkey' AND table_name = 'visibility'
+ORDER BY redundant_index_name;
+
  DROP DATABASE rkey;

@@ -16,17 +16,17 @@
 --
 -- View: x$schema_flattened_keys
 --
--- Helper view for the schema_redundant_keys view.
+-- Helper view for schema_redundant_indexes.
 --
 -- mysql> select * from sys.x$schema_flattened_keys;
--- +---------------+---------------------+------------------------------+------------+----------------+-----------------+
--- | table_schema  | table_name          | index_name                   | non_unique | subpart_exists | index_columns   |
--- +---------------+---------------------+------------------------------+------------+----------------+-----------------+
--- | mem__advisors | advisor_initialized | PRIMARY                      |          0 |              0 | advisorClassId  |
--- | mem__advisors | advisor_schedules   | advisorClassIdIdx            |          1 |              0 | advisorClassId  |
--- | mem__advisors | advisor_schedules   | PRIMARY                      |          0 |              0 | schedule_id     |
--- | mem__advisors | app_identity_path   | FK_7xbq2i81hgo0xlvnb6rr77s21 |          1 |              0 | for_schedule_id |
--- | mem__advisors | app_identity_path   | PRIMARY                      |          0 |              0 | hib_id          |
+-- +---------------+---------------------+------------------------------+------------+----------------+-----------------+------------+
+-- | table_schema  | table_name          | index_name                   | non_unique | subpart_exists | index_columns   | is_visible |
+-- +---------------+---------------------+------------------------------+------------+----------------+-----------------+------------+
+-- | mem__advisors | advisor_initialized | PRIMARY                      |          0 |              0 | advisorClassId  | YES        |
+-- | mem__advisors | advisor_schedules   | advisorClassIdIdx            |          1 |              0 | advisorClassId  | YES        |
+-- | mem__advisors | advisor_schedules   | PRIMARY                      |          0 |              0 | schedule_id     | YES        |
+-- | mem__advisors | app_identity_path   | FK_7xbq2i81hgo0xlvnb6rr77s21 |          1 |              0 | for_schedule_id | YES        |
+-- | mem__advisors | app_identity_path   | PRIMARY                      |          0 |              0 | hib_id          | YES        |
 -- ...
 --
 
@@ -40,7 +40,8 @@ VIEW x$schema_flattened_keys (
   index_name,
   non_unique,
   subpart_exists,
-  index_columns
+  index_columns,
+  is_visible
 ) AS
   SELECT
     TABLE_SCHEMA,
@@ -48,7 +49,8 @@ VIEW x$schema_flattened_keys (
     INDEX_NAME,
     MAX(NON_UNIQUE) AS non_unique,
     MAX(IF(SUB_PART IS NULL, 0, 1)) AS subpart_exists,
-    GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS index_columns
+    GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS index_columns,
+    MAX(IS_VISIBLE) AS is_visible
   FROM INFORMATION_SCHEMA.STATISTICS
   WHERE
     INDEX_TYPE='BTREE'
