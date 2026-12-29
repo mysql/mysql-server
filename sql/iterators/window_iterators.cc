@@ -1199,7 +1199,7 @@ bool process_buffered_windowing_record(THD *thd, Temp_table_param *param,
               thd, &w, upper, Window_retrieve_cached_row_reason::LAST_IN_FRAME))
         return true;
 
-      w.set_rowno_in_frame(current_row - lower_limit + 1);
+      w.set_rowno_in_frame(rows_in_frame);
       if (rows_in_frame > 0) w.set_is_last_row_in_frame(true);
 
       if (copy_funcs(param, thd, CFT_WF_USES_ONLY_ONE_ROW)) return true;
