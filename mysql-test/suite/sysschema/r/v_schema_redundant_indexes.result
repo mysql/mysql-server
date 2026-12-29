@@ -19,6 +19,7 @@ index_name	varchar(64)	YES		NULL
 non_unique	int	YES		NULL	
 subpart_exists	bigint	YES		NULL	
 index_columns	text	YES		NULL	
+is_visible	varchar(3)	YES		NULL	
 SELECT * FROM sys.x$schema_flattened_keys;
 CREATE DATABASE rkey;
 CREATE TABLE rkey.rkey (
@@ -34,4 +35,22 @@ SELECT * FROM sys.schema_redundant_indexes ORDER BY table_name, dominant_index_n
 table_schema	table_name	redundant_index_name	redundant_index_columns	redundant_index_non_unique	dominant_index_name	dominant_index_columns	dominant_index_non_unique	subpart_exists	sql_drop_index
 rkey	rkey	j	j	1	j_2	j,k	1	0	ALTER TABLE `rkey`.`rkey` DROP INDEX `j`
 rkey	rkey	i	i,j,k	1	PRIMARY	i	0	0	ALTER TABLE `rkey`.`rkey` DROP INDEX `i`
+CREATE TABLE rkey.visibility (
+id INT PRIMARY KEY,
+a INT, b INT, c INT,
+KEY a_hidden (a) INVISIBLE,
+KEY a_visible (a),
+KEY b_visible (b),
+KEY bc_hidden (b, c) INVISIBLE,
+UNIQUE KEY c_hidden (c) INVISIBLE,
+KEY c_visible (c),
+KEY ca_visible (c, a)
+);
+SELECT redundant_index_name, dominant_index_name
+FROM sys.schema_redundant_indexes
+WHERE table_schema = 'rkey' AND table_name = 'visibility'
+ORDER BY redundant_index_name;
+redundant_index_name	dominant_index_name
+a_hidden	a_visible
+c_visible	ca_visible
 DROP DATABASE rkey;
