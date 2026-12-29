@@ -55,6 +55,12 @@ class PT_hint_list;
 class Hint_scanner {
   THD *thd;
   const CHARSET_INFO *cs;
+  /**
+    Whether the token retains the bytes converted to the system character set.
+    Digest case folding uses the client character set otherwise, including when
+    compact() replaces the converted bytes with unescaped client bytes.
+  */
+  bool converted_token{false};
   const bool is_ansi_quotes;
   size_t lineno;
   const hint_lex_char_classes *char_classes;
@@ -66,10 +72,9 @@ class Hint_scanner {
 
   int prev_token;
 
-  /**
-    Digest buffer interface to append tokens.
-  */
-  sql_digest_state *digest_state;
+  /** Digest state retained after truncation to mark stored identifiers. */
+  sql_digest_state *const digest_state;
+  uint32_t digest_ident_index{0};
 
  public:
   /**
@@ -92,11 +97,32 @@ class Hint_scanner {
                sql_digest_state *digest_state_arg);
   size_t get_lineno() const { return lineno; }
   const char *get_ptr() const { return ptr; }
-  sql_digest_state *get_digest() { return digest_state; }
+  /**
+    Get the current token's folding candidate ID.
+
+    @return The ID returned by digest_register_ident(), or 0 if unregistered.
+  */
+  uint32_t get_digest_ident_index() const { return digest_ident_index; }
+
+  /**
+    Mark a hint identifier for folding.
+
+    @param index identifier candidate ID for a hint name in this statement's
+                 folding context, or 0 to do nothing
+  */
+  void fold_digest_ident(uint32_t index) const {
+    if (index != 0) digest_mark_hint_ident(digest_state, index);
+  }
   void syntax_warning(const char *msg) const;
 
+  /**
+    Scan the next hint token and update its digest candidate index.
+
+    @return The token number returned by the hint scanner.
+  */
   int get_next_token() {
     DBUG_TRACE;
+    digest_ident_index = 0;
     prev_token = scan();
     add_hint_token_digest();
     return prev_token;
@@ -105,6 +131,13 @@ class Hint_scanner {
  protected:
   int scan();
 
+  /**
+    Scan a quoted hint argument starting at its opening quote.
+
+    @tparam Quote lexer character class of the quote delimiter
+
+    @return The token type for the quoted argument, or @c HINT_ERROR on failure.
+  */
   template <hint_lex_char_classes Quote>
   int scan_quoted() {
     assert(Quote == HINT_CHR_BACKQUOTE || Quote == HINT_CHR_DOUBLEQUOTE ||
@@ -164,8 +197,11 @@ class Hint_scanner {
               s.str = static_cast<char *>(thd->alloc(s.length));
               if (s.str == nullptr) return HINT_ERROR;  // OOM
             }
-            if (double_separators > 0)
+            if (double_separators > 0) {
               compact<Quote>(&s, yytext, yyleng, double_separators);
+            } else {
+              converted_token = true;
+            }
 
             yytext = s.str;
             yyleng = s.length;
@@ -400,6 +436,7 @@ class Hint_scanner {
   void start_token() {
     adjust_token();
     raw_yytext = ptr;
+    converted_token = false;
   }
 
   template <hint_lex_char_classes Separator>
@@ -446,13 +483,22 @@ class Hint_scanner {
 
  private:
   /**
-    Helper function to check digest buffer for overflow before adding tokens.
+    Add a token to the hint digest and consider stored names for folding.
 
-    @param token        A token number to add.
+    Register a candidate only if the complete identifier fits in the buffer.
+
+    @param token    token number to add
+    @param is_ident whether to consider the token for case folding
   */
-  void add_digest(uint token) {
-    if (digest_state == nullptr) return;  // Digest buffer is full.
+  void add_digest(uint token, bool is_ident = false) {
+    if (digest_state == nullptr || digest_state->m_digest_storage.m_full)
+      return;
 
+    /*
+      FIXME: Quoting can convert a hint name to the system character set,
+      changing its digest text and hash. Use unescaped input bytes for the
+      digest and convert names only for matching, not SET_VAR values.
+    */
     Lexer_yystype fake_yylvalue;
     /*
       YYSTYPE::LEX_STRING is designed to accept non-constant "char *": there is
@@ -466,16 +512,36 @@ class Hint_scanner {
     fake_yylvalue.lex_str.str = const_cast<char *>(yytext);
     fake_yylvalue.lex_str.length = yyleng;
 
-    digest_state = digest_add_token(digest_state, token, &fake_yylvalue);
+    const size_t offset = digest_state->m_digest_storage.m_byte_count;
+    digest_add_token(digest_state, token, &fake_yylvalue);
+    /* A token that did not fit was not stored at all (m_full). */
+    if (is_ident && !digest_state->m_digest_storage.m_full) {
+      digest_ident_index = digest_register_ident(digest_state, raw_yytext,
+                                                 offset, true, converted_token);
+    }
   }
 };
 
+/**
+  Provide the next token and its semantic value to the hint parser.
+
+  Identifier and query block name tokens also carry their folding index.
+
+  @param[out] yacc_yylval semantic value for the parser
+  @param scanner         scanner for the current hint comment
+
+  @return The token number returned by the scanner.
+*/
 inline int my_hint_parser_lex(MY_HINT_PARSER_STYPE *yacc_yylval,
                               Hint_scanner *scanner) {
   auto yylval = reinterpret_cast<Lexer_yystype *>(yacc_yylval);
   const int ret = scanner->get_next_token();
-  yylval->hint_string.str = scanner->yytext;
-  yylval->hint_string.length = scanner->yyleng;
+  if (ret == HINT_ARG_IDENT || ret == HINT_ARG_QB_NAME) {
+    yylval->hint_ident = {{scanner->yytext, scanner->yyleng},
+                          scanner->get_digest_ident_index()};
+  } else {
+    yylval->hint_string = {scanner->yytext, scanner->yyleng};
+  }
   return ret;
 }
 

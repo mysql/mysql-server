@@ -281,6 +281,13 @@ bool PTI_function_call_generic_ident_sys::do_itemize(Parse_context *pc,
       if (udf->type == UDFTYPE_AGGREGATE) {
         pc->select->in_sum_expr--;
       }
+      /*
+        A UDF can observe the spelling of its arguments through
+        UDF_ARGS::attributes. Preserve the spelling of the entire call in the
+        digest.
+      */
+      if (thd->m_parser_state != nullptr)
+        thd->m_parser_state->m_lip.unfold_digest_names(m_pos);
 
       *res = Create_udf_func::s_singleton.create(thd, m_pos, udf,
                                                  opt_udf_expr_list);

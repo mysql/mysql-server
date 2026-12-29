@@ -41,6 +41,7 @@
 #include "sql/item.h"
 #include "sql/item_subselect.h"
 #include "sql/lexer_yystype.h"
+#include "sql/mysqld.h"  // lower_case_table_names
 #include "sql/opt_hints.h"
 #include "sql/parse_tree_helpers.h"  // check_resource_group_name_len
 #include "sql/parse_tree_hints.h"
@@ -157,6 +158,7 @@ static bool parse_int(longlong *to, const char *from, size_t from_length)
   key_level_hint_type_off
   table_level_hint_type_on
   table_level_hint_type_off
+  join_order_hint_type
 
 %type <hint>
   hint
@@ -177,16 +179,19 @@ static bool parse_int(longlong *to, const char *from, size_t from_length)
 %type <hint_param_table>
   hint_param_table
   hint_param_table_ext
+  join_order_table
 
 %type <hint_param_table_list>
   hint_param_table_list
   opt_hint_param_table_list
+  join_order_table_list
+  opt_join_order_table_list
+
+%type <lexer.hint_ident> HINT_ARG_IDENT HINT_ARG_QB_NAME
 
 %type <lexer.hint_string>
-  HINT_ARG_IDENT
   HINT_ARG_NUMBER
   HINT_ARG_FLOATING_POINT_NUMBER
-  HINT_ARG_QB_NAME
   HINT_ARG_TEXT
   HINT_IDENT_OR_NUMBER_WITH_SCALE
   MAX_EXECUTION_TIME_HINT
@@ -302,13 +307,20 @@ hint_param_index_list:
 
 hint_param_index:
           HINT_ARG_IDENT
+          {
+            $$= $1.name;
+            scanner->fold_digest_ident($1.digest_index);
+          }
         ;
 
+/* Table- and index-level hints match aliases using table_alias_charset. */
 hint_param_table:
           HINT_ARG_IDENT opt_qb_name
           {
-            $$.table= $1;
+            $$.table= $1.name;
             $$.opt_query_block= $2;
+            if (lower_case_table_names != 0)
+              scanner->fold_digest_ident($1.digest_index);
           }
         ;
 
@@ -316,14 +328,51 @@ hint_param_table_ext:
           hint_param_table
         | HINT_ARG_QB_NAME HINT_ARG_IDENT
           {
-            $$.table= $2;
-            $$.opt_query_block= $1;
+            $$.table= $2.name;
+            $$.opt_query_block= $1.name;
+            scanner->fold_digest_ident($1.digest_index);
+            if (lower_case_table_names != 0)
+              scanner->fold_digest_ident($2.digest_index);
           }
+        ;
+
+/* Join-order hints compare aliases using system_charset_info. */
+join_order_table:
+          HINT_ARG_IDENT opt_qb_name
+          {
+            $$.table= $1.name;
+            $$.opt_query_block= $2;
+            scanner->fold_digest_ident($1.digest_index);
+          }
+        ;
+
+join_order_table_list:
+          join_order_table
+          {
+            $$.init(thd->mem_root);
+            if ($$.push_back($1))
+              YYABORT; // OOM
+          }
+        | join_order_table_list ',' join_order_table
+          {
+            if ($1.push_back($3))
+              YYABORT; // OOM
+            $$= $1;
+          }
+        ;
+
+opt_join_order_table_list:
+          %empty { $$.init(thd->mem_root); }
+        | join_order_table_list
         ;
 
 opt_qb_name:
           %empty { $$= NULL_CSTR; }
         | HINT_ARG_QB_NAME
+          {
+            $$= $1.name;
+            scanner->fold_digest_ident($1.digest_index);
+          }
         ;
 
 qb_level_hint:
@@ -348,44 +397,9 @@ qb_level_hint:
               YYABORT; // OOM
           }
           |
-          JOIN_PREFIX_HINT '(' opt_hint_param_table_list ')'
+          join_order_hint_type '(' opt_qb_name opt_join_order_table_list ')'
           {
-            $$= NEW_PTN PT_qb_level_hint(NULL_CSTR, true, JOIN_PREFIX_HINT_ENUM, $3);
-            if ($$ == nullptr)
-              YYABORT; // OOM
-          }
-          |
-          JOIN_PREFIX_HINT '(' HINT_ARG_QB_NAME opt_hint_param_table_list ')'
-          {
-            $$= NEW_PTN PT_qb_level_hint($3, true, JOIN_PREFIX_HINT_ENUM, $4);
-            if ($$ == nullptr)
-              YYABORT; // OOM
-          }
-          |
-          JOIN_SUFFIX_HINT '(' opt_hint_param_table_list ')'
-          {
-            $$= NEW_PTN PT_qb_level_hint(NULL_CSTR, true, JOIN_SUFFIX_HINT_ENUM, $3);
-            if ($$ == nullptr)
-              YYABORT; // OOM
-          }
-          |
-          JOIN_SUFFIX_HINT '(' HINT_ARG_QB_NAME opt_hint_param_table_list ')'
-          {
-            $$= NEW_PTN PT_qb_level_hint($3, true, JOIN_SUFFIX_HINT_ENUM, $4);
-            if ($$ == nullptr)
-              YYABORT; // OOM
-          }
-          |
-          JOIN_ORDER_HINT '(' opt_hint_param_table_list ')'
-          {
-            $$= NEW_PTN PT_qb_level_hint(NULL_CSTR, true, JOIN_ORDER_HINT_ENUM, $3);
-            if ($$ == nullptr)
-              YYABORT; // OOM
-          }
-          |
-          JOIN_ORDER_HINT '(' HINT_ARG_QB_NAME opt_hint_param_table_list ')'
-          {
-            $$= NEW_PTN PT_qb_level_hint($3, true, JOIN_ORDER_HINT_ENUM, $4);
+            $$= NEW_PTN PT_qb_level_hint($3, true, $1, $4);
             if ($$ == nullptr)
               YYABORT; // OOM
           }
@@ -397,6 +411,12 @@ qb_level_hint:
               YYABORT; // OOM
           }
           ;
+
+join_order_hint_type:
+          JOIN_PREFIX_HINT { $$= JOIN_PREFIX_HINT_ENUM; }
+        | JOIN_SUFFIX_HINT { $$= JOIN_SUFFIX_HINT_ENUM; }
+        | JOIN_ORDER_HINT { $$= JOIN_ORDER_HINT_ENUM; }
+        ;
 
 semijoin_strategies:
           %empty { $$= 0; }
@@ -434,9 +454,10 @@ table_level_hint:
         | table_level_hint_type_on
           '(' HINT_ARG_QB_NAME opt_hint_param_table_list ')'
           {
-            $$= NEW_PTN PT_table_level_hint($3, $4, true, $1);
+            $$= NEW_PTN PT_table_level_hint($3.name, $4, true, $1);
             if ($$ == nullptr)
               YYABORT; // OOM
+            scanner->fold_digest_ident($3.digest_index);
           }
         | table_level_hint_type_off '(' opt_hint_param_table_list ')'
           {
@@ -447,9 +468,10 @@ table_level_hint:
         | table_level_hint_type_off
           '(' HINT_ARG_QB_NAME opt_hint_param_table_list ')'
           {
-            $$= NEW_PTN PT_table_level_hint($3, $4, false, $1);
+            $$= NEW_PTN PT_table_level_hint($3.name, $4, false, $1);
             if ($$ == nullptr)
               YYABORT; // OOM
+            scanner->fold_digest_ident($3.digest_index);
           }
         ;
 
@@ -589,9 +611,10 @@ key_level_hint_type_off:
 qb_name_hint:
           QB_NAME_HINT '(' HINT_ARG_IDENT ')'
           {
-            $$= NEW_PTN PT_hint_qb_name($3);
+            $$= NEW_PTN PT_hint_qb_name($3.name);
             if ($$ == nullptr)
               YYABORT; // OOM
+            scanner->fold_digest_ident($3.digest_index);
           }
         ;
 
@@ -607,17 +630,22 @@ set_var_hint:
 resource_group_hint:
          RESOURCE_GROUP_HINT '(' HINT_ARG_IDENT ')'
          {
-           if (check_resource_group_name_len($3, Sql_condition::SL_WARNING))
+           if (check_resource_group_name_len($3.name, Sql_condition::SL_WARNING))
              YYERROR;
 
-           $$= NEW_PTN PT_hint_resource_group($3);
+           $$= NEW_PTN PT_hint_resource_group($3.name);
            if ($$ == nullptr)
               YYABORT; // OOM
+           scanner->fold_digest_ident($3.digest_index);
          }
        ;
 
 set_var_ident:
           HINT_ARG_IDENT
+          {
+            $$= $1.name;
+            scanner->fold_digest_ident($1.digest_index);
+          }
         | MAX_EXECUTION_TIME_HINT
         ;
 
@@ -676,7 +704,7 @@ set_var_num_item:
         ;
 
 set_var_text_value:
-        HINT_ARG_IDENT
+        HINT_ARG_IDENT { $$= $1.name; }
         | HINT_ARG_TEXT
         ;
 

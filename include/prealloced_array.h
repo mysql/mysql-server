@@ -281,12 +281,13 @@ class Prealloced_array {
     are re-expanding the array.
 
     @param  n number of elements.
+    @param  alloc_flags flags passed to my_malloc() if allocation is needed.
     @retval true if out-of-memory, false otherwise.
   */
-  bool reserve(size_t n) {
+  bool reserve(size_t n, myf alloc_flags = MYF(MY_WME)) {
     if (n <= capacity()) return false;
 
-    void *mem = my_malloc(m_psi_key, n * element_size(), MYF(MY_WME));
+    void *mem = my_malloc(m_psi_key, n * element_size(), alloc_flags);
     if (!mem) return true;
     Element_type *new_array = static_cast<Element_type *>(mem);
 
@@ -342,8 +343,24 @@ class Prealloced_array {
   */
   template <typename... Args>
   bool emplace_back(Args &&...args) {
+    return emplace_back_with_flags(MYF(MY_WME), std::forward<Args>(args)...);
+  }
+
+  /**
+    Construct an element at the back of the array with explicit growth flags.
+
+    @tparam Args        types of the element constructor arguments
+    @param alloc_flags flags for my_malloc() if growth is needed
+    @param args        arguments forwarded to the element constructor
+
+    @retval true  allocation failed
+    @retval false the element was appended
+  */
+  template <typename... Args>
+  bool emplace_back_with_flags(myf alloc_flags, Args &&...args) {
     const size_t expansion_factor = 2;
-    if (size() == capacity() && reserve(capacity() * expansion_factor))
+    if (size() == capacity() &&
+        reserve(capacity() * expansion_factor, alloc_flags))
       return true;
     Element_type *p = &buffer()[size()];
     adjust_size(1);

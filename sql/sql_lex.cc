@@ -375,21 +375,39 @@ void Lex_input_stream::body_utf8_append_literal(THD *thd, const LEX_STRING *txt,
 }
 
 void Lex_input_stream::add_digest_token(uint token, Lexer_yystype *yylval) {
-  if (m_digest != nullptr) {
-    m_digest = digest_add_token(m_digest, token, yylval);
+  // Keep the listener after truncation to finalize folding of stored names.
+  if (m_digest != nullptr && !m_digest->m_digest_storage.m_full) {
+    const size_t offset = m_digest->m_digest_storage.m_byte_count;
+    digest_add_token(m_digest, token, yylval);
+    /* Writing is all-or-nothing: a token that did not fit sets m_full. */
+    if (!m_digest->m_digest_storage.m_full &&
+        (token == IDENT || token == IDENT_QUOTED))
+      digest_register_ident(m_digest, get_tok_start(), offset);
   }
+}
+
+void Lex_input_stream::fold_digest_name(const POS &pos) {
+  if (m_digest != nullptr)
+    digest_mark_idents(m_digest, pos.raw.start, pos.raw.end, true);
+}
+
+void Lex_input_stream::fold_digest_table_name(const POS &pos) {
+  if (lower_case_table_names != 0) fold_digest_name(pos);
+}
+
+void Lex_input_stream::unfold_digest_names(const POS &pos) {
+  if (m_digest != nullptr)
+    digest_mark_idents(m_digest, pos.raw.start, pos.raw.end, false);
 }
 
 void Lex_input_stream::reduce_digest_token(uint token_left, uint token_right) {
-  if (m_digest != nullptr) {
-    m_digest = digest_reduce_token(m_digest, token_left, token_right);
-  }
+  if (m_digest != nullptr && !m_digest->m_digest_storage.m_full)
+    digest_reduce_token(m_digest, token_left, token_right);
 }
 
 void Lex_input_stream::adjust_digest_by_numeric_column_token(ulonglong value) {
-  if (m_digest != nullptr) {
-    m_digest = digest_adjust_by_numeric_column_token(m_digest, value);
-  }
+  if (m_digest != nullptr && !m_digest->m_digest_storage.m_full)
+    digest_adjust_by_numeric_column_token(m_digest, value);
 }
 
 void LEX::assert_ok_set_current_query_block() {
@@ -912,8 +930,7 @@ static bool consume_optimizer_hints(Lex_input_stream *lip) {
     }
     lip->yylineno = hint_scanner.get_lineno();
     lip->yySkipn(hint_scanner.get_ptr() - lip->get_ptr());
-    lip->yylval->optimizer_hints = hint_list;   // NULL in case of syntax error
-    lip->m_digest = hint_scanner.get_digest();  // NULL is digest buf. is full.
+    lip->yylval->optimizer_hints = hint_list;  // NULL in case of syntax error
     return false;
   } else
     return false;

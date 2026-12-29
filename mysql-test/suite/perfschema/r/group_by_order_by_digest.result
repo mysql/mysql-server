@@ -109,6 +109,6 @@ COUNT_STAR	DIGEST	DIGEST_TEXT
 1	7bf7a276bff3a95766f3eeaf5387117b981528b38887790f5c601f559a9dde26	SELECT * FROM `marker` ORDER BY 1 , 2 , 3
 1	409a7388f404c457fd47d9ab86fd9f15ccad45c1d668122988440e761bb043a1	SELECT * FROM `marker` ORDER BY 2
 1	2e35e24e9bb1d53c7d7e76c6dd62a189ae80652c458eaad2c7a1d8a958bdb5fb	SELECT * FROM `marker` ORDER BY 3 , 2 , 1
-1	5f2628691c8329ace5e341f0d92fa6b969c8873d96ba48743dd3ea17365eeff5	SELECT `SQL_TEXT` , `DIGEST` , `DIGEST_TEXT` FROM `performance_schema` . `events_statements_history_long` WHERE `SQL_TEXT` LIKE ? ORDER BY `SQL_TEXT`
+1	0b7eafe3edf9e330b6dd96703467b77057794bad1ac4eeb3bbc81daaa0a23dc3	SELECT `sql_text` , `digest` , `digest_text` FROM `performance_schema` . `events_statements_history_long` WHERE `sql_text` LIKE ? ORDER BY `sql_text`
 1	b44e91261f82ff1a947927d42cca8be1350700e67e680ac10667ff65b3e2876f	TRUNCATE TABLE `performance_schema` . `events_statements_history_long`
 1	5e18b503343466373cc0ce1922b04a77902f0cce5386ce599cb95b682d29415e	TRUNCATE TABLE `performance_schema` . `events_statements_summary_by_digest`

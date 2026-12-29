@@ -1,0 +1,205 @@
+--echo #
+--echo # Digest of names compared case insensitively, lower_case_table_names = 0
+--echo # (see also digest_case_fold_lctn1).
+--echo #
+
+--source include/have_lowercase0.inc
+--source include/no_protocol.inc
+
+CREATE TABLE dcf_pairs (id VARCHAR(8) PRIMARY KEY, q1 TEXT, q2 TEXT);
+
+INSERT INTO dcf_pairs VALUES
+ -- Column names and aliases fold in DML.
+ ('C1', "SELECT A FROM t WHERE B = 1", "SELECT a FROM t WHERE b = 1"),
+ ('C2', "SELECT a AS X FROM t", "SELECT a AS x FROM t"),
+ ('C2b', "SELECT a X FROM t", "SELECT a x FROM t"),
+ ('C3a', "INSERT INTO t (A) VALUES (1)", "INSERT INTO t (a) VALUES (1)"),
+ ('C3b', "UPDATE t SET A = 1 WHERE B = 2", "UPDATE t SET a = 1 WHERE b = 2"),
+ ('C3c', "DELETE FROM t WHERE A = 1", "DELETE FROM t WHERE a = 1"),
+ ('C3d', "REPLACE INTO t (A) SELECT B FROM u", "REPLACE INTO t (a) SELECT b FROM u"),
+ ('C4', "SELECT t.A FROM t", "SELECT t.a FROM t"),
+ ('C5', "EXPLAIN SELECT A FROM t", "EXPLAIN SELECT a FROM t"),
+ ('C6', "SELECT a FROM t ORDER BY A", "SELECT a FROM t ORDER BY a"),
+ ('C7', "SELECT `A` FROM t", "SELECT a FROM t"),
+ ('C8', "SELECT A FROM t /* x */", "SELECT a FROM t /* y */"),
+ -- Statements other than DML keep the spelling.
+ ('W1', "CREATE TABLE t2 (A INT, KEY (A))", "CREATE TABLE t2 (a INT, KEY (a))"),
+ ('W2', "CREATE TABLE t3 (FTS_DOC_ID BIGINT UNSIGNED NOT NULL, c TEXT, FULLTEXT (c))",
+        "CREATE TABLE t3 (fts_doc_id BIGINT UNSIGNED NOT NULL, c TEXT, FULLTEXT (c))"),
+ ('W3', "CREATE TABLE t4 SELECT a AS X FROM t", "CREATE TABLE t4 SELECT a AS x FROM t"),
+ ('W4', "SET GLOBAL init_connect = Abc", "SET GLOBAL init_connect = abc"),
+ ('W5a', "LOAD DATA INFILE 'f' INTO TABLE t (A)", "LOAD DATA INFILE 'f' INTO TABLE t (a)"),
+ ('W5b', "LOAD XML INFILE 'f' INTO TABLE t (A)", "LOAD XML INFILE 'f' INTO TABLE t (a)"),
+ ('W6a', "CREATE VIEW v AS SELECT A FROM t", "CREATE VIEW v AS SELECT a FROM t"),
+ ('W6b', "CREATE PROCEDURE p() SELECT A FROM t", "CREATE PROCEDURE p() SELECT a FROM t"),
+ -- Function arguments fold, except for a UDF (see digest_case_fold_udf):
+ -- native and stored functions do not see their spelling.
+ ('F1', "SELECT ABS(A), CONCAT(A, B), IFNULL(A, 1) FROM t", "SELECT ABS(a), CONCAT(a, b), IFNULL(a, 1) FROM t"),
+ ('F2', "SELECT MAX(A), COALESCE(A, B) FROM t", "SELECT MAX(a), COALESCE(a, b) FROM t"),
+ ('F3', "SELECT f(A) AS X FROM t", "SELECT f(a) AS x FROM t"),
+ ('F4', "SELECT db.f(A) FROM t", "SELECT db.f(a) FROM t"),
+ -- Table names, aliases and database names do not fold with lctn = 0.
+ ('T1', "SELECT a FROM T1", "SELECT a FROM t1"),
+ ('T2', "SELECT T.a FROM t T", "SELECT t.a FROM t t"),
+ ('T3', "SELECT * FROM Db.T1", "SELECT * FROM db.t1"),
+ ('T4', "WITH Cte AS (SELECT 1) SELECT * FROM Cte", "WITH cte AS (SELECT 1) SELECT * FROM cte"),
+ ('T5', "SELECT T1.* FROM t1 T1", "SELECT t1.* FROM t1 t1"),
+ -- Edges.
+ ('E1', "SELECT * FROM t T", "SELECT * FROM t t"),
+ ('E2', "SELECT Ä FROM t", "SELECT ä FROM t"),
+ ('E8', "SELECT Status FROM t", "SELECT status FROM t"),
+ -- Function and variable names, index hints, USING, window names,
+ -- derived column lists, JSON_TABLE columns and partitions fold too.
+ ('N1', "SELECT ABS(a) FROM t", "SELECT abs(a) FROM t"),
+ ('N2', "SELECT a FROM t USE INDEX (Idx)", "SELECT a FROM t USE INDEX (idx)"),
+ ('N3', "SELECT * FROM t1 JOIN t2 USING (Col)", "SELECT * FROM t1 JOIN t2 USING (col)"),
+ ('N4', "SELECT sum(a) OVER W FROM t WINDOW W AS (ORDER BY a)",
+        "SELECT sum(a) OVER w FROM t WINDOW w AS (ORDER BY a)"),
+ ('N5', "SELECT * FROM (SELECT 1) AS d (A)", "SELECT * FROM (SELECT 1) AS d (a)"),
+ ('N5b', "WITH c (A) AS (SELECT 1) SELECT * FROM c", "WITH c (a) AS (SELECT 1) SELECT * FROM c"),
+ ('N6', "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (A INT PATH '$')) jt",
+        "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (a INT PATH '$')) jt"),
+ ('N7', "SELECT * FROM t PARTITION (P0)", "SELECT * FROM t PARTITION (p0)"),
+ ('N8', "SELECT @Var", "SELECT @var"),
+ ('N8b', "SELECT @Var := 1", "SELECT @var := 1"),
+ ('N9', "SELECT @@Autocommit", "SELECT @@autocommit"),
+ -- Named key cache prefixes keep their spelling, but variable names still fold.
+ ('N9b', "SELECT @@Small.key_buffer_size", "SELECT @@small.key_buffer_size"),
+ ('N9c', "SELECT @@small.Key_Buffer_Size", "SELECT @@small.key_buffer_size"),
+ -- A database name does not fold with lctn = 0.
+ ('N10', "SELECT Db.f(a) FROM t", "SELECT db.f(a) FROM t"),
+ -- BNL and INDEX table aliases are case sensitive with lctn = 0.
+ -- Query block names, index names and JOIN_ORDER aliases still fold.
+ ('H1', "SELECT /*+ BNL(T1) */ a FROM t1", "SELECT /*+ BNL(t1) */ a FROM t1"),
+ ('H2', "SELECT /*+ INDEX(t1 Idx1) */ a FROM t1",
+        "SELECT /*+ INDEX(t1 idx1) */ a FROM t1"),
+ ('H3', "SELECT /*+ QB_NAME(Qb1) */ a FROM t1", "SELECT /*+ QB_NAME(qb1) */ a FROM t1"),
+ ('H4', "SELECT /*+ BNL(t2@Qb1) */ a FROM t1, t2",
+        "SELECT /*+ BNL(t2@qb1) */ a FROM t1, t2"),
+ ('H5', "SELECT /*+ JOIN_ORDER(@Qb1 t1, t2) */ a FROM t1, t2",
+        "SELECT /*+ JOIN_ORDER(@qb1 t1, t2) */ a FROM t1, t2"),
+ ('H6', "SELECT /*+ SET_VAR(Optimizer_Trace_Cost_Model = 1) */ a FROM t1",
+        "SELECT /*+ SET_VAR(optimizer_trace_cost_model = 1) */ a FROM t1"),
+ ('H7', "SELECT /*+ RESOURCE_GROUP(Rg1) */ a FROM t1",
+        "SELECT /*+ RESOURCE_GROUP(rg1) */ a FROM t1"),
+ -- A SET_VAR value is data and keeps its spelling.
+ ('H8', "SELECT /*+ SET_VAR(sql_mode = ANSI) */ a FROM t1",
+        "SELECT /*+ SET_VAR(sql_mode = ansi) */ a FROM t1"),
+ ('H9', "SELECT /*+ BNL(T2@qb1) */ a FROM t1, t2",
+        "SELECT /*+ BNL(t2@qb1) */ a FROM t1, t2"),
+ ('H10', "SELECT /*+ INDEX(T1 Idx1) */ a FROM t1",
+         "SELECT /*+ INDEX(t1 Idx1) */ a FROM t1"),
+ ('H11', "SELECT /*+ QB_NAME(qb1) INDEX(@qb1 T1 Idx1) */ a FROM t1",
+         "SELECT /*+ QB_NAME(qb1) INDEX(@qb1 t1 Idx1) */ a FROM t1"),
+ ('H12', "SELECT /*+ JOIN_ORDER(T1, T2) */ a FROM t1, t2",
+         "SELECT /*+ JOIN_ORDER(t1, t2) */ a FROM t1, t2");
+
+SELECT id, STATEMENT_DIGEST(q1) = STATEMENT_DIGEST(q2) AS same
+  FROM dcf_pairs ORDER BY id;
+
+--echo # Digest text shows the folded names.
+SELECT STATEMENT_DIGEST_TEXT("SELECT T.A AS X FROM t T WHERE B = 1");
+SELECT STATEMENT_DIGEST_TEXT("SELECT ABS(A), A FROM t");
+SELECT STATEMENT_DIGEST_TEXT("CREATE TABLE t2 (A INT)");
+
+--echo # E6: same result whatever the client character set.
+SELECT STATEMENT_DIGEST(CONVERT(q1 USING gbk)) = STATEMENT_DIGEST(q1) AS same
+  FROM dcf_pairs WHERE id IN ('C1', 'C7') ORDER BY id;
+
+--echo # Fold ASCII letters in mixed names, not the non-ASCII character.
+SELECT STATEMENT_DIGEST(_utf8mb4'SELECT AÄZ FROM t') =
+       STATEMENT_DIGEST(_utf8mb4'SELECT aÄz FROM t') AS same,
+       STATEMENT_DIGEST(_utf8mb4'SELECT aÄz FROM t') <>
+       STATEMENT_DIGEST(_utf8mb4'SELECT aäz FROM t') AS distinct_non_ascii;
+
+--echo # swe7 folds ASCII letters but preserves non-ASCII letters.
+SELECT STATEMENT_DIGEST(CONVERT(_utf8mb4'SELECT AÄZ FROM t' USING swe7)) =
+       STATEMENT_DIGEST(CONVERT(_utf8mb4'SELECT aÄz FROM t' USING swe7)) AS same,
+       STATEMENT_DIGEST(CONVERT(_utf8mb4'SELECT aÄz FROM t' USING swe7)) <>
+       STATEMENT_DIGEST(CONVERT(_utf8mb4'SELECT aäz FROM t' USING swe7)) AS distinct_non_ascii;
+
+--echo # GBK 0x8141 is one character; its trailing 0x41 is not ASCII A.
+SET @upper = 0x4181415A, @lower = 0x6181417A, @other = 0x6181617A;
+SELECT STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', @upper, ' FROM t') USING gbk)) =
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', @lower, ' FROM t') USING gbk)) AS same,
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', @upper, ' FROM t') USING gbk)) <>
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', @other, ' FROM t') USING gbk)) AS distinct_non_ascii;
+
+--echo # Unquoted, converted quoted, and compacted quoted hints use their stored charset.
+SELECT STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(', @upper, ') */ 1') USING gbk)) =
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(', @lower, ') */ 1') USING gbk)) AS same_unquoted,
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(`', @upper, '`) */ 1') USING gbk)) =
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(`', @lower, '`) */ 1') USING gbk)) AS same_converted,
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(`', @upper, '``x`) */ 1') USING gbk)) =
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(`', @lower, '``x`) */ 1') USING gbk)) AS same_compacted,
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(`', @upper, '``x`) */ 1') USING gbk)) <>
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT /*+ QB_NAME(`', @other, '``x`) */ 1') USING gbk)) AS distinct_non_ascii;
+
+--echo # ASCII folding across eight-byte blocks and a partial last block.
+SELECT CAST(STATEMENT_DIGEST_TEXT('SELECT `@AZ[_9X`, `@AZ[_9XY`, `@AZ[_9XYZ`') AS BINARY)
+       = 'SELECT `@az[_9x` , `@az[_9xy` , `@az[_9xyz`' AS same;
+
+--echo # A GBK character spans two blocks; its trailing byte stays intact.
+SET @prefix = REPEAT('A', 14);
+SELECT STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', @prefix, @upper) USING gbk)) =
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', LOWER(@prefix), @lower) USING gbk)) AS same,
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', @prefix, @upper) USING gbk)) <>
+       STATEMENT_DIGEST(CONVERT(CONCAT('SELECT ', LOWER(@prefix), @other) USING gbk)) AS distinct_non_ascii;
+
+--echo # E3: long names fold too.
+SELECT STATEMENT_DIGEST(CONCAT("SELECT `", REPEAT('A', 200), "` FROM t")) =
+       STATEMENT_DIGEST(CONCAT("SELECT `", REPEAT('a', 200), "` FROM t"))
+         AS same;
+
+--echo # E4: the folding index can grow under the default token limit.
+let $i= 0;
+let $upper= C0;
+let $lower= c0;
+while ($i < 70)
+{
+  inc $i;
+  let $upper= $upper, C$i;
+  let $lower= $lower, c$i;
+}
+eval SELECT STATEMENT_DIGEST("SELECT $upper FROM t") =
+            STATEMENT_DIGEST("SELECT $lower FROM t") AS all_71_same;
+
+--echo # PFS digest agrees with STATEMENT_DIGEST().
+CREATE TABLE dcf_t1 (a INT, b INT);
+TRUNCATE TABLE performance_schema.events_statements_summary_by_digest;
+SELECT A FROM dcf_t1 WHERE B = 1;
+SELECT a FROM dcf_t1 WHERE b = 1;
+SELECT count_star, digest_text
+  FROM performance_schema.events_statements_summary_by_digest
+  WHERE digest = STATEMENT_DIGEST("SELECT a FROM dcf_t1 WHERE b = 1");
+
+--echo # A stored program body is parsed as part of CREATE PROCEDURE, which is
+--echo # not a foldable command, so its digest keeps the spelling. The statement
+--echo # run by CALL has no digest of its own in Performance Schema.
+CREATE TABLE dcf_sp_t (a INT);
+CREATE PROCEDURE dcf_p() SELECT A FROM dcf_sp_t;
+SELECT STATEMENT_DIGEST("CREATE PROCEDURE dcf_p() SELECT A FROM dcf_sp_t") =
+       STATEMENT_DIGEST("CREATE PROCEDURE dcf_p() SELECT a FROM dcf_sp_t") AS same;
+SELECT STATEMENT_DIGEST_TEXT("CREATE PROCEDURE dcf_p() SELECT A FROM dcf_sp_t");
+TRUNCATE TABLE performance_schema.events_statements_history;
+CALL dcf_p();
+SELECT event_name, digest_text, sql_text
+  FROM performance_schema.events_statements_history
+  WHERE event_name IN ('statement/sp/stmt', 'statement/sql/call_procedure')
+  ORDER BY timer_start;
+DROP PROCEDURE dcf_p;
+DROP TABLE dcf_sp_t;
+
+--echo # E9: prepared statement.
+TRUNCATE TABLE performance_schema.events_statements_summary_by_digest;
+PREPARE s FROM 'SELECT A FROM dcf_t1';
+EXECUTE s;
+DEALLOCATE PREPARE s;
+PREPARE s FROM 'SELECT a FROM dcf_t1';
+EXECUTE s;
+DEALLOCATE PREPARE s;
+SELECT count_star, digest_text
+  FROM performance_schema.events_statements_summary_by_digest
+  WHERE digest_text LIKE '%dcf_t1%' ORDER BY digest_text;
+
+DROP TABLE dcf_t1, dcf_pairs;

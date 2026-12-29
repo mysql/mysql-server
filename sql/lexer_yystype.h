@@ -24,6 +24,8 @@
 #ifndef LEXER_YYSTYPE_INCLUDED
 #define LEXER_YYSTYPE_INCLUDED
 
+#include <cstdint>
+
 #include "lex_string.h"
 #include "sql/lex_symbol.h"
 
@@ -36,6 +38,11 @@ union Lexer_yystype {
   const CHARSET_INFO *charset;
   PT_hint_list *optimizer_hints;
   LEX_CSTRING hint_string;
+  struct {
+    LEX_CSTRING name;
+    /** Folding candidate ID in Digest_fold_context::m_idents, or 0. */
+    uint32_t digest_index;
+  } hint_ident;
 };
 
 #endif  // LEXER_YYSTYPE_INCLUDED

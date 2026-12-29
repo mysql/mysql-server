@@ -1,0 +1,32 @@
+--echo #
+--echo # Digest identifier case folding: a UDF sees the spelling of its
+--echo # arguments (UDF_ARGS::attributes), so they keep it in the digest.
+--echo #
+
+--source include/have_udf.inc
+
+--replace_result $UDF_EXAMPLE_LIB UDF_EXAMPLE_LIB
+eval CREATE FUNCTION metaphon RETURNS STRING SONAME "$UDF_EXAMPLE_LIB";
+
+CREATE TABLE dcf_udf_pairs (id VARCHAR(8) PRIMARY KEY, q1 TEXT, q2 TEXT);
+INSERT INTO dcf_udf_pairs VALUES
+ ('U1', "SELECT metaphon(A) FROM t", "SELECT metaphon(a) FROM t"),
+ ('U2', "SELECT metaphon(A + 1, B) FROM t", "SELECT metaphon(a + 1, b) FROM t"),
+ ('U3', "SELECT metaphon(a AS X) FROM t", "SELECT metaphon(a AS x) FROM t"),
+ ('U4', "SELECT metaphon(ABS(A)) FROM t", "SELECT metaphon(ABS(a)) FROM t"),
+ -- Folded outside the UDF call.
+ ('U5', "SELECT metaphon(a) AS X, B FROM t", "SELECT metaphon(a) AS x, b FROM t"),
+ ('U6', "SELECT ABS(A) FROM t WHERE metaphon(c) = B", "SELECT ABS(a) FROM t WHERE metaphon(c) = b"),
+ -- The veto covers the whole call, including the function name.
+ ('U7', "SELECT metaphon(a) FROM t", "SELECT METAPHON(a) FROM t"),
+ -- Preserve the hint in a subquery used as an argument.
+ ('U8', CONCAT('SELECT metaphon((SELECT /', '*+ QB_NAME(Qb) */ 1))'),
+        CONCAT('SELECT metaphon((SELECT /', '*+ QB_NAME(qb) */ 1))'));
+
+SELECT id, STATEMENT_DIGEST(q1) = STATEMENT_DIGEST(q2) AS same
+  FROM dcf_udf_pairs ORDER BY id;
+
+SELECT STATEMENT_DIGEST_TEXT("SELECT metaphon(A), ABS(A) FROM t");
+
+DROP TABLE dcf_udf_pairs;
+DROP FUNCTION metaphon;

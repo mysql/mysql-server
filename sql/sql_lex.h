@@ -3742,11 +3742,38 @@ class Lex_input_stream {
   /// help of skip_digest flag.
   bool skip_digest;
 
+  /**
+    Add a token to the digest and consider a stored identifier for folding.
+
+    @param token  lexer token number
+    @param yylval semantic value of the token
+  */
   void add_digest_token(uint token, Lexer_yystype *yylval);
 
   void reduce_digest_token(uint token_left, uint token_right);
 
   void adjust_digest_by_numeric_column_token(ulonglong value);
+
+  /**
+    Mark names compared case insensitively, such as columns and column aliases.
+
+    @param pos raw query range containing the start of each name to mark
+  */
+  void fold_digest_name(const POS &pos);
+
+  /**
+    Mark table-like names only when @c lower_case_table_names is nonzero.
+
+    @param pos raw query range containing the start of each name to mark
+  */
+  void fold_digest_table_name(const POS &pos);
+
+  /**
+    Unmark names whose original spelling must be preserved.
+
+    @param pos raw query range containing the start of each name to unmark
+  */
+  void unfold_digest_names(const POS &pos);
 
   /**
     True if this scanner tokenizes a partial query (partition expression,

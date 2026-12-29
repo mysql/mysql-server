@@ -1,0 +1,38 @@
+SELECT @@global.max_digest_length;
+@@global.max_digest_length
+8192
+# More than 256 stored candidates fold, including the last one.
+SET @lower_sql = CONCAT('SELECT ', REPEAT('a, ', 300), 'z FROM t');
+SET @upper_sql = CONCAT('SELECT ', REPEAT('A, ', 300), 'Z FROM t');
+SET @other_sql = CONCAT('SELECT ', REPEAT('a, ', 300), 'y FROM t');
+SELECT STATEMENT_DIGEST(@upper_sql) = STATEMENT_DIGEST(@lower_sql) AS same,
+STATEMENT_DIGEST(@upper_sql) <> STATEMENT_DIGEST(@other_sql) AS last_name_counted,
+CAST(STATEMENT_DIGEST_TEXT(@upper_sql) AS BINARY) LIKE '%`z` FROM `t`' AS last_name_folded;
+same	last_name_counted	last_name_folded
+1	1	1
+# A hint name reduced after the table list remains indexed across growth.
+SET @upper_hint = CONCAT('SELECT /*+ JOIN_ORDER(@QB ', REPEAT('T, ', 300), 'U) */ 1');
+SET @lower_hint = CONCAT('SELECT /*+ JOIN_ORDER(@qb ', REPEAT('t, ', 300), 'u) */ 1');
+SELECT STATEMENT_DIGEST(@upper_hint) = STATEMENT_DIGEST(@lower_hint) AS same,
+CAST(STATEMENT_DIGEST_TEXT(@upper_hint) AS BINARY) LIKE '%`qb`%`u`%' AS names_folded;
+same	names_folded
+1	1
+# restart: --max-digest-length=1048576
+SELECT @@global.max_digest_length;
+@@global.max_digest_length
+1048576
+# The maximum setting also folds beyond the inline and former limits.
+SET @upper_sql = CONCAT('SELECT ', REPEAT('A, ', 2048), 'Z FROM t');
+SET @lower_sql = CONCAT('SELECT ', REPEAT('a, ', 2048), 'z FROM t');
+SELECT STATEMENT_DIGEST(@upper_sql) = STATEMENT_DIGEST(@lower_sql) AS same,
+CAST(STATEMENT_DIGEST_TEXT(@upper_sql) AS BINARY) LIKE '%`z` FROM `t`' AS last_name_folded;
+same	last_name_folded
+1	1
+# restart: --max-digest-length=0
+SELECT @@global.max_digest_length;
+@@global.max_digest_length
+0
+SELECT OCTET_LENGTH(STATEMENT_DIGEST_TEXT('SELECT A FROM t')) AS digest_text_bytes,
+STATEMENT_DIGEST('SELECT A FROM t') = STATEMENT_DIGEST('SELECT 1') AS same_empty_digest;
+digest_text_bytes	same_empty_digest
+0	1

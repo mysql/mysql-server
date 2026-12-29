@@ -120,7 +120,7 @@ test	56336f6ce1f4057068812b9f97001aa394357558f3b94089281b4e5af5049cee	SELECT * F
 test	631f182bba654d327aff6824fa46dcfd79b1f85a9ab9c12c1489411a6901a5b2	SELECT * FROM `test` . `v1` WHERE `b` > ?	2	SELECT * from test.v1 where b > 100
 test	75f26f170466d57f74d63f1548edcbd9c27a02bf7373f86ea7602535a38a5470	SELECT `a` , `b` FROM `test` . `v1`	2	SELECT a, b from test.v1
 test	1e4bf55234aec9d998764bfdd1cba42bf2e06a67d681b326f065bba4192a360f	SELECT `b` , `a` FROM `test` . `v1`	2	SELECT b, a from test.v1
-test	04541f02221581a3ca19b1c4798def8a117e0a1ccaa6f8e93a8753c003dbada1	SELECT SCHEMA_NAME , `DIGEST` , `DIGEST_TEXT` , `COUNT_STAR` , `QUERY_SAMPLE_TEXT` FROM `performance_schema` . `events_statements_summary_by_digest` ORDER BY `DIGEST_TEXT`	1	SELECT SCHEMA_NAME, DIGEST, DIGEST_TEXT, COUNT_STAR, QUERY_SAMPLE_TEXT
+test	8610ac92889504e5a3e3e3bad01cb9bb426ea7bf5359b8c1c941d1d36637a2c3	SELECT SCHEMA_NAME , `digest` , `digest_text` , `count_star` , `query_sample_text` FROM `performance_schema` . `events_statements_summary_by_digest` ORDER BY `digest_text`	1	SELECT SCHEMA_NAME, DIGEST, DIGEST_TEXT, COUNT_STAR, QUERY_SAMPLE_TEXT
 FROM performance_schema.events_statements_summary_by_digest
 ORDER BY DIGEST_TEXT
 test	5e18b503343466373cc0ce1922b04a77902f0cce5386ce599cb95b682d29415e	TRUNCATE TABLE `performance_schema` . `events_statements_summary_by_digest`	1	TRUNCATE TABLE performance_schema.events_statements_summary_by_digest
