@@ -7204,9 +7204,10 @@ class Parser_oom_handler : public Internal_error_handler {
   This is a wrapper() for THD::sql_parser() and should generally be used for AST
   construction.
 
-  The function may optionally generate a query digest, invoke this function as
-  follows:
+  The function may also generate a query digest. Identifier case folding is
+  finalized by THD::sql_parser() before the digest is used.
 
+  To request a digest, call this function as follows:
 
   @verbatim
     THD *thd = ...;
@@ -7298,6 +7299,8 @@ bool parse_sql(THD *thd, Parser_state *parser_state,
         parser_state->m_lip.m_digest = thd->m_digest;
         parser_state->m_lip.m_digest->m_digest_storage.m_charset_number =
             thd->charset()->number;
+        digest_begin_case_folding(thd->m_digest, &thd->m_digest_fold_context,
+                                  thd->charset());
       }
     }
   }

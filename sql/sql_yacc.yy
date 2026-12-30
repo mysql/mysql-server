@@ -10408,6 +10408,7 @@ select_item:
           table_wild { $$= $1; }
         | expr select_alias
           {
+            YYLIP->fold_digest_name(@2);
             $$= NEW_PTN PTI_expr_with_alias(@$, $1, @1.cpp, to_lex_cstring($2));
           }
         ;
@@ -11388,10 +11389,13 @@ function_call_generic:
           IDENT_sys '(' opt_udf_expr_list ')'
           {
             $$= NEW_PTN PTI_function_call_generic_ident_sys(@$, $1, $3);
+            YYLIP->fold_digest_name(@1);
           }
         | ident '.' ident '(' opt_expr_list ')'
           {
             $$= NEW_PTN PTI_function_call_generic_2d(@$, $1, $3, $5);
+            YYLIP->fold_digest_table_name(@1);
+            YYLIP->fold_digest_name(@3);
           }
         ;
 
@@ -11682,7 +11686,11 @@ stable_integer:
 
 param_or_var:
           param_marker { $$ = $1; }
-        | ident        { $$ = NEW_PTN PTI_int_splocal(@$, to_lex_cstring($1)); }
+        | ident
+          {
+            $$ = NEW_PTN PTI_int_splocal(@$, to_lex_cstring($1));
+            YYLIP->fold_digest_name(@1);
+          }
         | '@' ident_or_text     { $$ = NEW_PTN PTI_user_variable(@$, $2); }
         ;
 
@@ -11776,6 +11784,7 @@ window_name:
           ident
           {
             $$= NEW_PTN Item_string($1.str, $1.length, YYTHD->charset());
+            YYLIP->fold_digest_name(@1);
           }
         ;
 
@@ -12564,6 +12573,7 @@ jt_column:
           ident FOR_SYM ORDINALITY_SYM
           {
             $$= NEW_PTN PT_json_table_column_for_ordinality(@$, $1);
+            YYLIP->fold_digest_name(@1);
           }
         | ident type opt_collate jt_column_type PATH_SYM text_literal
           opt_on_empty_or_error_json_table
@@ -12574,6 +12584,7 @@ jt_column:
             if (column == nullptr) MYSQL_YYABORT;  // OOM
             $$ = NEW_PTN PT_json_table_column_with_path(@$, std::move(column), $1,
                                                         $2, $3);
+            YYLIP->fold_digest_name(@1);
           }
         | NESTED_SYM PATH_SYM text_literal columns_clause
           {
@@ -12717,6 +12728,7 @@ key_usage_element:
             $$= NEW_PTN Index_hint($1.str, $1.length);
             if ($$ == nullptr)
               MYSQL_YYABORT;
+            YYLIP->fold_digest_name(@1);
           }
         | PRIMARY_SYM
           {
@@ -12742,6 +12754,10 @@ key_usage_list:
 
 using_list:
           ident_string_list
+          {
+            $$= $1;
+            YYLIP->fold_digest_name(@1);
+          }
         ;
 
 ident_string_list:
@@ -12806,7 +12822,11 @@ opt_as:
 
 opt_table_alias:
           %empty { $$ = NULL_CSTR; }
-        | opt_as ident { $$ = to_lex_cstring($2); }
+        | opt_as ident
+          {
+            YYLIP->fold_digest_table_name(@2);
+            $$ = to_lex_cstring($2);
+          }
         ;
 
 opt_all:
@@ -12868,6 +12888,7 @@ with_list:
 common_table_expr:
           ident opt_derived_column_list AS table_subquery
           {
+            YYLIP->fold_digest_table_name(@1);
             LEX_STRING subq_text;
             subq_text.length= @4.cpp.length();
             subq_text.str= YYTHD->strmake(@4.cpp.start, subq_text.length);
@@ -12894,6 +12915,7 @@ opt_derived_column_list:
         | '(' simple_ident_list ')'
           {
             $$= $2;
+            YYLIP->fold_digest_name(@2);
           }
         ;
 
@@ -14003,6 +14025,11 @@ opt_values_reference:
               MYSQL_YYABORT; // OOM
             $$.column_list =
               static_cast<Create_col_name_list *>(column_list_raw_mem);
+            /*
+              PT_insert::make_cmd() uses the row alias as the derived table
+              alias for the VALUES rows. Apply the table alias folding rule.
+            */
+            YYLIP->fold_digest_table_name(@2);
           }
         ;
 
@@ -15633,10 +15660,13 @@ insert_column:
 table_wild:
           ident '.' '*'
           {
+            YYLIP->fold_digest_table_name(@1);
             $$ = NEW_PTN Item_asterisk(@$, nullptr, $1.str);
           }
         | ident '.' ident '.' '*'
           {
+            YYLIP->fold_digest_table_name(@1);
+            YYLIP->fold_digest_table_name(@3);
             if (check_and_convert_db_name(&$1, false) != Ident_name_check::OK)
               MYSQL_YYABORT;
             auto schema_name = YYCLIENT_NO_SCHEMA ? nullptr : $1.str;
@@ -15695,6 +15725,7 @@ grouping_expr:
 simple_ident:
           ident
           {
+            YYLIP->fold_digest_name(@1);
             $$= NEW_PTN PTI_simple_ident_ident(@$, to_lex_cstring($1));
           }
         | simple_ident_q
@@ -15703,6 +15734,7 @@ simple_ident:
 simple_ident_nospvar:
           ident
           {
+            YYLIP->fold_digest_name(@1);
             $$= NEW_PTN PTI_simple_ident_nospvar_ident(@$, $1);
           }
         | simple_ident_q
@@ -15711,10 +15743,15 @@ simple_ident_nospvar:
 simple_ident_q:
           ident '.' ident
           {
+            YYLIP->fold_digest_table_name(@1);
+            YYLIP->fold_digest_name(@3);
             $$= NEW_PTN PTI_simple_ident_q_2d(@$, $1.str, $3.str);
           }
         | ident '.' ident '.' ident
           {
+            YYLIP->fold_digest_table_name(@1);
+            YYLIP->fold_digest_table_name(@3);
+            YYLIP->fold_digest_name(@5);
             if (check_and_convert_db_name(&$1, false) != Ident_name_check::OK)
               MYSQL_YYABORT;
             $$= NEW_PTN PTI_simple_ident_q_3d(@$, $1.str, $3.str, $5.str);
@@ -15724,12 +15761,14 @@ simple_ident_q:
 table_ident:
           ident
           {
+            YYLIP->fold_digest_table_name(@1);
             $$= NEW_PTN Table_ident(to_lex_cstring($1));
             if ($$ == nullptr)
               MYSQL_YYABORT;
           }
         | ident '.' ident
           {
+            YYLIP->fold_digest_table_name(@$);
             auto schema_name = YYCLIENT_NO_SCHEMA ? LEX_CSTRING{}
                                                   : to_lex_cstring($1.str);
             $$= NEW_PTN Table_ident(schema_name, to_lex_cstring($3));
@@ -15741,12 +15780,15 @@ table_ident:
 table_ident_opt_wild:
           ident opt_wild
           {
+            YYLIP->fold_digest_table_name(@1);
             $$= NEW_PTN Table_ident(to_lex_cstring($1));
             if ($$ == nullptr)
               MYSQL_YYABORT;
           }
         | ident '.' ident opt_wild
           {
+            YYLIP->fold_digest_table_name(@1);
+            YYLIP->fold_digest_table_name(@3);
             $$= NEW_PTN Table_ident(YYTHD->get_protocol(),
                                     to_lex_cstring($1),
                                     to_lex_cstring($3), 0);
@@ -16880,6 +16922,7 @@ rvalue_system_variable:
           ident_or_text
           {
             $$ = Bipartite_name{{}, to_lex_cstring($1)};
+            YYLIP->fold_digest_name(@1);
           }
         | ident_or_text '.' ident
           {
@@ -16889,6 +16932,8 @@ rvalue_system_variable:
               MYSQL_YYABORT;
             }
             $$ = Bipartite_name{to_lex_cstring($1), to_lex_cstring($3)};
+            /* A named key cache prefix is case sensitive. */
+            YYLIP->fold_digest_name(@3);
           }
         ;
 

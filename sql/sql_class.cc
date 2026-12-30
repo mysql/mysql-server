@@ -3179,6 +3179,34 @@ void THD::notify_hton_post_release_exclusive(const MDL_key *mdl_key) {
 }
 
 /**
+  Check whether the statement type permits case folding in the digest.
+
+  DDL can preserve a name's spelling, and SET and LOAD can use that spelling
+  as data.
+
+  @param lex lexical state with the SQL command set
+
+  @retval true  the command is one of the eligible DML commands
+  @retval false the command must keep the original spelling
+*/
+static bool digest_case_folding_allowed(const LEX *lex) {
+  switch (lex->sql_command) {
+    case SQLCOM_SELECT:
+    case SQLCOM_INSERT:
+    case SQLCOM_INSERT_SELECT:
+    case SQLCOM_REPLACE:
+    case SQLCOM_REPLACE_SELECT:
+    case SQLCOM_UPDATE:
+    case SQLCOM_UPDATE_MULTI:
+    case SQLCOM_DELETE:
+    case SQLCOM_DELETE_MULTI:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
   Call parser to transform statement into a parse tree.
   Then, transform the parse tree further into an AST, ready for resolving.
 */
@@ -3196,6 +3224,12 @@ bool THD::sql_parser() {
   extern int my_sql_parser_parse(class THD * thd,
                                  class Parse_tree_root * *root);
 
+  bool keep_folding = false;
+  const auto finish_digest = create_scope_guard([this, &keep_folding] {
+    auto *digest = m_parser_state->m_lip.m_digest;
+    if (digest != nullptr) digest_end_case_folding(digest, keep_folding);
+  });
+
   Parse_tree_root *root = nullptr;
   if (my_sql_parser_parse(this, &root) || is_error()) {
     /*
@@ -3209,6 +3243,7 @@ bool THD::sql_parser() {
   if (root != nullptr && lex->make_sql_cmd(root)) {
     return true;
   }
+  keep_folding = digest_case_folding_allowed(lex);
   return false;
 }
 

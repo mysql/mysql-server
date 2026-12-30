@@ -26,6 +26,8 @@
 #include <memory>
 #include <random>
 
+#include "my_dbug.h"
+#include "my_sys.h"
 #include "prealloced_array.h"
 
 namespace prealloced_array_unittest {
@@ -95,6 +97,29 @@ TEST_F(PreallocedArrayTest, Insert15) {
   EXPECT_EQ(15U, int_10.size());
   EXPECT_LE(15U, int_10.capacity());
 }
+
+#if !defined(NDEBUG) && !defined(DBUG_OFF)
+TEST_F(PreallocedArrayTest, SilentGrowthFailure) {
+  Prealloced_array<int, 1> array(PSI_NOT_INSTRUMENTED);
+  ASSERT_FALSE(array.emplace_back(7));
+
+  const auto old_handler =
+      error_handler_hook.exchange([](uint, const char *, myf) {
+        ADD_FAILURE() << "Unexpected allocation error report";
+      });
+  DBUG_SET("+d,simulate_out_of_memory");
+  const bool failed = array.emplace_back_with_flags(MYF(0), 8);
+  DBUG_SET("-d,simulate_out_of_memory");
+  error_handler_hook = old_handler;
+
+  EXPECT_TRUE(failed);
+  ASSERT_EQ(1U, array.size());
+  EXPECT_EQ(1U, array.capacity());
+  EXPECT_EQ(7, array.front());
+  EXPECT_FALSE(array.emplace_back_with_flags(MYF(0), 8));
+  EXPECT_EQ(2U, array.size());
+}
+#endif  // !defined(NDEBUG) && !defined(DBUG_OFF)
 
 TEST_F(PreallocedArrayTest, Sort) {
   for (int ix = 20; ix >= 0; --ix) int_10.push_back(ix);

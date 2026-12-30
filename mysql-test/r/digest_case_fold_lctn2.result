@@ -1,0 +1,87 @@
+#
+# Digest of names compared case insensitively, lower_case_table_names = 2
+# (see also digest_case_fold).
+#
+CREATE TABLE dcf_lctn2_pairs (id VARCHAR(8) PRIMARY KEY, q1 TEXT, q2 TEXT);
+INSERT INTO dcf_lctn2_pairs VALUES
+('C1', "SELECT A FROM t WHERE B = 1", "SELECT a FROM t WHERE b = 1"),
+('H1', "SELECT /*+ BNL(DCF_LCTN2_T1) */ a FROM dcf_lctn2_t1", "SELECT /*+ BNL(dcf_lctn2_t1) */ a FROM dcf_lctn2_t1"),
+('H2', "SELECT /*+ QB_NAME(Qb1) INDEX(@Qb1 DCF_LCTN2_T1 Idx1) */ a FROM dcf_lctn2_t1",
+"SELECT /*+ QB_NAME(qb1) INDEX(@qb1 dcf_lctn2_t1 idx1) */ a FROM dcf_lctn2_t1"),
+('T1', "SELECT a FROM DCF_LCTN2_T1", "SELECT a FROM dcf_lctn2_t1"),
+('T2', "SELECT T.a FROM t T", "SELECT t.a FROM t t"),
+('T2b', "SELECT * FROM t AS T", "SELECT * FROM t AS t"),
+('T3a', "SELECT * FROM Db.DCF_LCTN2_T1", "SELECT * FROM db.dcf_lctn2_t1"),
+('T3b', "SELECT Db.DCF_LCTN2_T1.a FROM db.dcf_lctn2_t1", "SELECT db.dcf_lctn2_t1.a FROM db.dcf_lctn2_t1"),
+('T4', "WITH Cte AS (SELECT 1) SELECT * FROM Cte", "WITH cte AS (SELECT 1) SELECT * FROM cte"),
+('T4b', "WITH RECURSIVE Cte (N) AS (SELECT 1 UNION ALL SELECT N + 1 FROM Cte WHERE N < 3) SELECT N FROM Cte",
+"WITH RECURSIVE cte (N) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cte WHERE n < 3) SELECT n FROM cte"),
+('T5', "SELECT DCF_LCTN2_T1.* FROM dcf_lctn2_t1 DCF_LCTN2_T1", "SELECT dcf_lctn2_t1.* FROM dcf_lctn2_t1 dcf_lctn2_t1"),
+('T5b', "SELECT Db.DCF_LCTN2_T1.* FROM db.dcf_lctn2_t1", "SELECT db.dcf_lctn2_t1.* FROM db.dcf_lctn2_t1"),
+('T6', "DELETE DCF_LCTN2_T1 FROM dcf_lctn2_t1 DCF_LCTN2_T1 WHERE DCF_LCTN2_T1.a = 1", "DELETE dcf_lctn2_t1 FROM dcf_lctn2_t1 dcf_lctn2_t1 WHERE dcf_lctn2_t1.a = 1"),
+('T6b', "INSERT INTO DCF_LCTN2_T1 (a) VALUES (1)", "INSERT INTO dcf_lctn2_t1 (a) VALUES (1)"),
+('T6c', "UPDATE DCF_LCTN2_T1 SET a = 1", "UPDATE dcf_lctn2_t1 SET a = 1"),
+('T7', "SELECT * FROM dcf_lctn2_t1 AS X FOR UPDATE OF X", "SELECT * FROM dcf_lctn2_t1 AS x FOR UPDATE OF x"),
+('T8', "SELECT * FROM DCF_LCTN2_T1 FOR UPDATE", "SELECT * FROM dcf_lctn2_t1 FOR UPDATE"),
+('T9', "SELECT * FROM (SELECT 1 AS a) AS D", "SELECT * FROM (SELECT 1 AS a) AS d"),
+('W1', "CREATE TABLE T2 (a INT)", "CREATE TABLE t2 (a INT)"),
+('W2', "DROP TABLE T2", "DROP TABLE t2"),
+('W3', "DROP USER Bob", "DROP USER bob"),
+('W4', "CREATE TABLESPACE Ts ADD DATAFILE 'ts.ibd'", "CREATE TABLESPACE ts ADD DATAFILE 'ts.ibd'"),
+('W5', "SELECT Db.f(a) FROM t", "SELECT db.f(a) FROM t"),
+-- The row alias of INSERT ... VALUES ... AS row_alias (cols) becomes the
+-- alias of the derived table holding the VALUES rows, so it folds with
+-- lower_case_table_names != 0, like any table alias.
+('T10', "INSERT INTO dcf_lctn2_t1 VALUES (1) AS X (c) ON DUPLICATE KEY UPDATE a = X.c",
+"INSERT INTO dcf_lctn2_t1 VALUES (1) AS x (c) ON DUPLICATE KEY UPDATE a = x.c");
+SELECT id, STATEMENT_DIGEST(q1) = STATEMENT_DIGEST(q2) AS same
+FROM dcf_lctn2_pairs ORDER BY id;
+id	same
+C1	1
+H1	1
+H2	1
+T1	1
+T10	1
+T2	1
+T2b	1
+T3a	1
+T3b	1
+T4	1
+T4b	1
+T5	1
+T5b	1
+T6	1
+T6b	1
+T6c	1
+T7	1
+T8	1
+T9	1
+W1	0
+W2	0
+W3	0
+W4	0
+W5	1
+SELECT STATEMENT_DIGEST_TEXT("SELECT Db.DCF_LCTN2_T1.A AS X FROM Db.DCF_LCTN2_T1 JOIN T2 AS Y ON Y.B = DCF_LCTN2_T1.A");
+STATEMENT_DIGEST_TEXT("SELECT Db.DCF_LCTN2_T1.A AS X FROM Db.DCF_LCTN2_T1 JOIN T2 AS Y ON Y.B = DCF_LCTN2_T1.A")
+SELECT `db` . `dcf_lctn2_t1` . `a` AS `x` FROM `db` . `dcf_lctn2_t1` JOIN `t2` AS `y` ON `y` . `b` = `dcf_lctn2_t1` . `a`
+# T7: FOR UPDATE OF matches aliases case sensitively, but a mismatch
+# fails at parse time, so such a statement has no digest.
+SELECT STATEMENT_DIGEST("SELECT * FROM dcf_lctn2_t1 AS X FOR UPDATE OF x");
+ERROR HY000: Could not parse argument to digest function: "Unresolved table name `x` in locking clause.".
+CREATE TABLE dcf_lctn2_t1 (a INT);
+SELECT * FROM DCF_LCTN2_T1 FOR UPDATE OF dcf_lctn2_t1;
+ERROR HY000: Unresolved table name `dcf_lctn2_t1` in locking clause.
+SELECT * FROM dcf_lctn2_t1 FOR UPDATE OF dcf_lctn2_t1;
+a
+# PFS digest agrees with STATEMENT_DIGEST().
+TRUNCATE TABLE performance_schema.events_statements_summary_by_digest;
+SELECT a FROM DCF_LCTN2_T1;
+a
+SELECT A FROM dcf_lctn2_t1;
+A
+SELECT count_star, digest_text
+FROM performance_schema.events_statements_summary_by_digest
+WHERE digest = STATEMENT_DIGEST("SELECT a FROM dcf_lctn2_t1");
+count_star	digest_text
+2	SELECT `a` FROM `dcf_lctn2_t1`
+DROP TABLE dcf_lctn2_t1, dcf_lctn2_pairs;

@@ -1,0 +1,22 @@
+#
+# Digest identifier case folding after truncation: fold stored DML
+# names, but retain their spelling in CTAS.
+#
+SELECT @@global.max_digest_length;
+@@global.max_digest_length
+40
+# Truncated, folded: DML.
+SELECT STATEMENT_DIGEST("SELECT A FROM t WHERE b = 1 AND c = 2 AND d = 3 AND e = 4 AND f = 5") =
+STATEMENT_DIGEST("SELECT a FROM t WHERE b = 1 AND c = 2 AND d = 3 AND e = 4 AND f = 5") AS same;
+same
+1
+# Truncation inside a hint must not discard the folding state.
+SELECT STATEMENT_DIGEST('SELECT /*+ QB_NAME(A) BNL(very_long_identifier_that_does_not_fit) */ 1') =
+STATEMENT_DIGEST('SELECT /*+ QB_NAME(a) BNL(very_long_identifier_that_does_not_fit) */ 1') AS same;
+same
+1
+# Truncated, not folded: CTAS.
+SELECT STATEMENT_DIGEST("CREATE TABLE t4 SELECT A FROM t WHERE b = 1 AND c = 2 AND d = 3 AND e = 4 AND f = 5") =
+STATEMENT_DIGEST("CREATE TABLE t4 SELECT a FROM t WHERE b = 1 AND c = 2 AND d = 3 AND e = 4 AND f = 5") AS same;
+same
+0

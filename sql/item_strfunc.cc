@@ -799,7 +799,14 @@ namespace {
 */
 class Thd_parse_modifier {
  public:
-  Thd_parse_modifier(THD *thd, uchar *token_buffer)
+  /**
+    Install temporary parser and digest state.
+
+    @param[in,out] thd session whose state is temporarily replaced
+    @param token_buffer writable buffer of get_max_digest_length() bytes
+    @param cs character set of the statement being parsed
+  */
+  Thd_parse_modifier(THD *thd, uchar *token_buffer, const CHARSET_INFO *cs)
       : m_thd(thd),
         m_arena(&m_mem_root, Query_arena::STMT_REGULAR_EXECUTION),
         m_backed_up_lex(thd->lex),
@@ -808,6 +815,7 @@ class Thd_parse_modifier {
         m_cs(thd->variables.character_set_client) {
     thd->m_digest = &m_digest_state;
     m_digest_state.reset(token_buffer, get_max_digest_length());
+    digest_begin_case_folding(thd->m_digest, &m_digest_fold_context, cs);
 
     // We want to swap m_arena and m_thd's Query_arena.
     // We do this by placing m_thd's Query_arena in tmp and giving m_arena to
@@ -847,6 +855,7 @@ class Thd_parse_modifier {
   sql_digest_state m_digest_state;
   Parser_state *m_saved_parser_state;
   sql_digest_state *m_saved_digest;
+  Digest_fold_context m_digest_fold_context;
   const CHARSET_INFO *m_cs;
 };
 
@@ -919,9 +928,12 @@ class Parse_error_anonymizer : public Internal_error_handler {
   parse_sql(), as the latter assumes that it is called with the intent to record
   the statement in performance_schema and later execute it, neither of which is
   called for here. In fact we hardly need the parser to calculate a digest,
-  since it is calculated from the token stream. There are only some corner cases
+  since it is calculated from the token stream. There are some corner cases
   where `NULL` is sometimes a literal and sometimes an operator, as in
   `IS NULL`, `IS NOT NULL`.
+
+  Identifier case folding also uses grammar context to determine which names
+  to fold in the digest.
 
   @param thd Session object used by the parser.
 
@@ -1001,13 +1013,13 @@ String *Item_func_statement_digest::val_str_ascii(String *buf) {
   uchar digest[DIGEST_HASH_SIZE];
   {
     THD *thd = current_thd;
-    const Thd_parse_modifier thd_mod(thd, m_token_buffer);
     const CHARSET_INFO *cs = statement_string->charset();
     if (!is_supported_parser_charset(cs) || cs == &my_charset_bin) {
       my_error(ER_FUNCTION_DOES_NOT_SUPPORT_CHARACTER_SET, myf(0), func_name(),
                cs->m_coll_name);
       return error_str();
     }
+    const Thd_parse_modifier thd_mod(thd, m_token_buffer, cs);
     if (parse(thd, args[0], statement_string)) return error_str();
     compute_digest_hash(&thd->m_digest->m_digest_storage, digest);
   }
@@ -1038,13 +1050,13 @@ String *Item_func_statement_digest_text::val_str(String *buf) {
   null_value = false;
 
   THD *thd = current_thd;
-  const Thd_parse_modifier thd_mod(thd, m_token_buffer);
   const CHARSET_INFO *cs = statement_string->charset();
   if (!is_supported_parser_charset(cs) || cs == &my_charset_bin) {
     my_error(ER_FUNCTION_DOES_NOT_SUPPORT_CHARACTER_SET, myf(0), func_name(),
              cs->m_coll_name);
     return error_str();
   }
+  const Thd_parse_modifier thd_mod(thd, m_token_buffer, cs);
   if (parse(thd, args[0], statement_string)) return error_str();
 
   assert(buf->charset() != nullptr);

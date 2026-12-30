@@ -42,13 +42,13 @@
 class PT_hint_list;
 
 /**
-  Constructor.
+  Initialize the scanner for an optimizer hint comment.
 
-  @param thd_arg          The thread handler.
-  @param lineno_arg       The starting line number of a hint string in a query.
-  @param buf              The rest of a query buffer with hints at the start.
-  @param len              The length of the buf.
-  @param digest_state_arg The digest buffer to output scanned token data.
+  @param thd_arg          session whose character set and SQL mode are used
+  @param lineno_arg       line number of the hint comment in the query
+  @param buf              query buffer starting at the hint comment opener
+  @param len              length of the supplied buffer in bytes
+  @param digest_state_arg digest state for hint tokens, or null
 */
 Hint_scanner::Hint_scanner(THD *thd_arg, size_t lineno_arg, const char *buf,
                            size_t len, sql_digest_state *digest_state_arg)
@@ -166,11 +166,19 @@ void Hint_scanner::add_hint_token_digest() {
       add_digest(NUM);
       break;
     case HINT_ARG_IDENT:
-      add_digest((peek_class() == HINT_CHR_AT) ? TOK_IDENT_AT : IDENT);
+      /*
+        The digest stores the table in table@query_block as TOK_IDENT_AT.
+        Other identifiers are passed as IDENT and stored as TOK_IDENT.
+        Both stored token types can carry names eligible for case folding.
+      */
+      if (peek_class() == HINT_CHR_AT)
+        add_digest(TOK_IDENT_AT, true);
+      else
+        add_digest(IDENT, true);
       break;
     case HINT_ARG_QB_NAME:
       add_digest('@');
-      add_digest(IDENT);
+      add_digest(IDENT, true);
       break;
     case HINT_ARG_TEXT:
       add_digest(TEXT_STRING);

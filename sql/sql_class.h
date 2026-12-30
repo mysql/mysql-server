@@ -2536,6 +2536,8 @@ class THD : public MDL_context_owner,
   unsigned char *m_token_array;
   /** Top level statement digest. */
   sql_digest_state m_digest_state;
+  /** Identifier case folding context of the top level statement digest. */
+  Digest_fold_context m_digest_fold_context;
 
   /** Current statement instrumentation. */
   PSI_statement_locker *m_statement_psi;
