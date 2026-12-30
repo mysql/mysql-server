@@ -1,0 +1,17 @@
+--source include/windows.inc
+#
+# localtime_s() converts only 1970 to 3000 UTC.  Under time_zone = SYSTEM
+# a DATETIME with a time zone displacement that it cannot convert must
+# be refused, naming the value, rather than become the zero date.
+#
+SET time_zone = 'SYSTEM';
+--error ER_TRUNCATED_WRONG_VALUE
+SELECT CAST('1900-06-01 12:00:00+08:00' AS DATETIME);
+--error ER_TRUNCATED_WRONG_VALUE
+SELECT CAST('1969-12-31 23:00:00+00:00' AS DATETIME);
+--error ER_TRUNCATED_WRONG_VALUE
+SELECT CAST('9999-12-31 20:59:59+00:00' AS DATETIME);
+
+--echo # Values that localtime_s() converts are not affected
+SELECT CAST('2026-11-01 00:00:00+00:00' AS DATETIME) AS c;
+SET time_zone = DEFAULT;
