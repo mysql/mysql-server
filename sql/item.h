@@ -2106,6 +2106,15 @@ class Item : public Parse_tree_node {
              whether NULL value is returned or not.
   */
   virtual my_decimal *val_decimal(my_decimal *decimal_buffer) = 0;
+  /**
+    Same as val_decimal(), but preserves extra internal precision (guard
+    digits) instead of rounding to the item's declared scale. This is used
+    by arithmetic operators when reading their operands, so that intermediate
+    results are only rounded when consumed as final values.
+  */
+  virtual my_decimal *val_decimal_unrounded(my_decimal *decimal_buffer) {
+    return val_decimal(decimal_buffer);
+  }
   /*
     Return boolean value of item.
 
@@ -6162,6 +6171,7 @@ class Item_ref : public Item_ident {
   longlong val_int() override;
   longlong val_date_temporal() override;
   my_decimal *val_decimal(my_decimal *) override;
+  my_decimal *val_decimal_unrounded(my_decimal *) override;
   bool val_bool() override;
   String *val_str(String *tmp) override;
   bool val_json(Json_wrapper *result) override;

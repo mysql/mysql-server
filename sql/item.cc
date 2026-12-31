@@ -9172,6 +9172,12 @@ my_decimal *Item_ref::val_decimal(my_decimal *decimal_value) {
   return val;
 }
 
+my_decimal *Item_ref::val_decimal_unrounded(my_decimal *decimal_value) {
+  my_decimal *val = ref_item()->val_decimal_unrounded(decimal_value);
+  null_value = ref_item()->null_value;
+  return val;
+}
+
 type_conversion_status Item_ref::save_in_field_inner(Field *to,
                                                      bool no_conversions) {
   type_conversion_status res;
