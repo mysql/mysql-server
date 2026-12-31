@@ -127,7 +127,7 @@ static Opt_hints_qb *find_qb_hints(Parse_context *pc,
       LEX_CSTRING sys_name;  // System QB name
       char buff[32];         // Buffer to hold sys name
       sys_name.str = buff;
-      sys_name.length = snprintf(buff, sizeof(buff), "%s%x", "select#",
+      sys_name.length = snprintf(buff, sizeof(buff), "%s%u", "select#",
                                  select->select_number);
 
       if (!cmp_lex_string(sys_name, *qb_name, system_charset_info)) {

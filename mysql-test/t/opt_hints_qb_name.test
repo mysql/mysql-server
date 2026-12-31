@@ -1,0 +1,42 @@
+# Bug#119456: Query block name uses mixed decimal/hexadecimal in optimizer
+#             trace and hint
+#
+# The system generated query block name must spell the query block number in
+# decimal, so that a hint refers to the same query block as the
+# "/* select#N */" prefix of the rewritten statement and as the "select#"
+# field of the optimizer trace.
+
+CREATE TABLE t1 (a INT, b INT);
+
+--echo #
+--echo # The hints of the 10th and the 16th query block are printed as
+--echo # @`select#10` and @`select#16`, not as @`select#a` and @`select#10`.
+--echo #
+--disable_result_log
+EXPLAIN
+SELECT 1 FROM t1 UNION ALL SELECT 2 FROM t1 UNION ALL SELECT 3 FROM t1
+UNION ALL SELECT 4 FROM t1 UNION ALL SELECT 5 FROM t1 UNION ALL
+SELECT 6 FROM t1 UNION ALL SELECT 7 FROM t1 UNION ALL SELECT 8 FROM t1
+UNION ALL SELECT 9 FROM t1 UNION ALL SELECT /*+ BNL() */ 10 FROM t1 a1, t1 a2
+UNION ALL SELECT 11 FROM t1 UNION ALL SELECT 12 FROM t1 UNION ALL
+SELECT 13 FROM t1 UNION ALL SELECT 14 FROM t1 UNION ALL SELECT 15 FROM t1
+UNION ALL SELECT /*+ BNL() */ 16 FROM t1 a3, t1 a4;
+--enable_result_log
+SHOW WARNINGS;
+
+--echo #
+--echo # A hint that names the 16th query block in decimal is resolved.
+--echo #
+--disable_result_log
+EXPLAIN
+SELECT 1 FROM t1 UNION ALL SELECT 2 FROM t1 UNION ALL SELECT 3 FROM t1
+UNION ALL SELECT 4 FROM t1 UNION ALL SELECT 5 FROM t1 UNION ALL
+SELECT 6 FROM t1 UNION ALL SELECT 7 FROM t1 UNION ALL SELECT 8 FROM t1
+UNION ALL SELECT 9 FROM t1 UNION ALL SELECT 10 FROM t1 UNION ALL
+SELECT 11 FROM t1 UNION ALL SELECT 12 FROM t1 UNION ALL SELECT 13 FROM t1
+UNION ALL SELECT 14 FROM t1 UNION ALL SELECT 15 FROM t1 UNION ALL
+SELECT /*+ BNL(@`select#16`) */ 16 FROM t1 a1, t1 a2;
+--enable_result_log
+SHOW WARNINGS;
+
+DROP TABLE t1;

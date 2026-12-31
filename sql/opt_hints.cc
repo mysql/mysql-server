@@ -210,7 +210,7 @@ Opt_hints_qb::Opt_hints_qb(Opt_hints *opt_hints_arg, MEM_ROOT *mem_root_arg,
       join_order_hints_ignored(0) {
   sys_name.str = buff;
   sys_name.length =
-      snprintf(buff, sizeof(buff), "%s%x", sys_qb_prefix.str, select_number);
+      snprintf(buff, sizeof(buff), "%s%u", sys_qb_prefix.str, select_number);
 }
 
 PT_hint *Opt_hints_qb::get_complex_hints(opt_hints_enum type) {

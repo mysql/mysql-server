@@ -1,0 +1,31 @@
+CREATE TABLE t1 (a INT, b INT);
+#
+# The hints of the 10th and the 16th query block are printed as
+# @`select#10` and @`select#16`, not as @`select#a` and @`select#10`.
+#
+EXPLAIN
+SELECT 1 FROM t1 UNION ALL SELECT 2 FROM t1 UNION ALL SELECT 3 FROM t1
+UNION ALL SELECT 4 FROM t1 UNION ALL SELECT 5 FROM t1 UNION ALL
+SELECT 6 FROM t1 UNION ALL SELECT 7 FROM t1 UNION ALL SELECT 8 FROM t1
+UNION ALL SELECT 9 FROM t1 UNION ALL SELECT /*+ BNL() */ 10 FROM t1 a1, t1 a2
+UNION ALL SELECT 11 FROM t1 UNION ALL SELECT 12 FROM t1 UNION ALL
+SELECT 13 FROM t1 UNION ALL SELECT 14 FROM t1 UNION ALL SELECT 15 FROM t1
+UNION ALL SELECT /*+ BNL() */ 16 FROM t1 a3, t1 a4;
+SHOW WARNINGS;
+Level	Code	Message
+Note	1003	/* select#1 */ select /*+ BNL(@`select#10`) BNL(@`select#16`) */ 1 AS `1` from `test`.`t1` union all /* select#2 */ select 2 AS `2` from `test`.`t1` union all /* select#3 */ select 3 AS `3` from `test`.`t1` union all /* select#4 */ select 4 AS `4` from `test`.`t1` union all /* select#5 */ select 5 AS `5` from `test`.`t1` union all /* select#6 */ select 6 AS `6` from `test`.`t1` union all /* select#7 */ select 7 AS `7` from `test`.`t1` union all /* select#8 */ select 8 AS `8` from `test`.`t1` union all /* select#9 */ select 9 AS `9` from `test`.`t1` union all /* select#10 */ select 10 AS `10` from `test`.`t1` `a1` join `test`.`t1` `a2` union all /* select#11 */ select 11 AS `11` from `test`.`t1` union all /* select#12 */ select 12 AS `12` from `test`.`t1` union all /* select#13 */ select 13 AS `13` from `test`.`t1` union all /* select#14 */ select 14 AS `14` from `test`.`t1` union all /* select#15 */ select 15 AS `15` from `test`.`t1` union all /* select#16 */ select 16 AS `16` from `test`.`t1` `a3` join `test`.`t1` `a4`
+#
+# A hint that names the 16th query block in decimal is resolved.
+#
+EXPLAIN
+SELECT 1 FROM t1 UNION ALL SELECT 2 FROM t1 UNION ALL SELECT 3 FROM t1
+UNION ALL SELECT 4 FROM t1 UNION ALL SELECT 5 FROM t1 UNION ALL
+SELECT 6 FROM t1 UNION ALL SELECT 7 FROM t1 UNION ALL SELECT 8 FROM t1
+UNION ALL SELECT 9 FROM t1 UNION ALL SELECT 10 FROM t1 UNION ALL
+SELECT 11 FROM t1 UNION ALL SELECT 12 FROM t1 UNION ALL SELECT 13 FROM t1
+UNION ALL SELECT 14 FROM t1 UNION ALL SELECT 15 FROM t1 UNION ALL
+SELECT /*+ BNL(@`select#16`) */ 16 FROM t1 a1, t1 a2;
+SHOW WARNINGS;
+Level	Code	Message
+Note	1003	/* select#1 */ select /*+ BNL(@`select#16`) */ 1 AS `1` from `test`.`t1` union all /* select#2 */ select 2 AS `2` from `test`.`t1` union all /* select#3 */ select 3 AS `3` from `test`.`t1` union all /* select#4 */ select 4 AS `4` from `test`.`t1` union all /* select#5 */ select 5 AS `5` from `test`.`t1` union all /* select#6 */ select 6 AS `6` from `test`.`t1` union all /* select#7 */ select 7 AS `7` from `test`.`t1` union all /* select#8 */ select 8 AS `8` from `test`.`t1` union all /* select#9 */ select 9 AS `9` from `test`.`t1` union all /* select#10 */ select 10 AS `10` from `test`.`t1` union all /* select#11 */ select 11 AS `11` from `test`.`t1` union all /* select#12 */ select 12 AS `12` from `test`.`t1` union all /* select#13 */ select 13 AS `13` from `test`.`t1` union all /* select#14 */ select 14 AS `14` from `test`.`t1` union all /* select#15 */ select 15 AS `15` from `test`.`t1` union all /* select#16 */ select 16 AS `16` from `test`.`t1` `a1` join `test`.`t1` `a2`
+DROP TABLE t1;
