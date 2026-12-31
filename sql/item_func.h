@@ -925,6 +925,7 @@ class Item_func_numhybrid : public Item_func {
   double val_real() override;
   longlong val_int() override;
   my_decimal *val_decimal(my_decimal *) override;
+  my_decimal *val_decimal_unrounded(my_decimal *) override;
   String *val_str(String *str) override;
   bool val_date(Date_val *date, my_time_flags_t flags) override;
   bool val_time(Time_val *time) override;

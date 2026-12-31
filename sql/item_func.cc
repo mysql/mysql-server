@@ -1908,6 +1908,13 @@ my_decimal *Item_func_numhybrid::val_decimal(my_decimal *decimal_value) {
   return val;
 }
 
+my_decimal *Item_func_numhybrid::val_decimal_unrounded(
+    my_decimal *decimal_value) {
+  assert(fixed);
+  if (hybrid_type == DECIMAL_RESULT) return decimal_op(decimal_value);
+  return val_decimal(decimal_value);
+}
+
 bool Item_func_numhybrid::val_date(Date_val *date, my_time_flags_t flags) {
   assert(fixed);
   switch (data_type()) {
@@ -2292,12 +2299,12 @@ my_decimal *Item_func_plus::decimal_op(my_decimal *decimal_value) {
   my_decimal value1, value2;
   null_value = false;
 
-  my_decimal *val1 = args[0]->val_decimal(&value1);
+  my_decimal *val1 = args[0]->val_decimal_unrounded(&value1);
   if (val1 == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
   }
-  my_decimal *val2 = args[1]->val_decimal(&value2);
+  my_decimal *val2 = args[1]->val_decimal_unrounded(&value2);
   if (val2 == nullptr) {
     null_value = args[1]->null_value;
     return nullptr;
@@ -2405,12 +2412,12 @@ my_decimal *Item_func_minus::decimal_op(my_decimal *decimal_value) {
   my_decimal value1, value2;
   null_value = false;
 
-  my_decimal *val1 = args[0]->val_decimal(&value1);
+  my_decimal *val1 = args[0]->val_decimal_unrounded(&value1);
   if (val1 == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
   }
-  my_decimal *val2 = args[1]->val_decimal(&value2);
+  my_decimal *val2 = args[1]->val_decimal_unrounded(&value2);
   if (val2 == nullptr) {
     null_value = args[1]->null_value;
     return nullptr;
@@ -2532,12 +2539,12 @@ my_decimal *Item_func_mul::decimal_op(my_decimal *decimal_value) {
   my_decimal value1, value2;
   null_value = false;
 
-  my_decimal *val1 = args[0]->val_decimal(&value1);
+  my_decimal *val1 = args[0]->val_decimal_unrounded(&value1);
   if (val1 == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
   }
-  my_decimal *val2 = args[1]->val_decimal(&value2);
+  my_decimal *val2 = args[1]->val_decimal_unrounded(&value2);
   if (val2 == nullptr) {
     null_value = args[1]->null_value;
     return nullptr;
@@ -2583,12 +2590,12 @@ my_decimal *Item_func_div_base::decimal_op(my_decimal *decimal_value) {
   null_value = false;
   int err;
 
-  my_decimal *val1 = args[0]->val_decimal(&value1);
+  my_decimal *val1 = args[0]->val_decimal_unrounded(&value1);
   if (val1 == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
   }
-  my_decimal *val2 = args[1]->val_decimal(&value2);
+  my_decimal *val2 = args[1]->val_decimal_unrounded(&value2);
   if (val2 == nullptr) {
     null_value = args[1]->null_value;
     return nullptr;
@@ -2812,12 +2819,12 @@ my_decimal *Item_func_mod::decimal_op(my_decimal *decimal_value) {
 
   my_decimal value1, value2;
 
-  my_decimal *val1 = args[0]->val_decimal(&value1);
+  my_decimal *val1 = args[0]->val_decimal_unrounded(&value1);
   if (val1 == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
   }
-  my_decimal *val2 = args[1]->val_decimal(&value2);
+  my_decimal *val2 = args[1]->val_decimal_unrounded(&value2);
   if (val2 == nullptr) {
     null_value = args[1]->null_value;
     return nullptr;
@@ -2884,7 +2891,7 @@ my_decimal *Item_func_neg::decimal_op(my_decimal *decimal_value) {
   assert(fixed);
   null_value = false;
   my_decimal val;
-  my_decimal *value = args[0]->val_decimal(&val);
+  my_decimal *value = args[0]->val_decimal_unrounded(&val);
   if (value == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
@@ -2951,7 +2958,7 @@ my_decimal *Item_func_abs::decimal_op(my_decimal *decimal_value) {
   null_value = false;
 
   my_decimal val;
-  my_decimal *value = args[0]->val_decimal(&val);
+  my_decimal *value = args[0]->val_decimal_unrounded(&val);
   if (value == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
@@ -3561,7 +3568,7 @@ my_decimal *Item_func_ceiling::decimal_op(my_decimal *decimal_value) {
   null_value = false;
 
   my_decimal val;
-  my_decimal *value = args[0]->val_decimal(&val);
+  my_decimal *value = args[0]->val_decimal_unrounded(&val);
   if (value == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
@@ -3607,7 +3614,7 @@ my_decimal *Item_func_floor::decimal_op(my_decimal *decimal_value) {
   null_value = false;
 
   my_decimal val;
-  my_decimal *value = args[0]->val_decimal(&val);
+  my_decimal *value = args[0]->val_decimal_unrounded(&val);
   if (value == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
@@ -3821,7 +3828,7 @@ my_decimal *Item_func_round::decimal_op(my_decimal *decimal_value) {
   null_value = false;
 
   my_decimal val;
-  my_decimal *value = args[0]->val_decimal(&val);
+  my_decimal *value = args[0]->val_decimal_unrounded(&val);
   if (value == nullptr) {
     null_value = args[0]->null_value;
     return nullptr;
