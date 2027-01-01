@@ -3872,7 +3872,10 @@ void Item_string::print(const THD *, String *str,
 
   const bool print_introducer =
       (query_type & QT_FORCE_INTRODUCERS) ||
-      (!(query_type & QT_WITHOUT_INTRODUCERS) && is_cs_specified());
+      (!(query_type & QT_WITHOUT_INTRODUCERS) &&
+       (is_cs_specified() ||
+        ((query_type & QT_TO_ARGUMENT_CHARSET) &&
+         collation.collation == &my_charset_bin)));
 
   if (print_introducer) {
     str->append('_');
