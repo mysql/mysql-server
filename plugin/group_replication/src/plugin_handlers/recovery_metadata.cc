@@ -351,6 +351,7 @@ bool Recovery_metadata_module::is_joiner_recovery_metadata(
 
 void Recovery_metadata_module::leave_the_group_internal(std::string err_msg) {
   leave_group_on_failure::mask leave_actions;
+  leave_actions.set(leave_group_on_failure::SKIP_LEAVE_VIEW_WAIT, true);
   leave_actions.set(leave_group_on_failure::STOP_APPLIER, true);
   leave_actions.set(leave_group_on_failure::CLEAN_GROUP_MEMBERSHIP, true);
   leave_actions.set(leave_group_on_failure::HANDLE_EXIT_STATE_ACTION, true);
