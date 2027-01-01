@@ -4134,18 +4134,45 @@ bool Item_func_min_max::cmp_times(Time_val *value) {
   return false;
 }
 
-bool Item_func_min_max::cmp_dates(Date_val *value, my_time_flags_t flags) {
+bool Item_func_min_max::cmp_dates(Date_val *value, my_time_flags_t flags,
+                                  bool *fallback_to_string) {
+  THD *thd = current_thd;
   Date_val result;
   for (uint i = 0; i < arg_count; i++) {
     Date_val date;
-    if (args[i]->val_date(&date, flags)) {
-      if (current_thd->is_error()) return true;
+    date.set_zero();
+    if (args[i]->is_temporal() && args[i]->data_type() != MYSQL_TYPE_YEAR) {
+      if (args[i]->val_date(&date, flags)) {
+        if (thd->is_error()) return true;
+      }
+    } else {
+      /*
+        Non-temporal arguments are converted from their string
+        representation as in MySQL 8.4. An invalid date raises the usual
+        warning and is treated as the zero date for comparison.
+      */
+      String buf;
+      String *str = args[i]->val_str(&buf);
+      if ((null_value = args[i]->null_value)) return true;
+      if (str != nullptr) {
+        MYSQL_TIME mtime;
+        const enum_mysql_timestamp_type t_type =
+            temporal_item->data_type() == MYSQL_TYPE_DATE
+                ? MYSQL_TIMESTAMP_DATE
+                : MYSQL_TIMESTAMP_DATETIME;
+        if (!get_mysql_time_from_str(thd, str, t_type,
+                                     temporal_item->item_name.ptr(), &mtime)) {
+          date = Date_val(mtime);
+        }
+      }
     }
     if ((null_value = args[i]->null_value)) return true;
     if (i == 0 || (date.compare(result) < 0) == m_is_least_func) {
       result = date;
     }
   }
+  if (fallback_to_string != nullptr)
+    *fallback_to_string = result.is_zero_date();
   *value = result;
   return false;
 }
@@ -4182,19 +4209,22 @@ String *Item_func_min_max::str_op(String *str) {
     }
   } else if (m_eval_type == MYSQL_TYPE_DATE) {
     Date_val date;
-    if (cmp_dates(&date, 0)) return error_str();
-    if (str->alloc(MAX_DATE_STRING_REP_LENGTH)) return error_str();
-    str->length(date.to_string(str->ptr()));
-    if (str->needs_conversion(collation.collation)) {
-      uint errors = 0;
-      StringBuffer<STRING_BUFFER_USUAL_SIZE * 2> convert_string(nullptr);
-      bool copy_failed =
-          convert_string.copy(str->ptr(), str->length(), str->charset(),
-                              collation.collation, &errors);
-      if (copy_failed || errors || str->copy(convert_string))
-        return error_str();
+    bool fallback_to_string = false;
+    if (cmp_dates(&date, 0, &fallback_to_string)) return error_str();
+    if (!fallback_to_string) {
+      if (str->alloc(MAX_DATE_STRING_REP_LENGTH)) return error_str();
+      str->length(date.to_string(str->ptr()));
+      if (str->needs_conversion(collation.collation)) {
+        uint errors = 0;
+        StringBuffer<STRING_BUFFER_USUAL_SIZE * 2> convert_string(nullptr);
+        bool copy_failed =
+            convert_string.copy(str->ptr(), str->length(), str->charset(),
+                                collation.collation, &errors);
+        if (copy_failed || errors || str->copy(convert_string))
+          return error_str();
+      }
+      return str;
     }
-    return str;
   }
 
   // Find the least/greatest argument based on string value.

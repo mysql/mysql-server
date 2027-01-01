@@ -1722,7 +1722,8 @@ class Item_func_min_max : public Item_func_numhybrid {
 
     @return true if error, false otherwise.
   */
-  bool cmp_dates(Date_val *value, my_time_flags_t flags);
+  bool cmp_dates(Date_val *value, my_time_flags_t flags,
+                 bool *fallback_to_string = nullptr);
 };
 
 class Item_func_min final : public Item_func_min_max {
