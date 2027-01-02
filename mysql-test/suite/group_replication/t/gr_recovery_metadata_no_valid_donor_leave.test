@@ -1,0 +1,118 @@
+################################################################################
+# Validate that when a member joins a group with no ONLINE recovery metadata
+# donors, it leaves the group promptly without blocking the GCS engine thread
+# waiting for its own leave view modification (60s timeout, MY-011648).
+#
+# Test:
+# 0. The test requires two servers: M1 and M2.
+# 1. Bootstrap a group on M1 and hold M1 in RECOVERING using
+#    recovery_thread_start_wait.
+# 2. Start GR on M2. M2 enters ERROR with MY-015083 because no ONLINE donor
+#    exists.
+# 3. Verify that M1 logs ER_GRP_RPL_MEMBER_REMOVED (MY-011499) and sees one
+#    member well before the 60s view wait timeout, and that M2 logged MY-015083
+#    without MY-011648 since its START.
+# 4. Unblock M1 recovery, wait for M1 to become ONLINE, then stop and rejoin
+#    M2 cleanly.
+# 5. Cleanup.
+################################################################################
+
+--source include/have_debug_sync.inc
+--source include/have_group_replication_plugin.inc
+--let $rpl_skip_group_replication_start= 1
+--source include/group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 1. Bootstrap a group on M1 and hold M1 in RECOVERING.
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+
+SET @@GLOBAL.DEBUG='+d,recovery_thread_start_wait';
+SET GLOBAL group_replication_bootstrap_group= 1;
+--let $group_replication_start_member_state= RECOVERING
+--source include/start_group_replication.inc
+SET GLOBAL group_replication_bootstrap_group= 0;
+
+SET DEBUG_SYNC= "now WAIT_FOR signal.recovery_waiting";
+
+--let $m1_log_before= `SELECT COALESCE(MAX(LOGGED), TIMESTAMP '1970-01-01 00:00:00') FROM performance_schema.error_log`
+
+--echo
+--echo ############################################################
+--echo # 2. Start GR on M2 while M1 is RECOVERING.
+--echo #    M2 must fail with MY-015083 and enter ERROR.
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("There are no valid recovery metadata donors. The joining member will leave the group.");
+call mtr.add_suppression("The server was automatically set into read only mode after an error was detected.");
+call mtr.add_suppression("The server was automatically set into offline mode after an error was detected.");
+call mtr.add_suppression("Skipping leave operation: concurrent attempt to leave the group is on-going.");
+SET SESSION sql_log_bin= 1;
+
+--let $m2_log_before= `SELECT COALESCE(MAX(LOGGED), TIMESTAMP '1970-01-01 00:00:00') FROM performance_schema.error_log`
+
+--let $group_replication_start_member_state= ERROR
+--source include/start_group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 3. Verify M1 sees M2 leave well before 60s and M2 did not
+--echo #    log MY-011648.
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+
+--let $wait_timeout= 40
+--let $wait_condition= SELECT (SELECT COUNT(*) FROM performance_schema.replication_group_members) = 1 AND (SELECT COUNT(*) FROM performance_schema.error_log WHERE logged > "$m1_log_before" AND error_code="MY-011499") = 1
+--source include/wait_condition_or_abort.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+
+--let $assert_text= MY-015083 (no valid recovery metadata donors) is logged on M2
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.error_log WHERE logged > "$m2_log_before" AND error_code="MY-015083"] = 1
+--source include/assert.inc
+
+--let $assert_text= MY-011648 (view change timeout while leaving) is not logged on M2
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.error_log WHERE logged > "$m2_log_before" AND error_code="MY-011648"] = 0
+--source include/assert.inc
+
+--echo
+--echo ############################################################
+--echo # 4. Unblock M1 recovery and verify M2 can rejoin cleanly.
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+
+SET @@GLOBAL.DEBUG='-d,recovery_thread_start_wait';
+SET DEBUG_SYNC= "now SIGNAL signal.recovery_continue";
+
+--let $group_replication_member_state= ONLINE
+--source include/gr_wait_for_member_state.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+
+--source include/stop_group_replication.inc
+--source include/start_group_replication.inc
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 5. Cleanup.
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET DEBUG_SYNC= 'RESET';
+
+--source include/group_replication_end.inc

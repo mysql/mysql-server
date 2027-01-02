@@ -713,6 +713,7 @@ void Plugin_gcs_events_handler::handle_recovery_metadata(
 void Plugin_gcs_events_handler::leave_group_on_recovery_metadata_error(
     std::string error_message) const {
   leave_group_on_failure::mask leave_actions;
+  leave_actions.set(leave_group_on_failure::SKIP_LEAVE_VIEW_WAIT, true);
   leave_actions.set(leave_group_on_failure::STOP_APPLIER, true);
   leave_actions.set(leave_group_on_failure::CLEAN_GROUP_MEMBERSHIP, true);
   leave_actions.set(leave_group_on_failure::HANDLE_EXIT_STATE_ACTION, true);
